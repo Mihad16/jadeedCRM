@@ -370,3 +370,388 @@ class ProductPrice(models.Model):
 
     def __str__(self):
         return f"{self.product.name} ({self.packaging_unit.get_name_display()}): {self.selling_price} {self.currency}"
+
+
+# ===========================================================================
+# Day 4: Inventory, Warehouses, Batches & Traceable Stock Movements
+# ===========================================================================
+class Warehouse(models.Model):
+    """
+    Central storage depot or cold storage facility holding bulk egg inventory.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=150, unique=True, db_index=True)
+    location = models.CharField(
+        max_length=255,
+        help_text=_("Physical address or emirate/area (e.g. Al Aweer Central Depot, Dubai)"),
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Warehouse")
+        verbose_name_plural = _("Warehouses")
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # Ensure a matching StockLocation exists for this warehouse
+        StockLocation.objects.get_or_create(
+            warehouse=self,
+            defaults={
+                "name": f"Warehouse: {self.name}",
+                "location_type": StockLocationType.WAREHOUSE,
+            },
+        )
+
+
+class StockLocationType(models.TextChoices):
+    WAREHOUSE = "WAREHOUSE", _("Warehouse")
+    SALESMAN = "SALESMAN", _("Salesman Van / Stock")
+    DAMAGED = "DAMAGED", _("Damaged / Quarantine")
+    EXTERNAL = "EXTERNAL", _("External / Supplier / Adjustment")
+    CUSTOMER = "CUSTOMER", _("Customer")
+
+
+class StockLocation(models.Model):
+    """
+    Location node representing physical places where egg inventory resides.
+    Used as source/destination in double-entry stock movement ledgers.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=150, db_index=True)
+    location_type = models.CharField(
+        max_length=30,
+        choices=StockLocationType.choices,
+        default=StockLocationType.WAREHOUSE,
+    )
+    warehouse = models.OneToOneField(
+        Warehouse,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="stock_location",
+    )
+    salesman = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="salesman_location",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Stock Location")
+        verbose_name_plural = _("Stock Locations")
+
+    def __str__(self):
+        return f"{self.name} ({self.get_location_type_display()})"
+
+    @classmethod
+    def get_warehouse_location(cls, warehouse):
+        loc, _ = cls.objects.get_or_create(
+            warehouse=warehouse,
+            defaults={
+                "name": f"Warehouse: {warehouse.name}",
+                "location_type": StockLocationType.WAREHOUSE,
+            },
+        )
+        return loc
+
+    @classmethod
+    def get_salesman_location(cls, salesman_user):
+        name = salesman_user.get_full_name() or salesman_user.email
+        loc, _ = cls.objects.get_or_create(
+            salesman=salesman_user,
+            defaults={
+                "name": f"Van: {name}",
+                "location_type": StockLocationType.SALESMAN,
+            },
+        )
+        return loc
+
+    @classmethod
+    def get_damaged_location(cls):
+        loc, _ = cls.objects.get_or_create(
+            location_type=StockLocationType.DAMAGED,
+            warehouse=None,
+            salesman=None,
+            defaults={"name": "Damaged / Quarantine Stock"},
+        )
+        return loc
+
+    @classmethod
+    def get_external_location(cls):
+        loc, _ = cls.objects.get_or_create(
+            location_type=StockLocationType.EXTERNAL,
+            warehouse=None,
+            salesman=None,
+            defaults={"name": "External Suppliers / Adjustments"},
+        )
+        return loc
+
+
+class StockBatch(models.Model):
+    """
+    Egg intake batch for traceability, tracking received date, expiry date,
+    and farm/supplier batch markings.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="batches",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.CASCADE,
+        related_name="batches",
+    )
+    batch_number = models.CharField(max_length=100, db_index=True)
+    received_date = models.DateField(default=timezone.localdate)
+    expiry_date = models.DateField(null=True, blank=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-received_date", "batch_number"]
+        unique_together = ("warehouse", "product", "batch_number")
+        verbose_name = _("Stock Batch")
+        verbose_name_plural = _("Stock Batches")
+
+    def __str__(self):
+        return f"{self.product.name} - Batch {self.batch_number} ({self.warehouse.name})"
+
+
+class MovementType(models.TextChoices):
+    RECEIPT = "RECEIPT", _("Stock Receipt (Intake)")
+    TRANSFER = "TRANSFER", _("Transfer to Salesman")
+    RETURN = "RETURN", _("Salesman Return to Warehouse")
+    DAMAGE = "DAMAGE", _("Damaged / Breakage Removal")
+    ADJUSTMENT = "ADJUSTMENT", _("Inventory Cycle Audit Adjustment")
+    SALE = "SALE", _("Sales Outbound")
+
+
+class StockMovement(models.Model):
+    """
+    Immutable ledger of every single stock change in the company.
+    Source of truth for all current and historical stock balances.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="movements",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
+    source_location = models.ForeignKey(
+        StockLocation,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="outgoing_movements",
+    )
+    destination_location = models.ForeignKey(
+        StockLocation,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="incoming_movements",
+    )
+    movement_type = models.CharField(
+        max_length=20,
+        choices=MovementType.choices,
+    )
+    quantity = models.PositiveIntegerField(
+        help_text=_("Entered count in packaging units or pieces"),
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
+    base_quantity = models.PositiveIntegerField(
+        help_text=_("Frozen base quantity in individual eggs"),
+    )
+    reference_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_movements",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Stock Movement")
+        verbose_name_plural = _("Stock Movements")
+
+    def __str__(self):
+        src = self.source_location.name if self.source_location else "N/A"
+        dst = self.destination_location.name if self.destination_location else "N/A"
+        return f"[{self.movement_type}] {self.base_quantity} eggs: {src} -> {dst}"
+
+
+class ReturnRequestStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Approval")
+    CONFIRMED = "CONFIRMED", _("Confirmed")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class StockReturnRequest(models.Model):
+    """
+    Salesman request to return unsold eggs from van stock back to warehouse.
+    Stock increases in warehouse only after confirmation by authorized staff.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="return_requests",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.CASCADE,
+        related_name="return_requests",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="return_requests",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="return_requests",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    quantity = models.PositiveIntegerField()
+    base_quantity = models.PositiveIntegerField()
+    reason = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=ReturnRequestStatus.choices,
+        default=ReturnRequestStatus.PENDING,
+        db_index=True,
+    )
+    movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="return_request",
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_return_requests",
+    )
+    confirmed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="confirmed_return_requests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Stock Return Request")
+        verbose_name_plural = _("Stock Return Requests")
+
+    def __str__(self):
+        return f"Return #{str(self.id)[:8]} ({self.get_status_display()}) - {self.base_quantity} eggs"
+
+
+class DamageRecord(models.Model):
+    """
+    Separate audit record for damaged or broken eggs.
+    Damaged eggs are moved to quarantine and permanently excluded from sellable stock.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="damage_records",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="damage_records",
+    )
+    location = models.ForeignKey(
+        StockLocation,
+        on_delete=models.PROTECT,
+        related_name="damage_records",
+        help_text=_("Location where damage occurred (warehouse or salesman van)"),
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    quantity = models.PositiveIntegerField()
+    base_quantity = models.PositiveIntegerField()
+    reason = models.CharField(max_length=255)
+    notes = models.TextField(blank=True, default="")
+    reported_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="reported_damages",
+    )
+    movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="damage_record",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Damage Record")
+        verbose_name_plural = _("Damage Records")
+
+    def __str__(self):
+        return f"Damage #{str(self.id)[:8]} - {self.base_quantity} eggs ({self.reason})"
+

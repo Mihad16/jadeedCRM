@@ -14,6 +14,11 @@ router.register(r"suppliers", views.SupplierViewSet, basename="supplier")
 router.register(r"products", views.ProductViewSet, basename="product")
 router.register(r"packaging-units", views.PackagingUnitViewSet, basename="packaging-unit")
 router.register(r"product-prices", views.ProductPriceViewSet, basename="product-price")
+router.register(r"warehouses", views.WarehouseViewSet, basename="warehouse")
+router.register(r"batches", views.StockBatchViewSet, basename="batch")
+router.register(r"movements", views.StockMovementViewSet, basename="movement")
+router.register(r"return-requests", views.StockReturnRequestViewSet, basename="return-request")
+router.register(r"damage-records", views.DamageRecordViewSet, basename="damage-record")
 
 urlpatterns = [
     # Day 1: Health check
@@ -23,6 +28,14 @@ urlpatterns = [
     path("auth/refresh/", views.CustomTokenRefreshView.as_view(), name="auth-refresh"),
     path("auth/logout/", views.LogoutView.as_view(), name="auth-logout"),
     path("auth/me/", views.CurrentUserView.as_view(), name="auth-me"),
-    # Day 2: User management (Owner & Manager)
+    # Day 4: Inventory actions & balances
+    path("inventory/receive/", views.StockReceiveView.as_view(), name="inventory-receive"),
+    path("inventory/issue/", views.StockTransferView.as_view(), name="inventory-issue"),
+    path("inventory/adjust/", views.StockAdjustmentView.as_view(), name="inventory-adjust"),
+    path("inventory/balances/warehouse/", views.WarehouseStockBalanceView.as_view(), name="inventory-balance-warehouse"),
+    path("inventory/balances/salesman/", views.SalesmanStockBalanceView.as_view(), name="inventory-balance-salesman"),
+    path("inventory/summary/", views.InventorySummaryView.as_view(), name="inventory-summary"),
+    path("inventory/low-stock/", views.LowStockAlertView.as_view(), name="inventory-low-stock"),
+    # Router endpoints
     path("", include(router.urls)),
 ]

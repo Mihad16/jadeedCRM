@@ -28,6 +28,7 @@ import {
   UserCheck,
 } from 'lucide-react'
 import { fetchHealth } from '../api/health'
+import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
 
 // ---------------------------------------------------------------------------
@@ -122,12 +123,17 @@ export default function Dashboard() {
   const [health, setHealth] = useState(null)
   const [healthLoading, setHealthLoading] = useState(true)
   const [healthError, setHealthError] = useState(false)
+  const [invSummary, setInvSummary] = useState(null)
 
   useEffect(() => {
     fetchHealth()
       .then((res) => setHealth(res.data))
       .catch(() => setHealthError(true))
       .finally(() => setHealthLoading(false))
+
+    inventoryApi.getInventorySummary()
+      .then(setInvSummary)
+      .catch(() => {})
   }, [])
 
   const roleName = user?.role_display || user?.role || 'Staff Member'
@@ -167,29 +173,29 @@ export default function Dashboard() {
             <StatCard
               icon={Egg}
               label="Total Eggs in Warehouse"
-              value="—"
-              sub="Awaiting inventory module"
+              value={invSummary ? `${invSummary.total_warehouse_stock_eggs.toLocaleString()}` : '—'}
+              sub={invSummary ? `${invSummary.total_sellable_cartons} Cartons available` : 'Loading ledger…'}
               accent="green"
             />
             <StatCard
-              icon={ShoppingCart}
-              label="Open Sales Orders"
-              value="—"
-              sub="Awaiting sales module"
+              icon={Truck}
+              label="Van Stock on Hand"
+              value={invSummary ? `${invSummary.total_salesman_stock_eggs.toLocaleString()}` : '—'}
+              sub="Distributed with salesmen"
               accent="blue"
             />
             <StatCard
-              icon={Users}
-              label="Active Customers"
-              value="—"
-              sub="Awaiting CRM module"
+              icon={Shield}
+              label="Damaged / Quarantine"
+              value={invSummary ? `${invSummary.total_damaged_stock_eggs.toLocaleString()}` : '—'}
+              sub="Excluded from sellable stock"
               accent="amber"
             />
             <StatCard
               icon={TrendingUp}
               label="Revenue This Month"
               value="AED —"
-              sub="Awaiting finance module"
+              sub="Awaiting sales & finance"
               accent="slate"
             />
           </>
@@ -200,8 +206,8 @@ export default function Dashboard() {
             <StatCard
               icon={Package}
               label="Van Stock on Hand"
-              value="— Trays"
-              sub="Assigned egg stock"
+              value={invSummary ? `${invSummary.total_salesman_stock_eggs.toLocaleString()} Eggs` : '— Trays'}
+              sub="Assigned van stock"
               accent="amber"
             />
             <StatCard
@@ -233,29 +239,29 @@ export default function Dashboard() {
             <StatCard
               icon={Warehouse}
               label="Warehouse Physical Stock"
-              value="— Trays"
-              sub="Total egg count"
+              value={invSummary ? `${invSummary.total_warehouse_stock_eggs.toLocaleString()} Eggs` : '— Trays'}
+              sub="Central Depot balance"
               accent="purple"
             />
             <StatCard
               icon={Egg}
-              label="Product Grades"
-              value="3 Grades"
-              sub="Small, Medium, Large"
+              label="Product Catalog"
+              value={invSummary ? `${invSummary.product_summaries.length} Products` : '—'}
+              sub="Active egg grades"
               accent="green"
             />
             <StatCard
               icon={Package}
               label="Salesman Dispatches"
-              value="— Units"
-              sub="Pending handovers"
+              value={invSummary ? `${invSummary.total_salesman_stock_eggs.toLocaleString()} Eggs` : '—'}
+              sub="Van stock on road"
               accent="amber"
             />
             <StatCard
               icon={Truck}
-              label="Supplier Inward Shipments"
-              value="—"
-              sub="Intake logs"
+              label="Damaged Quarantine"
+              value={invSummary ? `${invSummary.total_damaged_stock_eggs.toLocaleString()} Eggs` : '0'}
+              sub="Breakage write-offs"
               accent="blue"
             />
           </>

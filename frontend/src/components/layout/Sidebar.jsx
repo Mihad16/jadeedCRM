@@ -22,6 +22,8 @@ import {
   UserCheck,
   LogOut,
   Shield,
+  Boxes,
+  RotateCcw,
 } from 'lucide-react'
 
 // Defined navigation links with required role authorization
@@ -42,9 +44,12 @@ const ALL_NAV_SECTIONS = [
   {
     label: 'Inventory',
     items: [
+      { to: '/inventory', icon: Boxes, label: 'Inventory Overview', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
       { to: '/products', icon: Egg, label: 'Egg Products', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
-      { to: '/warehouse', icon: Warehouse, label: 'Warehouse Stock', roles: ['OWNER', 'MANAGER', 'WAREHOUSE'] },
-      { to: '/salesman-stock', icon: Package, label: 'Salesman Stock', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
+      { to: '/warehouse', icon: Warehouse, label: 'Warehouse Stock', roles: ['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/salesman-stock', icon: Package, label: 'Salesman Stock', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
+      { to: '/returns-damage', icon: RotateCcw, label: 'Returns & Damage', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
+      { to: '/movements', icon: Boxes, label: 'Movement Ledger', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
     ],
   },
   {

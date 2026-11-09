@@ -29,14 +29,23 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from .models import (
     Customer,
     CustomerType,
+    DamageRecord,
     EggSize,
     EggType,
+    MovementType,
     PackagingUnit,
     PackagingUnitType,
     Product,
     ProductPrice,
+    ReturnRequestStatus,
+    StockBatch,
+    StockLocation,
+    StockLocationType,
+    StockMovement,
+    StockReturnRequest,
     Supplier,
     UserRole,
+    Warehouse,
 )
 
 User = get_user_model()
@@ -1158,4 +1167,552 @@ class ProductAndPricingAPITestCase(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {self.salesman_token}",
         )
         self.assertEqual(post_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
+# ===========================================================================
+# Day 4 Tests: Inventory and Stock Management
+# ===========================================================================
+class InventoryAndStockManagementAPITestCase(TestCase):
+    """
+    Day 4 Comprehensive Test Suite covering:
+      1. Stock receiving increases warehouse stock
+      2. Stock transfer decreases warehouse stock
+      3. Stock transfer increases salesman stock
+      4. Warehouse and salesman balances reconcile (conservation of stock)
+      5. Insufficient stock transfer is rejected
+      6. Negative stock is impossible
+      7. Salesman cannot view another salesman's stock
+      8. Salesman cannot modify stock directly
+      9. Returns increase warehouse stock only after approval
+      10. Damaged stock is excluded from sellable stock
+      11. Packaging conversions are exact and frozen
+      12. Ledger movements audit trail & role scoping
+      13. Low stock alert reporting
+    """
+
+    def setUp(self):
+        # 1. Create Users
+        self.owner = User.objects.create_user(
+            email="owner_inv@jadeed.ae",
+            password="OwnerPassword123!",
+            role=UserRole.OWNER,
+            first_name="Humaid",
+            last_name="Al Nuaimi",
+        )
+        self.manager = User.objects.create_user(
+            email="manager_inv@jadeed.ae",
+            password="ManagerPassword123!",
+            role=UserRole.MANAGER,
+            first_name="Bilal",
+            last_name="Farooq",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="wh_inv@jadeed.ae",
+            password="WarehousePassword123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Saeed",
+            last_name="Qasimi",
+        )
+        self.salesman_a = User.objects.create_user(
+            email="sales_a_inv@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Rashid",
+            last_name="Khan",
+        )
+        self.salesman_b = User.objects.create_user(
+            email="sales_b_inv@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Tariq",
+            last_name="Mahmood",
+        )
+        self.accountant = User.objects.create_user(
+            email="acc_inv@jadeed.ae",
+            password="AccountantPassword123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Farah",
+            last_name="Siddiqui",
+        )
+
+        # Tokens
+        self.owner_token = str(AccessToken.for_user(self.owner))
+        self.manager_token = str(AccessToken.for_user(self.manager))
+        self.warehouse_token = str(AccessToken.for_user(self.warehouse_user))
+        self.salesman_a_token = str(AccessToken.for_user(self.salesman_a))
+        self.salesman_b_token = str(AccessToken.for_user(self.salesman_b))
+        self.accountant_token = str(AccessToken.for_user(self.accountant))
+
+        # 2. Warehouses
+        self.wh_central = Warehouse.objects.create(
+            name="Test Central Depot",
+            location="Al Aweer, Dubai",
+        )
+        self.wh_cold = Warehouse.objects.create(
+            name="Test Cold Store",
+            location="Industrial Area, Sharjah",
+        )
+
+        # 3. Packaging Units
+        self.tray = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+        )
+        self.carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+        )
+
+        # 4. Products
+        self.product_white = Product.objects.create(
+            product_code="PRD-WHITE-M",
+            name="White Table Eggs Medium",
+            egg_type=EggType.WHITE,
+            size=EggSize.MEDIUM,
+        )
+        self.product_brown = Product.objects.create(
+            product_code="PRD-BROWN-L",
+            name="Brown Farm Eggs Large",
+            egg_type=EggType.BROWN,
+            size=EggSize.LARGE,
+        )
+
+    def test_stock_receiving_increases_warehouse_stock(self):
+        """1. Stock receiving increases warehouse stock."""
+        resp = self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-001",
+                "quantity": 50,  # 50 Cartons = 18,000 eggs
+                "packaging_unit_id": str(self.carton.id),
+                "reference_number": "PO-999",
+                "notes": "Intake from poultry farm",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+        self.assertEqual(data["base_quantity"], 18000)
+        self.assertEqual(data["movement_type"], "RECEIPT")
+
+        # Verify warehouse balance API
+        bal_resp = self.client.get(
+            f"/api/v1/inventory/balances/warehouse/?warehouse_id={self.wh_central.id}&product_id={self.product_white.id}",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(bal_resp.status_code, status.HTTP_200_OK)
+        results = bal_resp.json()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["balance_eggs"], 18000)
+        self.assertEqual(results[0]["cartons"], 50)
+
+    def test_stock_transfer_decreases_warehouse_and_increases_salesman(self):
+        """2 & 3. Stock transfer decreases warehouse stock and increases salesman stock."""
+        # Step A: Receive 100 cartons (36,000 eggs)
+        self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-002",
+                "quantity": 100,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        # Step B: Transfer 10 cartons (3,600 eggs) to Salesman A
+        transfer_resp = self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_a.id,
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 10,
+                "packaging_unit_id": str(self.carton.id),
+                "reference_number": "DISPATCH-01",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(transfer_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(transfer_resp.json()["base_quantity"], 3600)
+
+        # Step C: Verify warehouse balance decreased to 32,400 eggs
+        wh_bal = self.client.get(
+            f"/api/v1/inventory/balances/warehouse/?warehouse_id={self.wh_central.id}&product_id={self.product_white.id}",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        ).json()[0]["balance_eggs"]
+        self.assertEqual(wh_bal, 32400)
+
+        # Step D: Verify Salesman A balance increased to 3,600 eggs
+        salesman_bal = self.client.get(
+            f"/api/v1/inventory/balances/salesman/?salesman_id={self.salesman_a.id}&product_id={self.product_white.id}",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        ).json()[0]["balance_eggs"]
+        self.assertEqual(salesman_bal, 3600)
+
+    def test_warehouse_and_salesman_balances_reconcile(self):
+        """4. Balances reconcile: total eggs received equals sum of locations."""
+        # Receive 50 cartons = 18,000 eggs
+        self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_brown.id),
+                "warehouse_id": str(self.wh_cold.id),
+                "batch_number": "BATCH-BR-01",
+                "quantity": 50,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+
+        # Transfer 5 cartons (1,800 eggs) to Salesman A
+        self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_a.id,
+                "warehouse_id": str(self.wh_cold.id),
+                "product_id": str(self.product_brown.id),
+                "quantity": 5,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+
+        # Transfer 3 cartons (1,080 eggs) to Salesman B
+        self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_b.id,
+                "warehouse_id": str(self.wh_cold.id),
+                "product_id": str(self.product_brown.id),
+                "quantity": 3,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+
+        # Reconcile: 18,000 == 15,120 (wh) + 1,800 (A) + 1,080 (B)
+        wh_loc = StockLocation.get_warehouse_location(self.wh_cold)
+        sm_a_loc = StockLocation.get_salesman_location(self.salesman_a)
+        sm_b_loc = StockLocation.get_salesman_location(self.salesman_b)
+
+        from .inventory_service import get_location_balance
+        bal_wh = get_location_balance(wh_loc, self.product_brown)
+        bal_a = get_location_balance(sm_a_loc, self.product_brown)
+        bal_b = get_location_balance(sm_b_loc, self.product_brown)
+
+        self.assertEqual(bal_wh, 15120)
+        self.assertEqual(bal_a, 1800)
+        self.assertEqual(bal_b, 1080)
+        self.assertEqual(bal_wh + bal_a + bal_b, 18000)
+
+    def test_insufficient_stock_transfer_is_rejected_and_negative_stock_impossible(self):
+        """5 & 6. Insufficient stock transfer is rejected and negative stock is impossible."""
+        # Warehouse currently has 0 eggs. Attempt to transfer 1 carton
+        resp = self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_a.id,
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 1,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Verify warehouse balance remains strictly 0 (never negative)
+        wh_loc = StockLocation.get_warehouse_location(self.wh_central)
+        from .inventory_service import get_location_balance
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 0)
+
+    def test_salesman_cannot_view_another_salesman_stock(self):
+        """7. Salesman cannot view another salesman's stock."""
+        # Give Salesman B 1 carton (360 eggs)
+        self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-SEC-01",
+                "quantity": 10,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_b.id,
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 1,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        # Salesman A requests Salesman B's stock explicitly
+        resp = self.client.get(
+            f"/api/v1/inventory/balances/salesman/?salesman_id={self.salesman_b.id}",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Endpoint strictly forces query to request.user (Salesman A)
+        data = resp.json()
+        for item in data:
+            self.assertEqual(item["salesman_id"], self.salesman_a.id)
+
+    def test_salesman_cannot_modify_stock_directly(self):
+        """8. Salesman cannot modify stock directly (receive, issue or adjust)."""
+        # Attempt receiving -> 403
+        resp_receive = self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BAD-RECEIVE",
+                "quantity": 10,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_receive.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Attempt issue -> 403
+        resp_issue = self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_a.id,
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 1,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_issue.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Attempt adjustment -> 403
+        resp_adjust = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 10,
+                "adjustment_type": "INCREASE",
+                "reason": "Unauthorized hack",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_adjust.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_returns_increase_warehouse_stock_after_approval(self):
+        """9. Returns increase warehouse stock only after confirmation."""
+        # 1. Setup: Give Salesman A 10 cartons (3,600 eggs)
+        self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-RET-01",
+                "quantity": 20,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "salesman_id": self.salesman_a.id,
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 10,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        from .inventory_service import get_location_balance
+        wh_loc = StockLocation.get_warehouse_location(self.wh_central)
+        sm_a_loc = StockLocation.get_salesman_location(self.salesman_a)
+
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 3600)
+        self.assertEqual(get_location_balance(sm_a_loc, self.product_white), 3600)
+
+        # 2. Salesman A submits return request for 2 cartons (720 eggs)
+        ret_resp = self.client.post(
+            "/api/v1/return-requests/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "quantity": 2,
+                "packaging_unit_id": str(self.carton.id),
+                "reason": "Customer canceled evening event; returning unsold stock",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(ret_resp.status_code, status.HTTP_201_CREATED)
+        return_id = ret_resp.json()["id"]
+        self.assertEqual(ret_resp.json()["status"], "PENDING")
+
+        # Crucial check: Warehouse stock has NOT increased yet!
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 3600)
+
+        # 3. Salesman attempts to confirm their own return -> 403 Forbidden
+        confirm_sales_resp = self.client.post(
+            f"/api/v1/return-requests/{return_id}/confirm/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(confirm_sales_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 4. Warehouse manager confirms return request
+        confirm_resp = self.client.post(
+            f"/api/v1/return-requests/{return_id}/confirm/",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(confirm_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(confirm_resp.json()["status"], "CONFIRMED")
+
+        # Now warehouse stock increased by 720 eggs (to 4,320)
+        # Salesman stock decreased by 720 eggs (to 2,880)
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 4320)
+        self.assertEqual(get_location_balance(sm_a_loc, self.product_white), 2880)
+
+    def test_damaged_stock_excluded_from_sellable_stock(self):
+        """10. Damaged stock is excluded from sellable stock."""
+        # Receive 5 cartons (1,800 eggs) in warehouse
+        self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-DMG-01",
+                "quantity": 5,
+                "packaging_unit_id": str(self.carton.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        wh_loc = StockLocation.get_warehouse_location(self.wh_central)
+
+        # Record 1 tray (30 eggs) of handling damage
+        dmg_resp = self.client.post(
+            "/api/v1/damage-records/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "location_id": str(wh_loc.id),
+                "quantity": 1,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Dropped during forklift pallet transfer",
+                "notes": "Bottom tray crushed",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(dmg_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(dmg_resp.json()["base_quantity"], 30)
+
+        # Check inventory summary API:
+        # Sellable stock must be 1,770 eggs (1,800 - 30)
+        # Damaged stock must be 30 eggs
+        summary_resp = self.client.get(
+            "/api/v1/inventory/summary/",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(summary_resp.status_code, status.HTTP_200_OK)
+        data = summary_resp.json()
+        self.assertEqual(data["total_damaged_stock_eggs"], 30)
+        self.assertEqual(data["total_sellable_stock_eggs"], 1770)
+
+    def test_packaging_conversion_and_frozen_history(self):
+        """11. Packaging conversions are exact and history remains immutable."""
+        # 1 tray = 30 eggs. Quantity = 5 -> 150 eggs
+        rec = self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_brown.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-CONV-01",
+                "quantity": 5,
+                "packaging_unit_id": str(self.tray.id),
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(rec.status_code, status.HTTP_201_CREATED)
+        mov_id = rec.json()["id"]
+        mov = StockMovement.objects.get(id=mov_id)
+        self.assertEqual(mov.base_quantity, 150)
+
+        # Silently edit packaging unit eggs_per_unit in DB
+        self.tray.eggs_per_unit = 36
+        self.tray.save()
+
+        # The historical movement's base_quantity remains frozen at 150!
+        mov.refresh_from_db()
+        self.assertEqual(mov.base_quantity, 150)
+
+    def test_movement_ledger_search_and_role_scoping(self):
+        """12. Ledger movements audit trail and salesman scoping."""
+        # Warehouse receives stock
+        self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps({
+                "product_id": str(self.product_white.id),
+                "warehouse_id": str(self.wh_central.id),
+                "batch_number": "BATCH-AUDIT",
+                "quantity": 10,
+                "packaging_unit_id": str(self.carton.id),
+                "reference_number": "REF-WH-ONLY",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        # Salesman A should NOT see the warehouse intake movement
+        sm_resp = self.client.get(
+            "/api/v1/movements/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(sm_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(sm_resp.json()["results"]), 0)
+
+        # Manager sees the movement
+        mgr_resp = self.client.get(
+            "/api/v1/movements/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(mgr_resp.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(mgr_resp.json()["results"]), 1)
+
+    def test_low_stock_alert_reporting(self):
+        """13. Low stock alert reporting for products under threshold."""
+        # Product with 0 stock triggers low stock alert
+        alert_resp = self.client.get(
+            "/api/v1/inventory/low-stock/",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(alert_resp.status_code, status.HTTP_200_OK)
+        data = alert_resp.json()
+        self.assertTrue(any(p["product_id"] == str(self.product_white.id) for p in data))
+
 

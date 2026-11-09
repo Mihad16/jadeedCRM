@@ -10,12 +10,21 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
     Customer,
+    DamageRecord,
+    MovementType,
     PackagingUnit,
     Product,
     ProductPrice,
+    ReturnRequestStatus,
+    StockBatch,
+    StockLocation,
+    StockLocationType,
+    StockMovement,
+    StockReturnRequest,
     Supplier,
     User,
     UserRole,
+    Warehouse,
 )
 
 
@@ -485,4 +494,262 @@ class ProductSerializer(serializers.ModelSerializer):
         if not attrs.get("product_code") and not self.instance:
             attrs["product_code"] = generate_code("PRD", Product, "product_code")
         return attrs
+
+
+# ===========================================================================
+# Day 4: Inventory, Warehouses, Batches & Movements Serializers
+# ===========================================================================
+class WarehouseSerializer(serializers.ModelSerializer):
+    """Warehouse facility serializer."""
+
+    class Meta:
+        model = Warehouse
+        fields = [
+            "id",
+            "name",
+            "location",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class StockLocationSerializer(serializers.ModelSerializer):
+    """Physical or logical stock location serializer."""
+
+    location_type_display = serializers.CharField(source="get_location_type_display", read_only=True)
+
+    class Meta:
+        model = StockLocation
+        fields = [
+            "id",
+            "name",
+            "location_type",
+            "location_type_display",
+            "warehouse",
+            "salesman",
+            "is_active",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class StockBatchSerializer(serializers.ModelSerializer):
+    """Intake batch tracking serializer."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+
+    class Meta:
+        model = StockBatch
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "warehouse",
+            "warehouse_name",
+            "batch_number",
+            "received_date",
+            "expiry_date",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class StockMovementSerializer(serializers.ModelSerializer):
+    """
+    Immutable ledger stock movement record.
+    Provides complete traceability for egg inventory changes.
+    """
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    source_location_name = serializers.CharField(source="source_location.name", read_only=True)
+    destination_location_name = serializers.CharField(source="destination_location.name", read_only=True)
+    movement_type_display = serializers.CharField(source="get_movement_type_display", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = StockMovement
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "batch",
+            "batch_number",
+            "source_location",
+            "source_location_name",
+            "destination_location",
+            "destination_location_name",
+            "movement_type",
+            "movement_type_display",
+            "quantity",
+            "packaging_unit",
+            "packaging_unit_name",
+            "base_quantity",
+            "reference_number",
+            "notes",
+            "created_by",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class StockReturnRequestSerializer(serializers.ModelSerializer):
+    """Salesman return request serializer."""
+
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
+    confirmed_by_name = serializers.CharField(source="confirmed_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = StockReturnRequest
+        fields = [
+            "id",
+            "salesman",
+            "salesman_name",
+            "warehouse",
+            "warehouse_name",
+            "product",
+            "product_name",
+            "batch",
+            "batch_number",
+            "packaging_unit",
+            "packaging_unit_name",
+            "quantity",
+            "base_quantity",
+            "reason",
+            "status",
+            "status_display",
+            "movement",
+            "created_by",
+            "created_by_name",
+            "confirmed_by",
+            "confirmed_by_name",
+            "created_at",
+            "confirmed_at",
+        ]
+        read_only_fields = [
+            "id",
+            "base_quantity",
+            "status",
+            "movement",
+            "created_by",
+            "confirmed_by",
+            "created_at",
+            "confirmed_at",
+        ]
+
+
+class DamageRecordSerializer(serializers.ModelSerializer):
+    """Damage audit record serializer."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    location_name = serializers.CharField(source="location.name", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    reported_by_name = serializers.CharField(source="reported_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = DamageRecord
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "batch",
+            "batch_number",
+            "location",
+            "location_name",
+            "packaging_unit",
+            "packaging_unit_name",
+            "quantity",
+            "base_quantity",
+            "reason",
+            "notes",
+            "reported_by",
+            "reported_by_name",
+            "movement",
+            "created_at",
+        ]
+        read_only_fields = ["id", "base_quantity", "movement", "reported_by", "created_at"]
+
+
+# ---------------------------------------------------------------------------
+# Action Input Serializers
+# ---------------------------------------------------------------------------
+class StockReceiveInputSerializer(serializers.Serializer):
+    """Input validation for stock intake from supplier into warehouse."""
+
+    product_id = serializers.UUIDField()
+    warehouse_id = serializers.UUIDField()
+    batch_number = serializers.CharField(max_length=100)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    received_date = serializers.DateField(required=False)
+    expiry_date = serializers.DateField(required=False, allow_null=True)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class StockTransferInputSerializer(serializers.Serializer):
+    """Input validation for issuing stock from warehouse to salesman van."""
+
+    salesman_id = serializers.IntegerField()
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class StockReturnCreateInputSerializer(serializers.Serializer):
+    """Input validation for salesman unsold return request."""
+
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reason = serializers.CharField(required=False, allow_blank=True)
+
+
+class DamageRecordInputSerializer(serializers.Serializer):
+    """Input validation for reporting damaged/broken eggs."""
+
+    product_id = serializers.UUIDField()
+    location_id = serializers.UUIDField(required=False, allow_null=True)
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reason = serializers.CharField(max_length=255)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class StockAdjustmentInputSerializer(serializers.Serializer):
+    """Input validation for audit cycle count adjustments."""
+
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    adjustment_type = serializers.ChoiceField(choices=["INCREASE", "DECREASE"])
+    reason = serializers.CharField(max_length=255)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
 

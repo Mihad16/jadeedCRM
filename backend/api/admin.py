@@ -3,11 +3,17 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.translation import gettext_lazy as _
 from .models import (
     Customer,
+    DamageRecord,
     PackagingUnit,
     Product,
     ProductPrice,
+    StockBatch,
+    StockLocation,
+    StockMovement,
+    StockReturnRequest,
     Supplier,
     User,
+    Warehouse,
 )
 
 
@@ -141,4 +147,59 @@ class UserAdmin(BaseUserAdmin):
     )
     search_fields = ("email", "first_name", "last_name")
     ordering = ("email",)
+
+
+@admin.register(Warehouse)
+class WarehouseAdmin(admin.ModelAdmin):
+    list_display = ("name", "location", "is_active", "created_at")
+    list_filter = ("is_active",)
+    search_fields = ("name", "location")
+
+
+@admin.register(StockLocation)
+class StockLocationAdmin(admin.ModelAdmin):
+    list_display = ("name", "location_type", "warehouse", "salesman", "is_active")
+    list_filter = ("location_type", "is_active")
+    search_fields = ("name",)
+
+
+@admin.register(StockBatch)
+class StockBatchAdmin(admin.ModelAdmin):
+    list_display = ("batch_number", "product", "warehouse", "received_date", "expiry_date")
+    list_filter = ("warehouse", "product", "received_date")
+    search_fields = ("batch_number", "product__name", "warehouse__name")
+
+
+@admin.register(StockMovement)
+class StockMovementAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "movement_type",
+        "product",
+        "quantity",
+        "packaging_unit",
+        "base_quantity",
+        "source_location",
+        "destination_location",
+        "created_by",
+        "created_at",
+    )
+    list_filter = ("movement_type", "product", "created_at")
+    search_fields = ("reference_number", "product__name", "notes")
+    readonly_fields = [f.name for f in StockMovement._meta.fields]
+
+
+@admin.register(StockReturnRequest)
+class StockReturnRequestAdmin(admin.ModelAdmin):
+    list_display = ("id", "salesman", "warehouse", "product", "quantity", "status", "created_at")
+    list_filter = ("status", "warehouse", "salesman")
+    search_fields = ("reason", "salesman__email", "product__name")
+
+
+@admin.register(DamageRecord)
+class DamageRecordAdmin(admin.ModelAdmin):
+    list_display = ("id", "product", "location", "quantity", "base_quantity", "reason", "reported_by", "created_at")
+    list_filter = ("product", "location", "created_at")
+    search_fields = ("reason", "notes", "product__name")
+
 

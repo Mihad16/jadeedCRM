@@ -216,3 +216,115 @@ class IsPriceAdminOrReadOnly(BaseRolePermission):
             UserRole.MANAGER,
             UserRole.ACCOUNTANT,
         )
+
+
+# ===========================================================================
+# Day 4: Inventory, Stock & Movement Permissions
+# ===========================================================================
+class IsWarehouseAdminOrReadOnly(BaseRolePermission):
+    """
+    Warehouse definition policy:
+      - Authenticated users: Read-only.
+      - OWNER and MANAGER: Create, update, deactivate warehouses.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsStockReceivingAllowed(BaseRolePermission):
+    """
+    Stock receiving into warehouse depots:
+      - OWNER, MANAGER, and WAREHOUSE staff.
+      - SALESMAN and ACCOUNTANT are forbidden.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.WAREHOUSE,
+        )
+
+
+class IsStockTransferAllowed(BaseRolePermission):
+    """
+    Stock allocation / transfer from warehouse to salesman van:
+      - OWNER, MANAGER, and WAREHOUSE staff.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.WAREHOUSE,
+        )
+
+
+class IsReturnRequestAllowed(BaseRolePermission):
+    """
+    Salesman stock returns:
+      - Creation: SALESMAN (for self), OWNER, MANAGER, WAREHOUSE.
+      - Confirmation/Approval: OWNER, MANAGER, WAREHOUSE.
+      - Salesmen cannot approve or confirm return requests.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        # Everyone authenticated can view or create according to their scope
+        if request.method in ("GET", "POST", "HEAD", "OPTIONS"):
+            return True
+
+        # Confirmations/Approvals restricted to warehouse supervisors and managers
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.WAREHOUSE,
+        )
+
+
+class IsDamageReportAllowed(BaseRolePermission):
+    """
+    Damage recording policy:
+      - OWNER, MANAGER, WAREHOUSE, and SALESMAN can report damaged eggs.
+      - ACCOUNTANT is read-only.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.WAREHOUSE,
+            UserRole.SALESMAN,
+        )
+
+
+class IsAdjustmentAdmin(BaseRolePermission):
+    """
+    Physical inventory adjustments and cycle count audits:
+      - OWNER and MANAGER only.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
