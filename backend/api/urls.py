@@ -22,6 +22,9 @@ router.register(r"damage-records", views.DamageRecordViewSet, basename="damage-r
 router.register(r"orders", views.SalesOrderViewSet, basename="sales-order")
 router.register(r"deliveries", views.DeliveryViewSet, basename="delivery")
 router.register(r"invoices", views.InvoiceViewSet, basename="invoice")
+router.register(r"payments", views.PaymentViewSet, basename="payment")
+router.register(r"cash-handovers", views.CashHandoverViewSet, basename="cash-handover")
+router.register(r"expenses", views.ExpenseViewSet, basename="expense")
 
 urlpatterns = [
     # Day 1: Health check
@@ -43,6 +46,11 @@ urlpatterns = [
     path("sales/direct/", views.DirectSaleView.as_view(), name="sales-direct"),
     path("sales/config/", views.SalesConfigView.as_view(), name="sales-config"),
     path("sales/summary/", views.SalesDashboardSummaryView.as_view(), name="sales-summary"),
+    # Day 6: Customer balances, statements, owner dashboard, reports
+    path("customers/<uuid:customer_id>/balance/", views.CustomerAccountBalanceView.as_view(), name="customer-balance"),
+    path("customers/<uuid:customer_id>/statement/", views.CustomerStatementView.as_view(), name="customer-statement"),
+    path("dashboard/owner/", views.OwnerDashboardFinancialView.as_view(), name="dashboard-owner"),
+    path("reports/<str:report_type>/", views.ReportsExportView.as_view(), name="reports-export"),
     # Router endpoints
     path("", include(router.urls)),
 ]

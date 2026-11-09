@@ -1126,6 +1126,28 @@ class Invoice(models.Model):
     def __str__(self):
         return f"{self.invoice_number} - {self.customer.name} ({self.total_amount} AED)"
 
+    @property
+    def total_paid(self) -> Decimal:
+        """
+        Calculates total confirmed payment allocations against this invoice.
+        Excludes reversed or pending payments.
+        """
+        paid = (
+            self.allocations.filter(payment__status="CONFIRMED").aggregate(
+                models.Sum("allocated_amount")
+            )["allocated_amount__sum"]
+        )
+        return paid or Decimal("0.00")
+
+    @property
+    def outstanding_balance(self) -> Decimal:
+        """
+        Remaining unpaid receivable balance on this invoice.
+        """
+        if self.status in [InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]:
+            return Decimal("0.00")
+        return max(Decimal("0.00"), self.total_amount - self.total_paid)
+
 
 class InvoiceItem(models.Model):
     """
@@ -1170,5 +1192,274 @@ class InvoiceItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity} {self.packaging_unit_name} of {self.product_name} ({self.line_total} AED)"
+
+
+# ===========================================================================
+# Day 6: Payments, Allocations, Cash Handovers & Expenses Models
+# ===========================================================================
+class PaymentMethod(models.TextChoices):
+    CASH = "CASH", _("Cash")
+    CARD = "CARD", _("Card / POS Terminal")
+    BANK_TRANSFER = "BANK_TRANSFER", _("Bank Transfer")
+
+
+class PaymentStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Verification")
+    CONFIRMED = "CONFIRMED", _("Confirmed")
+    REVERSED = "REVERSED", _("Reversed")
+
+
+class CashHandoverStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Verification")
+    CONFIRMED = "CONFIRMED", _("Confirmed & Reconciled")
+    DISCREPANCY = "DISCREPANCY", _("Discrepancy Flagged")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class CashHandover(models.Model):
+    """
+    Formal custody transfer record of collected cash from salesman van to manager/cashier.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    handover_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="cash_handovers",
+    )
+    received_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="received_handovers",
+    )
+    handover_date = models.DateField(default=timezone.localdate)
+    expected_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated sum of un-handed over cash collections"),
+    )
+    actual_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Physical currency handed over to receiver"),
+    )
+    difference = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("actual_cash - expected_cash (negative indicates a shortage)"),
+    )
+    notes = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=CashHandoverStatus.choices,
+        default=CashHandoverStatus.PENDING,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-handover_date", "-created_at"]
+        verbose_name = _("Cash Handover")
+        verbose_name_plural = _("Cash Handovers")
+
+    def __str__(self):
+        return f"{self.handover_number} - {self.salesman.get_full_name()} ({self.actual_cash} AED)"
+
+
+class Payment(models.Model):
+    """
+    Financial collection record received from customer.
+    Credit is the unpaid balance on an invoice, not a payment method.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    received_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="received_payments",
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    reference_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("External POS terminal auth code, cheque, or bank transfer reference"),
+    )
+    notes = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.CONFIRMED,
+        db_index=True,
+    )
+    idempotency_key = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=_("Client-supplied token preventing accidental duplicate payment submissions"),
+    )
+    handover = models.ForeignKey(
+        CashHandover,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="cash_payments",
+        help_text=_("Linked cash handover to prevent double handover"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-payment_date", "-created_at"]
+        verbose_name = _("Payment")
+        verbose_name_plural = _("Payments")
+
+    def __str__(self):
+        return f"{self.payment_number} - {self.customer.name} ({self.amount} AED via {self.payment_method})"
+
+    @property
+    def total_allocated(self) -> Decimal:
+        alloc = self.allocations.aggregate(models.Sum("allocated_amount"))["allocated_amount__sum"]
+        return alloc or Decimal("0.00")
+
+    @property
+    def unallocated_amount(self) -> Decimal:
+        return max(Decimal("0.00"), self.amount - self.total_allocated)
+
+
+class PaymentAllocation(models.Model):
+    """
+    Mapping table linking payments to specific commercial tax invoices.
+    One payment can cover multiple invoices; one invoice can receive multiple payments.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.CASCADE,
+        related_name="allocations",
+    )
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.PROTECT,
+        related_name="allocations",
+    )
+    allocated_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["payment", "invoice"],
+                name="unique_payment_invoice_allocation",
+            )
+        ]
+        verbose_name = _("Payment Allocation")
+        verbose_name_plural = _("Payment Allocations")
+
+    def __str__(self):
+        return f"{self.payment.payment_number} -> {self.invoice.invoice_number}: {self.allocated_amount} AED"
+
+
+class ExpenseCategory(models.TextChoices):
+    TRANSPORT = "TRANSPORT", _("Transport")
+    FUEL = "FUEL", _("Fuel")
+    SALARY = "SALARY", _("Salary")
+    WAREHOUSE = "WAREHOUSE", _("Warehouse")
+    PACKAGING = "PACKAGING", _("Packaging")
+    MAINTENANCE = "MAINTENANCE", _("Maintenance")
+    OTHER = "OTHER", _("Other")
+
+
+class ExpenseStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Approval")
+    APPROVED = "APPROVED", _("Approved")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class Expense(models.Model):
+    """
+    Company operational expense record with multi-tier approval workflow.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    expense_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    category = models.CharField(
+        max_length=20,
+        choices=ExpenseCategory.choices,
+    )
+    description = models.TextField()
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    expense_date = models.DateField(default=timezone.localdate)
+    recorded_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="recorded_expenses",
+    )
+    approved_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_expenses",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=ExpenseStatus.choices,
+        default=ExpenseStatus.PENDING,
+        db_index=True,
+    )
+    receipt_reference = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Receipt voucher or tax invoice number for audit trail"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-expense_date", "-created_at"]
+        verbose_name = _("Expense")
+        verbose_name_plural = _("Expenses")
+
+    def __str__(self):
+        return f"{self.expense_number} - {self.get_category_display()}: {self.amount} AED ({self.status})"
+
 
 

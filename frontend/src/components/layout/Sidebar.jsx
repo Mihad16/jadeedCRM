@@ -24,6 +24,8 @@ import {
   Shield,
   Boxes,
   RotateCcw,
+  TrendingUp,
+  DollarSign,
 } from 'lucide-react'
 
 // Defined navigation links with required role authorization
@@ -32,6 +34,7 @@ const ALL_NAV_SECTIONS = [
     label: 'Main',
     items: [
       { to: '/', icon: LayoutDashboard, label: 'Dashboard', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/dashboard/owner', icon: TrendingUp, label: 'Owner Financials', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {
@@ -65,14 +68,16 @@ const ALL_NAV_SECTIONS = [
     label: 'Finance',
     items: [
       { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
-      { to: '/payments', icon: CreditCard, label: 'Payments', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
-      { to: '/expenses', icon: Receipt, label: 'Expenses', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/payments', icon: CreditCard, label: 'Payments & Collections', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/statement', icon: FileText, label: 'Statement of Account', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/cash-handovers', icon: DollarSign, label: 'Cash Handovers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/expenses', icon: Receipt, label: 'Expenses', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'Reports',
     items: [
-      { to: '/reports', icon: BarChart3, label: 'Daily Reports', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/reports', icon: BarChart3, label: 'Financial Reports', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {

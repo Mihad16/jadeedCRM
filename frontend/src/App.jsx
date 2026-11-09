@@ -24,12 +24,13 @@ import CreateSalesOrderPage from './pages/CreateSalesOrderPage'
 import DirectSalesPage from './pages/DirectSalesPage'
 import DeliveryManagementPage from './pages/DeliveryManagementPage'
 import InvoiceManagementPage from './pages/InvoiceManagementPage'
+import PaymentsPage from './pages/PaymentsPage'
+import CustomerStatementPage from './pages/CustomerStatementPage'
+import CashHandoverPage from './pages/CashHandoverPage'
+import ExpensesPage from './pages/ExpensesPage'
+import OwnerDashboardPage from './pages/OwnerDashboardPage'
+import ReportsPage from './pages/ReportsPage'
 import PlaceholderPage from './pages/PlaceholderPage'
-import {
-  Receipt,
-  CreditCard,
-  BarChart3,
-} from 'lucide-react'
 
 export default function App() {
   return (
@@ -97,37 +98,17 @@ export default function App() {
                 <Route path="invoices" element={<InvoiceManagementPage />} />
               </Route>
 
+              {/* Day 6: Payments, Statements, Handovers, Expenses & Reports */}
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
+                <Route path="payments" element={<PaymentsPage />} />
+                <Route path="statement" element={<CustomerStatementPage />} />
+                <Route path="cash-handovers" element={<CashHandoverPage />} />
+                <Route path="expenses" element={<ExpensesPage />} />
+              </Route>
+
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
-                <Route
-                  path="payments"
-                  element={
-                    <PlaceholderPage
-                      title="Payments"
-                      description="Record cash, card, bank transfer and credit payments. Track customer balances."
-                      icon={CreditCard}
-                    />
-                  }
-                />
-                <Route
-                  path="expenses"
-                  element={
-                    <PlaceholderPage
-                      title="Expenses & Cash Handovers"
-                      description="Log operational expenses and daily cash handover records."
-                      icon={Receipt}
-                    />
-                  }
-                />
-                <Route
-                  path="reports"
-                  element={
-                    <PlaceholderPage
-                      title="Daily Reports"
-                      description="View daily closing reports, revenue summaries and stock movement logs."
-                      icon={BarChart3}
-                    />
-                  }
-                />
+                <Route path="dashboard/owner" element={<OwnerDashboardPage />} />
+                <Route path="reports" element={<ReportsPage />} />
               </Route>
 
               {/* Catch-all inside AppShell */}

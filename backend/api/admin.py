@@ -20,6 +20,10 @@ from .models import (
     DeliveryItem,
     Invoice,
     InvoiceItem,
+    CashHandover,
+    Expense,
+    Payment,
+    PaymentAllocation,
 )
 
 
@@ -249,6 +253,35 @@ class InvoiceAdmin(admin.ModelAdmin):
     list_filter = ("status", "invoice_date")
     search_fields = ("invoice_number", "customer__name", "sales_order__order_number")
     inlines = [InvoiceItemInline]
+
+
+class PaymentAllocationInline(admin.TabularInline):
+    model = PaymentAllocation
+    extra = 0
+    readonly_fields = [f.name for f in PaymentAllocation._meta.fields]
+
+
+@admin.register(Payment)
+class PaymentAdmin(admin.ModelAdmin):
+    list_display = ("payment_number", "customer", "received_by", "amount", "payment_method", "payment_date", "status", "created_at")
+    list_filter = ("status", "payment_method", "payment_date")
+    search_fields = ("payment_number", "customer__name", "reference_number")
+    inlines = [PaymentAllocationInline]
+
+
+@admin.register(CashHandover)
+class CashHandoverAdmin(admin.ModelAdmin):
+    list_display = ("handover_number", "salesman", "received_by", "handover_date", "expected_cash", "actual_cash", "difference", "status", "created_at")
+    list_filter = ("status", "handover_date")
+    search_fields = ("handover_number", "salesman__first_name", "salesman__last_name")
+
+
+@admin.register(Expense)
+class ExpenseAdmin(admin.ModelAdmin):
+    list_display = ("expense_number", "category", "amount", "payment_method", "expense_date", "recorded_by", "approved_by", "status", "created_at")
+    list_filter = ("category", "status", "payment_method", "expense_date")
+    search_fields = ("expense_number", "description", "receipt_reference")
+
 
 
 

@@ -425,3 +425,103 @@ class IsInvoicePermission(BaseRolePermission):
         return False
 
 
+# ===========================================================================
+# Day 6: Payments, Handovers & Expenses Permissions
+# ===========================================================================
+class IsPaymentPermission(BaseRolePermission):
+    """
+    Payments access policy:
+      - OWNER, MANAGER, ACCOUNTANT: Full access.
+      - SALESMAN: Can record collections for assigned customers; view own collections.
+      - WAREHOUSE: No access.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.WAREHOUSE:
+            return False
+        if request.method == "POST":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT, UserRole.SALESMAN)
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            return obj.received_by_id == request.user.id or obj.customer.assigned_salesman_id == request.user.id
+        return False
+
+
+class IsCashHandoverPermission(BaseRolePermission):
+    """
+    Cash Handover policy:
+      - OWNER, MANAGER: View all, confirm receipt.
+      - SALESMAN: Create own handovers, view own handovers.
+      - ACCOUNTANT: View all.
+      - WAREHOUSE: No access.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.WAREHOUSE:
+            return False
+        if request.method == "POST":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.SALESMAN)
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            return obj.salesman_id == request.user.id
+        return False
+
+
+class IsExpensePermission(BaseRolePermission):
+    """
+    Expense policy:
+      - OWNER, MANAGER: Full access (record, approve, reject).
+      - SALESMAN: Record own expenses, view own expenses.
+      - ACCOUNTANT: View all, record.
+      - WAREHOUSE: No access.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.WAREHOUSE:
+            return False
+        if request.method == "POST":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT, UserRole.SALESMAN)
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            return obj.recorded_by_id == request.user.id
+        return False
+
+
+class IsFinancialDashboardPermission(BaseRolePermission):
+    """
+    Financial reports & executive dashboard:
+      - OWNER, MANAGER, ACCOUNTANT: Full access.
+      - SALESMAN, WAREHOUSE: Forbidden.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+
+
+

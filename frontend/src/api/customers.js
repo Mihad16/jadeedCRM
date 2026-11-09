@@ -29,3 +29,5 @@ export const customerApi = {
     return response.data
   },
 }
+
+export const customersApi = customerApi

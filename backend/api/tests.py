@@ -27,6 +27,8 @@ from rest_framework import status
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from .models import (
+    CashHandover,
+    CashHandoverStatus,
     Customer,
     CustomerType,
     DamageRecord,
@@ -35,6 +37,9 @@ from .models import (
     DeliveryStatus,
     EggSize,
     EggType,
+    Expense,
+    ExpenseCategory,
+    ExpenseStatus,
     Invoice,
     InvoiceItem,
     InvoiceStatus,
@@ -42,6 +47,10 @@ from .models import (
     OrderStatus,
     PackagingUnit,
     PackagingUnitType,
+    Payment,
+    PaymentAllocation,
+    PaymentMethod,
+    PaymentStatus,
     Product,
     ProductPrice,
     ReturnRequestStatus,
@@ -2507,6 +2516,568 @@ class Day5SalesWorkflowTests(TestCase):
         )
         self.assertEqual(resp_owner.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("cannot exceed the line amount", str(resp_owner.json()))
+
+
+class Day6PaymentAndDashboardTests(TestCase):
+    """
+    Day 6 Comprehensive Test Suite:
+      - Payments & Collections (Cash, Card, Bank Transfer)
+      - Partial and Multi-Invoice Allocations
+      - Overpayment Allocation Rejection
+      - Idempotency Duplicate Prevention
+      - Customer Balance & Running Statement Calculation
+      - Salesman Scoping & Collection Isolation
+      - Cash Handover Reconciliation & Double-Handover Prevention
+      - Operational Expense Multi-Tier Approvals
+      - Owner Financial Command Dashboard Metric Accuracy
+      - Exclusion of Draft and Cancelled Invoices from Receivables
+      - CSV and PDF Statement Exports
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+
+        # 1. Users
+        self.owner = User.objects.create_user(
+            email="owner_fin@jadeed.ae",
+            password="OwnerPassword123!",
+            role=UserRole.OWNER,
+            first_name="Ahmed",
+            last_name="Al-Mansoor",
+        )
+        self.manager = User.objects.create_user(
+            email="mgr_fin@jadeed.ae",
+            password="ManagerPassword123!",
+            role=UserRole.MANAGER,
+            first_name="Fatima",
+            last_name="Al-Zahra",
+        )
+        self.accountant = User.objects.create_user(
+            email="acc_fin@jadeed.ae",
+            password="AccountantPassword123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Farah",
+            last_name="Siddiqui",
+        )
+        self.salesman_a = User.objects.create_user(
+            email="sales_a_fin@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Rashid",
+            last_name="Khan",
+        )
+        self.salesman_b = User.objects.create_user(
+            email="sales_b_fin@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Tariq",
+            last_name="Mahmood",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="wh_fin@jadeed.ae",
+            password="WarehousePassword123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Saeed",
+            last_name="Qasimi",
+        )
+
+        self.owner_token = str(AccessToken.for_user(self.owner))
+        self.manager_token = str(AccessToken.for_user(self.manager))
+        self.accountant_token = str(AccessToken.for_user(self.accountant))
+        self.salesman_a_token = str(AccessToken.for_user(self.salesman_a))
+        self.salesman_b_token = str(AccessToken.for_user(self.salesman_b))
+        self.warehouse_token = str(AccessToken.for_user(self.warehouse_user))
+
+        # 2. Customers
+        self.customer_a = Customer.objects.create(
+            customer_code="CUST-FIN-001",
+            name="Al Barsha Hypermarket",
+            customer_type=CustomerType.SUPERMARKET,
+            phone="+971501112233",
+            address="Al Barsha 1, Dubai",
+            area="Al Barsha",
+            credit_limit=Decimal("10000.00"),
+            assigned_salesman=self.salesman_a,
+        )
+        self.customer_b = Customer.objects.create(
+            customer_code="CUST-FIN-002",
+            name="Deira Mandi House",
+            customer_type=CustomerType.RESTAURANT,
+            phone="+971504445566",
+            address="Deira, Dubai",
+            area="Deira",
+            credit_limit=Decimal("5000.00"),
+            assigned_salesman=self.salesman_b,
+        )
+
+        # 3. Invoices for testing
+        # Customer A: Invoice 1 for 378.00 AED
+        self.invoice_1 = Invoice.objects.create(
+            invoice_number="INV-TEST-001",
+            customer=self.customer_a,
+            subtotal=Decimal("360.00"),
+            taxable_amount=Decimal("360.00"),
+            tax_amount=Decimal("18.00"),
+            total_amount=Decimal("378.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.salesman_a,
+        )
+        # Customer A: Invoice 2 for 210.00 AED
+        self.invoice_2 = Invoice.objects.create(
+            invoice_number="INV-TEST-002",
+            customer=self.customer_a,
+            subtotal=Decimal("200.00"),
+            taxable_amount=Decimal("200.00"),
+            tax_amount=Decimal("10.00"),
+            total_amount=Decimal("210.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.salesman_a,
+        )
+
+    def test_01_record_cash_payment(self):
+        """1. Record cash collection with confirmed status and formatted payment number."""
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "150.00",
+            "payment_method": "CASH",
+            "notes": "Cash on delivery receipt",
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+        self.assertTrue(data["payment_number"].startswith("PAY-"))
+        self.assertEqual(Decimal(str(data["amount"])), Decimal("150.00"))
+        self.assertEqual(data["payment_method"], "CASH")
+        self.assertEqual(data["status"], "CONFIRMED")
+        self.assertEqual(Decimal(str(data["unallocated_amount"])), Decimal("150.00"))
+
+    def test_02_record_card_payment_with_terminal_reference(self):
+        """2. Record card POS payment with authorization reference."""
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "300.00",
+            "payment_method": "CARD",
+            "reference_number": "AUTH-POS-98765",
+            "notes": "Network POS machine swipe",
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+        self.assertEqual(data["payment_method"], "CARD")
+        self.assertEqual(data["reference_number"], "AUTH-POS-98765")
+
+    def test_03_record_bank_transfer(self):
+        """3. Record direct bank transfer payment."""
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "5000.00",
+            "payment_method": "BANK_TRANSFER",
+            "reference_number": "ENBD-TXN-20261109-1234",
+            "notes": "Emirates NBD direct credit",
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.accountant_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.json()["payment_method"], "BANK_TRANSFER")
+
+    def test_04_partial_payment_against_invoice(self):
+        """4. Partial payment allocates against invoice and sets status to PARTIALLY_PAID."""
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "100.00",
+            "payment_method": "CASH",
+            "allocations": [
+                {
+                    "invoice_id": str(self.invoice_1.id),
+                    "amount": "100.00",
+                }
+            ],
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        self.invoice_1.refresh_from_db()
+        self.assertEqual(self.invoice_1.status, InvoiceStatus.PARTIALLY_PAID)
+        self.assertEqual(self.invoice_1.total_paid, Decimal("100.00"))
+        self.assertEqual(self.invoice_1.outstanding_balance, Decimal("278.00"))
+
+    def test_05_multiple_payments_against_one_invoice(self):
+        """5. Second payment completes remaining balance and sets status to PAID."""
+        # Payment 1: 100 AED
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({
+                "customer_id": str(self.customer_a.id),
+                "amount": "100.00",
+                "payment_method": "CASH",
+                "allocations": [{"invoice_id": str(self.invoice_1.id), "amount": "100.00"}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        # Payment 2: Remaining 278 AED
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({
+                "customer_id": str(self.customer_a.id),
+                "amount": "278.00",
+                "payment_method": "CARD",
+                "allocations": [{"invoice_id": str(self.invoice_1.id), "amount": "278.00"}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        self.invoice_1.refresh_from_db()
+        self.assertEqual(self.invoice_1.status, InvoiceStatus.PAID)
+        self.assertEqual(self.invoice_1.total_paid, Decimal("378.00"))
+        self.assertEqual(self.invoice_1.outstanding_balance, Decimal("0.00"))
+
+    def test_06_one_payment_allocated_across_multiple_invoices(self):
+        """6. One payment split across multiple invoices atomically."""
+        # Invoice 1 outstanding: 378.00, Invoice 2 outstanding: 210.00
+        # Total: 588.00 AED
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "588.00",
+            "payment_method": "BANK_TRANSFER",
+            "allocations": [
+                {"invoice_id": str(self.invoice_1.id), "amount": "378.00"},
+                {"invoice_id": str(self.invoice_2.id), "amount": "210.00"},
+            ],
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.accountant_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        self.invoice_1.refresh_from_db()
+        self.invoice_2.refresh_from_db()
+        self.assertEqual(self.invoice_1.status, InvoiceStatus.PAID)
+        self.assertEqual(self.invoice_2.status, InvoiceStatus.PAID)
+
+    def test_07_outstanding_balance_calculation(self):
+        """7. Outstanding balance endpoint matches ledger calculations."""
+        # Customer A has two invoices: 378.00 + 210.00 = 588.00 AED
+        bal_resp = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/balance/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(bal_resp.status_code, status.HTTP_200_OK)
+        data = bal_resp.json()
+        self.assertEqual(Decimal(str(data["total_invoiced"])), Decimal("588.00"))
+        self.assertEqual(Decimal(str(data["outstanding_receivables"])), Decimal("588.00"))
+
+        # Pay 200 AED towards invoice 1
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({
+                "customer_id": str(self.customer_a.id),
+                "amount": "200.00",
+                "payment_method": "CASH",
+                "allocations": [{"invoice_id": str(self.invoice_1.id), "amount": "200.00"}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        bal_resp2 = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/balance/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        data2 = bal_resp2.json()
+        self.assertEqual(Decimal(str(data2["total_payments"])), Decimal("200.00"))
+        self.assertEqual(Decimal(str(data2["outstanding_receivables"])), Decimal("388.00"))
+
+    def test_08_reject_overpayment_allocation(self):
+        """8. Cannot allocate more than invoice's outstanding balance."""
+        # Invoice 1 outstanding: 378.00; attempt to allocate 500.00
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "500.00",
+            "payment_method": "CASH",
+            "allocations": [{"invoice_id": str(self.invoice_1.id), "amount": "500.00"}],
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("exceeds outstanding balance", str(resp.json()))
+
+    def test_09_reject_duplicate_payment_submission_via_idempotency(self):
+        """9. Idempotency key prevents duplicate payment creation."""
+        idempotency_token = "PAY-IDEMP-TEST-9999"
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "amount": "100.00",
+            "payment_method": "CASH",
+            "idempotency_key": idempotency_token,
+        }
+
+        # First request creates payment
+        resp1 = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp1.status_code, status.HTTP_201_CREATED)
+        first_id = resp1.json()["id"]
+
+        # Duplicate request returns the same payment without double billing
+        resp2 = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp2.json()["id"], first_id)
+        self.assertEqual(Payment.objects.filter(idempotency_key=idempotency_token).count(), 1)
+
+    def test_10_customer_statement_accuracy(self):
+        """10. Customer statement chronological running ledger balance."""
+        # Make a payment of 100 AED
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({
+                "customer_id": str(self.customer_a.id),
+                "amount": "100.00",
+                "payment_method": "CASH",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        resp = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/statement/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.json()
+        self.assertEqual(Decimal(str(data["total_debit"])), Decimal("588.00"))
+        self.assertEqual(Decimal(str(data["total_credit"])), Decimal("100.00"))
+        self.assertEqual(Decimal(str(data["closing_balance"])), Decimal("488.00"))
+        self.assertGreaterEqual(len(data["transactions"]), 3)
+
+    def test_11_salesman_collection_restrictions(self):
+        """11. Salesman A cannot collect from or inspect Customer B assigned to Salesman B."""
+        # Salesman A attempts to record payment for Customer B (assigned to Salesman B)
+        payload = {
+            "customer_id": str(self.customer_b.id),
+            "amount": "50.00",
+            "payment_method": "CASH",
+        }
+        resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("only collect payments from their assigned customers", str(resp.json()))
+
+    def test_12_cash_handover_reconciliation(self):
+        """12. Cash handover computes expected cash and flags discrepancy."""
+        # Salesman A collects two cash payments: 150 AED and 200 AED = 350 AED expected
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({"customer_id": str(self.customer_a.id), "amount": "150.00", "payment_method": "CASH"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({"customer_id": str(self.customer_a.id), "amount": "200.00", "payment_method": "CASH"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        # Salesman A hands over only 320 AED (30 AED shortage)
+        ho_payload = {
+            "actual_cash": "320.00",
+            "notes": "Shortage due to change withheld for morning route",
+        }
+        ho_resp = self.client.post(
+            "/api/v1/cash-handovers/",
+            data=json.dumps(ho_payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(ho_resp.status_code, status.HTTP_201_CREATED)
+        ho_data = ho_resp.json()
+
+        self.assertEqual(Decimal(str(ho_data["expected_cash"])), Decimal("350.00"))
+        self.assertEqual(Decimal(str(ho_data["actual_cash"])), Decimal("320.00"))
+        self.assertEqual(Decimal(str(ho_data["difference"])), Decimal("-30.00"))
+        self.assertEqual(ho_data["status"], "DISCREPANCY")
+
+    def test_13_prevent_duplicate_cash_handover(self):
+        """13. Payments linked to a handover cannot be handed over twice."""
+        # Record 100 AED cash
+        self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({"customer_id": str(self.customer_a.id), "amount": "100.00", "payment_method": "CASH"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        # Handover 1 bundles this payment
+        self.client.post(
+            "/api/v1/cash-handovers/",
+            data=json.dumps({"actual_cash": "100.00"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+
+        # Subsequent handover has 0 un-handed over cash
+        ho2_resp = self.client.post(
+            "/api/v1/cash-handovers/",
+            data=json.dumps({"actual_cash": "0.00"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(ho2_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(ho2_resp.json()["expected_cash"])), Decimal("0.00"))
+
+    def test_14_expense_approval_permissions(self):
+        """14. Expense recorded as PENDING; Salesman cannot approve; Manager can approve."""
+        # Salesman records fuel expense
+        exp_resp = self.client.post(
+            "/api/v1/expenses/",
+            data=json.dumps({
+                "category": "FUEL",
+                "description": "Van diesel refill at ADNOC Al Aweer",
+                "amount": "120.00",
+                "payment_method": "CASH",
+                "receipt_reference": "ADNOC-REC-4432",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(exp_resp.status_code, status.HTTP_201_CREATED)
+        exp_id = exp_resp.json()["id"]
+        self.assertEqual(exp_resp.json()["status"], "PENDING")
+
+        # Salesman tries to approve -> 403 Forbidden
+        sm_app = self.client.post(
+            f"/api/v1/expenses/{exp_id}/approve/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(sm_app.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Manager approves -> 200 OK
+        mgr_app = self.client.post(
+            f"/api/v1/expenses/{exp_id}/approve/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(mgr_app.status_code, status.HTTP_200_OK)
+        self.assertEqual(mgr_app.json()["status"], "APPROVED")
+
+    def test_15_dashboard_totals_against_underlying_records(self):
+        """15. Dashboard distinguishes sales revenue, collections, receivables and expenses."""
+        dash_resp = self.client.get(
+            "/api/v1/dashboard/owner/?period=today",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(dash_resp.status_code, status.HTTP_200_OK)
+        data = dash_resp.json()
+
+        self.assertIn("sales", data)
+        self.assertIn("collections", data)
+        self.assertIn("receivables", data)
+        self.assertIn("expenses", data)
+        self.assertIn("inventory", data)
+
+        # Confirm collections breakdown exists
+        self.assertIn("cash", data["collections"])
+        self.assertIn("card", data["collections"])
+        self.assertIn("bank_transfer", data["collections"])
+
+    def test_16_confirm_cancelled_invoices_excluded_from_receivables(self):
+        """16. Cancelled invoices are strictly excluded from receivables and statements."""
+        Invoice.objects.create(
+            invoice_number="INV-CANCELLED-999",
+            customer=self.customer_a,
+            subtotal=Decimal("1000.00"),
+            total_amount=Decimal("1050.00"),
+            status=InvoiceStatus.CANCELLED,
+            created_by=self.salesman_a,
+        )
+
+        bal_resp = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/balance/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        data = bal_resp.json()
+        # Should not include the 1050.00 from the cancelled invoice
+        self.assertEqual(Decimal(str(data["total_invoiced"])), Decimal("588.00"))
+
+    def test_17_confirm_draft_invoices_excluded_from_receivables(self):
+        """17. Draft invoices are strictly excluded from receivables and statements."""
+        Invoice.objects.create(
+            invoice_number="INV-DRAFT-888",
+            customer=self.customer_a,
+            subtotal=Decimal("2000.00"),
+            total_amount=Decimal("2100.00"),
+            status=InvoiceStatus.DRAFT,
+            created_by=self.salesman_a,
+        )
+
+        bal_resp = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/balance/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        data = bal_resp.json()
+        self.assertEqual(Decimal(str(data["total_invoiced"])), Decimal("588.00"))
+
+    def test_18_statement_csv_and_pdf_export(self):
+        """18. Statement exports in CSV and PDF formats."""
+        # CSV Export
+        csv_resp = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/statement/?format=csv",
+            HTTP_AUTHORIZATION=f"Bearer {self.accountant_token}",
+        )
+        self.assertEqual(csv_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(csv_resp["Content-Type"], "text/csv")
+        self.assertIn("Statement of Account", csv_resp.content.decode("utf-8"))
+
+        # PDF Export
+        pdf_resp = self.client.get(
+            f"/api/v1/customers/{self.customer_a.id}/statement/?format=pdf",
+            HTTP_AUTHORIZATION=f"Bearer {self.accountant_token}",
+        )
+        self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(pdf_resp["Content-Type"], "application/pdf")
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
 
 
 

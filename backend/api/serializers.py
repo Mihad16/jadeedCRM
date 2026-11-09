@@ -10,17 +10,26 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
+    CashHandover,
+    CashHandoverStatus,
     Customer,
     DamageRecord,
     Delivery,
     DeliveryItem,
     DeliveryStatus,
+    Expense,
+    ExpenseCategory,
+    ExpenseStatus,
     Invoice,
     InvoiceItem,
     InvoiceStatus,
     MovementType,
     OrderStatus,
     PackagingUnit,
+    Payment,
+    PaymentAllocation,
+    PaymentMethod,
+    PaymentStatus,
     Product,
     ProductPrice,
     ReturnRequestStatus,
@@ -937,6 +946,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
     delivery_number = serializers.CharField(source='delivery.delivery_number', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    outstanding_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     items = InvoiceItemSerializer(many=True, read_only=True)
 
     class Meta:
@@ -958,6 +969,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'taxable_amount',
             'tax_amount',
             'total_amount',
+            'total_paid',
+            'outstanding_balance',
             'status',
             'status_display',
             'notes',
@@ -1005,4 +1018,180 @@ class DirectSaleInputSerializer(serializers.Serializer):
     salesman_id = serializers.IntegerField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
     items = OrderLineInputSerializer(many=True)
+
+
+# ===========================================================================
+# Day 6: Payments, Allocations, Cash Handovers & Expenses Serializers
+# ===========================================================================
+class PaymentAllocationSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    invoice_total = serializers.DecimalField(source="invoice.total_amount", max_digits=12, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = PaymentAllocation
+        fields = [
+            "id",
+            "invoice",
+            "invoice_number",
+            "invoice_total",
+            "allocated_amount",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class PaymentSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_code = serializers.CharField(source="customer.customer_code", read_only=True)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    received_by_name = serializers.CharField(source="received_by.get_full_name", read_only=True)
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    total_allocated = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    unallocated_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    allocations = PaymentAllocationSerializer(many=True, read_only=True)
+    handover_number = serializers.CharField(source="handover.handover_number", read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = [
+            "id",
+            "payment_number",
+            "customer",
+            "customer_name",
+            "customer_code",
+            "customer_phone",
+            "received_by",
+            "received_by_name",
+            "payment_date",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "reference_number",
+            "notes",
+            "status",
+            "status_display",
+            "idempotency_key",
+            "handover",
+            "handover_number",
+            "total_allocated",
+            "unallocated_amount",
+            "allocations",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class InvoiceAllocationInputSerializer(serializers.Serializer):
+    invoice_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class PaymentCreateInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices)
+    payment_date = serializers.DateField(required=False)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    auto_allocate = serializers.BooleanField(required=False, default=False)
+    allocations = InvoiceAllocationInputSerializer(many=True, required=False)
+
+
+class PaymentAllocateInputSerializer(serializers.Serializer):
+    allocations = InvoiceAllocationInputSerializer(many=True)
+
+
+class PaymentReverseInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True)
+
+
+class CashHandoverSerializer(serializers.ModelSerializer):
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    salesman_email = serializers.CharField(source="salesman.email", read_only=True)
+    received_by_name = serializers.CharField(source="received_by.get_full_name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    payments_count = serializers.IntegerField(source="cash_payments.count", read_only=True)
+
+    class Meta:
+        model = CashHandover
+        fields = [
+            "id",
+            "handover_number",
+            "salesman",
+            "salesman_name",
+            "salesman_email",
+            "received_by",
+            "received_by_name",
+            "handover_date",
+            "expected_cash",
+            "actual_cash",
+            "difference",
+            "notes",
+            "status",
+            "status_display",
+            "payments_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class CashHandoverCreateInputSerializer(serializers.Serializer):
+    actual_cash = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"))
+    handover_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    payment_ids = serializers.ListField(child=serializers.UUIDField(), required=False)
+
+
+class CashHandoverConfirmInputSerializer(serializers.Serializer):
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class ExpenseSerializer(serializers.ModelSerializer):
+    category_display = serializers.CharField(source="get_category_display", read_only=True)
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    recorded_by_name = serializers.CharField(source="recorded_by.get_full_name", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = Expense
+        fields = [
+            "id",
+            "expense_number",
+            "category",
+            "category_display",
+            "description",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "expense_date",
+            "recorded_by",
+            "recorded_by_name",
+            "approved_by",
+            "approved_by_name",
+            "status",
+            "status_display",
+            "receipt_reference",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class ExpenseCreateInputSerializer(serializers.Serializer):
+    category = serializers.ChoiceField(choices=ExpenseCategory.choices)
+    description = serializers.CharField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices, default=PaymentMethod.CASH)
+    expense_date = serializers.DateField(required=False)
+    receipt_reference = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+
+class ExpenseActionInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True)
+
 

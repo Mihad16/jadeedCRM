@@ -14,27 +14,38 @@ import django
 from django.conf import settings
 from django.db import connection, models
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .models import (
+    CashHandover,
+    CashHandoverStatus,
     Customer,
     DamageRecord,
     Delivery,
     DeliveryItem,
     DeliveryStatus,
+    Expense,
+    ExpenseCategory,
+    ExpenseStatus,
     Invoice,
     InvoiceItem,
     InvoiceStatus,
     MovementType,
     OrderStatus,
     PackagingUnit,
+    Payment,
+    PaymentAllocation,
+    PaymentMethod,
+    PaymentStatus,
     Product,
     ProductPrice,
     ReturnRequestStatus,
@@ -53,10 +64,14 @@ from .models import (
 )
 from .permissions import (
     IsAdjustmentAdmin,
+    IsCashHandoverPermission,
     IsCustomerPermission,
     IsDamageReportAllowed,
     IsDeliveryPermission,
+    IsExpensePermission,
+    IsFinancialDashboardPermission,
     IsInvoicePermission,
+    IsPaymentPermission,
     IsPriceAdminOrReadOnly,
     IsProductCatalogAdminOrReadOnly,
     IsReturnRequestAllowed,
@@ -69,6 +84,9 @@ from .permissions import (
 )
 from .throttling import LoginRateThrottle
 from .serializers import (
+    CashHandoverConfirmInputSerializer,
+    CashHandoverCreateInputSerializer,
+    CashHandoverSerializer,
     CustomTokenObtainPairSerializer,
     CustomerSerializer,
     DamageRecordInputSerializer,
@@ -78,10 +96,18 @@ from .serializers import (
     DeliveryItemSerializer,
     DeliverySerializer,
     DirectSaleInputSerializer,
+    ExpenseActionInputSerializer,
+    ExpenseCreateInputSerializer,
+    ExpenseSerializer,
     InvoiceItemSerializer,
     InvoiceSerializer,
     OrderLineInputSerializer,
     PackagingUnitSerializer,
+    PaymentAllocateInputSerializer,
+    PaymentAllocationSerializer,
+    PaymentCreateInputSerializer,
+    PaymentReverseInputSerializer,
+    PaymentSerializer,
     ProductPriceSerializer,
     ProductSerializer,
     SalesOrderCreateInputSerializer,
@@ -101,6 +127,25 @@ from .serializers import (
     UserMeUpdateSerializer,
     UserPublicSerializer,
     WarehouseSerializer,
+)
+from .payment_service import (
+    allocate_payment,
+    approve_expense,
+    confirm_cash_handover,
+    create_cash_handover,
+    get_customer_account_balance,
+    get_customer_statement,
+    get_owner_dashboard_metrics,
+    record_expense,
+    record_payment,
+    reject_expense,
+    reverse_payment,
+)
+from .report_service import (
+    export_collections_csv,
+    export_outstanding_receivables_csv,
+    export_statement_csv,
+    export_statement_pdf,
 )
 from .sales_service import (
     approve_sales_order,
@@ -1480,6 +1525,383 @@ class SalesDashboardSummaryView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+# ===========================================================================
+# Day 6: Payments, Allocations, Cash Handovers & Expenses Views
+# ===========================================================================
+class PaymentViewSet(viewsets.ModelViewSet):
+    """
+    Financial collection records received from customers.
+    Roles:
+      - Salesman: records collections for assigned customers, views own collections.
+      - Owner, Manager, Accountant: view all, allocate, reverse.
+      - Warehouse: Denied.
+    """
+
+    serializer_class = PaymentSerializer
+    permission_classes = [IsPaymentPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            Payment.objects.select_related("customer", "received_by", "handover")
+            .prefetch_related("allocations__invoice")
+            .order_by("-payment_date", "-created_at")
+        )
+        if user.is_authenticated and user.role == UserRole.SALESMAN:
+            qs = qs.filter(models.Q(received_by=user) | models.Q(customer__assigned_salesman=user))
+
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+
+        method = self.request.query_params.get("payment_method")
+        if method:
+            qs = qs.filter(payment_method=method.upper())
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        handover_id = self.request.query_params.get("handover_id")
+        if handover_id:
+            qs = qs.filter(handover_id=handover_id)
+
+        unhanded = self.request.query_params.get("unhanded")
+        if unhanded and unhanded.lower() in ["true", "1"]:
+            qs = qs.filter(payment_method=PaymentMethod.CASH, handover__isnull=True, status=PaymentStatus.CONFIRMED)
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(payment_number__icontains=search)
+                | models.Q(customer__name__icontains=search)
+                | models.Q(reference_number__icontains=search)
+            )
+
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = PaymentCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        payment = record_payment(
+            customer=data["customer_id"],
+            amount=data["amount"],
+            payment_method=data["payment_method"],
+            received_by=request.user,
+            payment_date=data.get("payment_date"),
+            reference_number=data.get("reference_number", ""),
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+            invoice_allocations=data.get("allocations"),
+            auto_allocate=data.get("auto_allocate", False),
+        )
+        output_serializer = self.get_serializer(payment)
+        return Response(output_serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="allocate")
+    def allocate(self, request, pk=None):
+        """Allocate unallocated payment balance across customer invoices."""
+        payment = self.get_object()
+        serializer = PaymentAllocateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        allocate_payment(payment, serializer.validated_data["allocations"])
+        payment.refresh_from_db()
+        return Response(self.get_serializer(payment).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="reverse")
+    def reverse(self, request, pk=None):
+        """Reverse a confirmed payment. Salesmen are prohibited from reversing."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT]:
+            return Response(
+                {"error": "Only Managers, Owners, or Accountants can reverse confirmed payments."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        payment = self.get_object()
+        serializer = PaymentReverseInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        reversed_payment = reverse_payment(
+            payment=payment,
+            reversed_by=request.user,
+            reason=serializer.validated_data.get("reason", ""),
+        )
+        return Response(self.get_serializer(reversed_payment).data, status=status.HTTP_200_OK)
+
+
+class CashHandoverViewSet(viewsets.ModelViewSet):
+    """
+    Custody transfer of collected physical cash from salesman to cashier/manager.
+    """
+
+    serializer_class = CashHandoverSerializer
+    permission_classes = [IsCashHandoverPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            CashHandover.objects.select_related("salesman", "received_by")
+            .prefetch_related("cash_payments")
+            .order_by("-handover_date", "-created_at")
+        )
+        if user.is_authenticated and user.role == UserRole.SALESMAN:
+            qs = qs.filter(salesman=user)
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        salesman_id = self.request.query_params.get("salesman_id")
+        if salesman_id:
+            qs = qs.filter(salesman_id=salesman_id)
+
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = CashHandoverCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        salesman = request.user
+        if request.user.role in [UserRole.OWNER, UserRole.MANAGER] and request.data.get("salesman_id"):
+            salesman = User.objects.filter(id=request.data["salesman_id"]).first()
+            if not salesman:
+                return Response({"error": "Salesman not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        handover = create_cash_handover(
+            salesman=salesman,
+            actual_cash=data["actual_cash"],
+            handover_date=data.get("handover_date"),
+            notes=data.get("notes", ""),
+            payment_ids=data.get("payment_ids"),
+        )
+        return Response(self.get_serializer(handover).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="confirm")
+    def confirm(self, request, pk=None):
+        """Manager / Owner confirms receipt of cash handover."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Managers or Owners can confirm cash handovers."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        handover = self.get_object()
+        serializer = CashHandoverConfirmInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        confirmed_handover = confirm_cash_handover(
+            handover=handover,
+            received_by=request.user,
+            notes=serializer.validated_data.get("notes", ""),
+        )
+        return Response(self.get_serializer(confirmed_handover).data, status=status.HTTP_200_OK)
+
+
+class ExpenseViewSet(viewsets.ModelViewSet):
+    """
+    Company operational expenses with approval workflow.
+    """
+
+    serializer_class = ExpenseSerializer
+    permission_classes = [IsExpensePermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            Expense.objects.select_related("recorded_by", "approved_by")
+            .order_by("-expense_date", "-created_at")
+        )
+        if user.is_authenticated and user.role == UserRole.SALESMAN:
+            qs = qs.filter(recorded_by=user)
+
+        category = self.request.query_params.get("category")
+        if category:
+            qs = qs.filter(category=category.upper())
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        payment_method = self.request.query_params.get("payment_method")
+        if payment_method:
+            qs = qs.filter(payment_method=payment_method.upper())
+
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = ExpenseCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        expense = record_expense(
+            category=data["category"],
+            description=data["description"],
+            amount=data["amount"],
+            payment_method=data.get("payment_method", "CASH"),
+            recorded_by=request.user,
+            expense_date=data.get("expense_date"),
+            receipt_reference=data.get("receipt_reference", ""),
+        )
+        return Response(self.get_serializer(expense).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="approve")
+    def approve(self, request, pk=None):
+        """Owner or Manager approves operational expense."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Managers or Owners can approve expenses."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        expense = self.get_object()
+        approved = approve_expense(expense, approved_by=request.user)
+        return Response(self.get_serializer(approved).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="reject")
+    def reject(self, request, pk=None):
+        """Owner or Manager rejects operational expense."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Managers or Owners can reject expenses."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        expense = self.get_object()
+        serializer = ExpenseActionInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        rejected = reject_expense(expense, approved_by=request.user, reason=serializer.validated_data.get("reason", ""))
+        return Response(self.get_serializer(rejected).data, status=status.HTTP_200_OK)
+
+
+class CustomerAccountBalanceView(APIView):
+    """
+    GET /api/v1/customers/{customer_id}/balance/
+    Returns real-time ledger balance: total invoiced, total payments, receivables, and unallocated credits.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def perform_content_negotiation(self, request, force=False):
+        return (JSONRenderer(), "application/json")
+
+    def get(self, request, customer_id):
+        customer = Customer.objects.filter(id=customer_id).first()
+        if not customer:
+            return Response({"error": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if request.user.role == UserRole.SALESMAN:
+            if customer.assigned_salesman_id and customer.assigned_salesman_id != request.user.id:
+                return Response({"error": "You can only view balances for your assigned customers."}, status=status.HTTP_403_FORBIDDEN)
+
+        balance_data = get_customer_account_balance(customer)
+        return Response(balance_data, status=status.HTTP_200_OK)
+
+
+class CustomerStatementView(APIView):
+    """
+    GET /api/v1/customers/{customer_id}/statement/
+    Returns full running ledger statement of account.
+    Formats supported: JSON (default), CSV (?format=csv), PDF (?format=pdf).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def perform_content_negotiation(self, request, force=False):
+        return (JSONRenderer(), "application/json")
+
+    def get(self, request, customer_id):
+        customer = Customer.objects.filter(id=customer_id).first()
+        if not customer:
+            return Response({"error": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if request.user.role == UserRole.SALESMAN:
+            if customer.assigned_salesman_id and customer.assigned_salesman_id != request.user.id:
+                return Response({"error": "You can only view statements for your assigned customers."}, status=status.HTTP_403_FORBIDDEN)
+
+        start_date = request.query_params.get("start_date")
+        end_date = request.query_params.get("end_date")
+        statement_data = get_customer_statement(customer, start_date=start_date, end_date=end_date)
+
+        export_format = request.query_params.get("format", "json").lower()
+        if export_format == "csv":
+            csv_content = export_statement_csv(statement_data)
+            response = HttpResponse(csv_content, content_type="text/csv")
+            response["Content-Disposition"] = f'attachment; filename="Statement_{customer.customer_code}.csv"'
+            return response
+        elif export_format == "pdf":
+            pdf_bytes = export_statement_pdf(statement_data)
+            response = HttpResponse(pdf_bytes, content_type="application/pdf")
+            response["Content-Disposition"] = f'inline; filename="Statement_{customer.customer_code}.pdf"'
+            return response
+
+        return Response(statement_data, status=status.HTTP_200_OK)
+
+
+class OwnerDashboardFinancialView(APIView):
+    """
+    GET /api/v1/dashboard/owner/
+    Executive financial command dashboard for Owner, Manager, and Accountant.
+    """
+
+    permission_classes = [IsFinancialDashboardPermission]
+
+    def get(self, request):
+        period = request.query_params.get("period", "today").lower()
+        today = timezone.localdate()
+        start_date = None
+        end_date = None
+
+        if period == "today":
+            start_date = today
+            end_date = today
+        elif period == "yesterday":
+            start_date = today - datetime.timedelta(days=1)
+            end_date = start_date
+        elif period == "7days":
+            start_date = today - datetime.timedelta(days=7)
+            end_date = today
+        elif period == "month":
+            start_date = today.replace(day=1)
+            end_date = today
+        elif period == "custom":
+            start_date = request.query_params.get("start_date")
+            end_date = request.query_params.get("end_date")
+
+        metrics = get_owner_dashboard_metrics(start_date=start_date, end_date=end_date)
+        return Response(metrics, status=status.HTTP_200_OK)
+
+
+class ReportsExportView(APIView):
+    """
+    CSV and PDF financial reports export endpoint.
+    """
+
+    permission_classes = [IsFinancialDashboardPermission]
+
+    def perform_content_negotiation(self, request, force=False):
+        return (JSONRenderer(), "application/json")
+
+    def get(self, request, report_type):
+        if report_type == "collections":
+            start_date = request.query_params.get("start_date")
+            end_date = request.query_params.get("end_date")
+            csv_data = export_collections_csv(start_date=start_date, end_date=end_date)
+            response = HttpResponse(csv_data, content_type="text/csv")
+            response["Content-Disposition"] = 'attachment; filename="Collections_Report.csv"'
+            return response
+        elif report_type == "receivables":
+            csv_data = export_outstanding_receivables_csv()
+            response = HttpResponse(csv_data, content_type="text/csv")
+            response["Content-Disposition"] = 'attachment; filename="Outstanding_Receivables_Report.csv"'
+            return response
+        else:
+            return Response({"error": f"Unknown report type '{report_type}'."}, status=status.HTTP_400_BAD_REQUEST)
+
 
 
 
