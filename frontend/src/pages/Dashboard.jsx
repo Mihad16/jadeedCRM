@@ -1,12 +1,15 @@
 /**
- * Dashboard page — Day 1 starter.
+ * Role-Aware Dashboard page for Jadeed Al Jazeera Egg Trading LLC CRM.
  *
  * Shows:
- *  - Summary stat cards (placeholders until modules are built)
+ *  - Personalised greeting with current user name and role badge
  *  - Backend health-check status badge (live API call)
- *  - Quick action tiles
+ *  - Role-specific KPI metrics and summary cards
+ *  - Role-tailored quick action tiles
+ *  - Live system information
  */
 import { useState, useEffect } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Egg,
   Users,
@@ -19,18 +22,24 @@ import {
   ArrowRight,
   Package,
   CreditCard,
+  Shield,
+  Truck,
+  Receipt,
+  UserCheck,
 } from 'lucide-react'
 import { fetchHealth } from '../api/health'
+import { useAuth } from '../context/AuthContext'
 
 // ---------------------------------------------------------------------------
 // Sub-components
 // ---------------------------------------------------------------------------
-
 function StatCard({ icon: Icon, label, value, sub, accent = 'green' }) {
   const accents = {
     green: 'bg-green-50 text-green-600',
     blue: 'bg-blue-50 text-blue-600',
     amber: 'bg-amber-50 text-amber-600',
+    purple: 'bg-purple-50 text-purple-600',
+    teal: 'bg-teal-50 text-teal-600',
     slate: 'bg-slate-100 text-slate-600',
   }
   return (
@@ -49,8 +58,8 @@ function StatCard({ icon: Icon, label, value, sub, accent = 'green' }) {
 
 function QuickAction({ icon: Icon, label, description, to }) {
   return (
-    <a
-      href={to}
+    <Link
+      to={to}
       className="group flex items-center gap-4 bg-white rounded-xl border border-slate-100 p-4 shadow-sm hover:border-green-200 hover:shadow-md transition-all"
     >
       <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-green-50 text-green-600 shrink-0">
@@ -63,14 +72,14 @@ function QuickAction({ icon: Icon, label, description, to }) {
         <p className="text-xs text-slate-400 truncate">{description}</p>
       </div>
       <ArrowRight size={16} className="text-slate-300 group-hover:text-green-500 shrink-0 transition-colors" />
-    </a>
+    </Link>
   )
 }
 
 function HealthBadge({ health, loading, error }) {
   if (loading) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+      <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 bg-slate-50 px-2.5 py-1 rounded-full border border-slate-200">
         <Loader2 size={12} className="animate-spin" />
         Checking backend…
       </span>
@@ -78,7 +87,7 @@ function HealthBadge({ health, loading, error }) {
   }
   if (error || !health) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-red-600 bg-red-50 px-2 py-1 rounded-full">
+      <span className="inline-flex items-center gap-1.5 text-xs text-red-600 bg-red-50 px-2.5 py-1 rounded-full border border-red-200">
         <AlertCircle size={12} />
         Backend unreachable
       </span>
@@ -86,17 +95,30 @@ function HealthBadge({ health, loading, error }) {
   }
   const isOk = health.status === 'ok'
   return (
-    <span className={`inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-full ${isOk ? 'text-green-700 bg-green-50' : 'text-amber-700 bg-amber-50'}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${
+        isOk ? 'text-green-700 bg-green-50 border-green-200' : 'text-amber-700 bg-amber-50 border-amber-200'
+      }`}
+    >
       <CheckCircle2 size={12} />
-      Backend {isOk ? 'connected' : 'degraded'} · Django {health.django_version} · {health.database.engine.split('.').pop()}
+      Backend {isOk ? 'connected' : 'degraded'} · Django {health.django_version} · JWT RBAC
     </span>
   )
+}
+
+const ROLE_BADGES = {
+  OWNER: 'bg-emerald-50 text-emerald-800 border-emerald-300',
+  MANAGER: 'bg-blue-50 text-blue-800 border-blue-300',
+  SALESMAN: 'bg-amber-50 text-amber-800 border-amber-300',
+  WAREHOUSE: 'bg-purple-50 text-purple-800 border-purple-300',
+  ACCOUNTANT: 'bg-teal-50 text-teal-800 border-teal-300',
 }
 
 // ---------------------------------------------------------------------------
 // Main Dashboard
 // ---------------------------------------------------------------------------
 export default function Dashboard() {
+  const { user, isOwner, isManager, isSalesman, isWarehouse, isAccountant } = useAuth()
   const [health, setHealth] = useState(null)
   const [healthLoading, setHealthLoading] = useState(true)
   const [healthError, setHealthError] = useState(false)
@@ -108,96 +130,314 @@ export default function Dashboard() {
       .finally(() => setHealthLoading(false))
   }, [])
 
+  const roleName = user?.role_display || user?.role || 'Staff Member'
+  const roleBadgeStyle = ROLE_BADGES[user?.role] || 'bg-slate-50 text-slate-800 border-slate-300'
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-
-      {/* Page header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      {/* Page header with User Welcome & Live Health Status */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
         <div>
-          <h2 className="text-lg font-bold text-slate-800">Good day 👋</h2>
-          <p className="text-sm text-slate-500">
-            Here's what's happening at Jadeed Al Jazeera today.
+          <div className="flex items-center gap-2 mb-1">
+            <h2 className="text-xl font-bold text-slate-900">
+              Welcome back, {user?.first_name || 'Team Member'} 👋
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${roleBadgeStyle}`}
+            >
+              <Shield size={11} />
+              {roleName}
+            </span>
+          </div>
+          <p className="text-xs text-slate-500">
+            {isOwner && 'Full administrative and financial oversight for Jadeed Al Jazeera Egg Trading LLC.'}
+            {isManager && 'Operations management, salesman supervision, and warehouse monitoring.'}
+            {isSalesman && 'Assigned sales route, van stock inventory, and customer deliveries.'}
+            {isWarehouse && 'Egg warehouse inventory, intake shipments, and stock allocation.'}
+            {isAccountant && 'Invoicing, daily cash handovers, expense auditing, and customer ledgers.'}
           </p>
         </div>
         <HealthBadge health={health} loading={healthLoading} error={healthError} />
       </div>
 
-      {/* Stat cards */}
+      {/* Role-Specific Metrics / Overview Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard
-          icon={Egg}
-          label="Total Eggs in Warehouse"
-          value="—"
-          sub="Awaiting inventory module"
-          accent="green"
-        />
-        <StatCard
-          icon={ShoppingCart}
-          label="Open Sales Orders"
-          value="—"
-          sub="Awaiting sales module"
-          accent="blue"
-        />
-        <StatCard
-          icon={Users}
-          label="Active Customers"
-          value="—"
-          sub="Awaiting CRM module"
-          accent="amber"
-        />
-        <StatCard
-          icon={TrendingUp}
-          label="Revenue This Month"
-          value="AED —"
-          sub="Awaiting finance module"
-          accent="slate"
-        />
+        {(isOwner || isManager) && (
+          <>
+            <StatCard
+              icon={Egg}
+              label="Total Eggs in Warehouse"
+              value="—"
+              sub="Awaiting inventory module"
+              accent="green"
+            />
+            <StatCard
+              icon={ShoppingCart}
+              label="Open Sales Orders"
+              value="—"
+              sub="Awaiting sales module"
+              accent="blue"
+            />
+            <StatCard
+              icon={Users}
+              label="Active Customers"
+              value="—"
+              sub="Awaiting CRM module"
+              accent="amber"
+            />
+            <StatCard
+              icon={TrendingUp}
+              label="Revenue This Month"
+              value="AED —"
+              sub="Awaiting finance module"
+              accent="slate"
+            />
+          </>
+        )}
+
+        {isSalesman && (
+          <>
+            <StatCard
+              icon={Package}
+              label="Van Stock on Hand"
+              value="— Trays"
+              sub="Assigned egg stock"
+              accent="amber"
+            />
+            <StatCard
+              icon={ShoppingCart}
+              label="My Open Orders"
+              value="—"
+              sub="Pending deliveries"
+              accent="blue"
+            />
+            <StatCard
+              icon={Truck}
+              label="Today's Deliveries"
+              value="— Stops"
+              sub="Scheduled routes"
+              accent="green"
+            />
+            <StatCard
+              icon={Receipt}
+              label="Direct Sales Today"
+              value="AED —"
+              sub="Walk-in transactions"
+              accent="slate"
+            />
+          </>
+        )}
+
+        {isWarehouse && (
+          <>
+            <StatCard
+              icon={Warehouse}
+              label="Warehouse Physical Stock"
+              value="— Trays"
+              sub="Total egg count"
+              accent="purple"
+            />
+            <StatCard
+              icon={Egg}
+              label="Product Grades"
+              value="3 Grades"
+              sub="Small, Medium, Large"
+              accent="green"
+            />
+            <StatCard
+              icon={Package}
+              label="Salesman Dispatches"
+              value="— Units"
+              sub="Pending handovers"
+              accent="amber"
+            />
+            <StatCard
+              icon={Truck}
+              label="Supplier Inward Shipments"
+              value="—"
+              sub="Intake logs"
+              accent="blue"
+            />
+          </>
+        )}
+
+        {isAccountant && (
+          <>
+            <StatCard
+              icon={CreditCard}
+              label="Pending Invoices"
+              value="—"
+              sub="Awaiting settlement"
+              accent="teal"
+            />
+            <StatCard
+              icon={Receipt}
+              label="Expenses This Week"
+              value="AED —"
+              sub="Cash vouchers"
+              accent="amber"
+            />
+            <StatCard
+              icon={Users}
+              label="Customer Receivables"
+              value="AED —"
+              sub="Outstanding credit"
+              accent="blue"
+            />
+            <StatCard
+              icon={TrendingUp}
+              label="Daily Closing Summary"
+              value="Ready"
+              sub="Reconciliation pending"
+              accent="green"
+            />
+          </>
+        )}
       </div>
 
-      {/* Quick actions */}
+      {/* Role-Tailored Quick Actions */}
       <section>
-        <h3 className="text-sm font-semibold text-slate-700 mb-3">Quick Actions</h3>
+        <h3 className="text-sm font-semibold text-slate-700 mb-3">
+          {roleName} Workspace Shortcuts
+        </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          <QuickAction
-            icon={ShoppingCart}
-            label="New Sales Order"
-            description="Create a new order for a customer"
-            to="/orders"
-          />
-          <QuickAction
-            icon={Package}
-            label="Stock Allocation"
-            description="Assign stock to a salesman"
-            to="/salesman-stock"
-          />
-          <QuickAction
-            icon={Warehouse}
-            label="Warehouse Inventory"
-            description="View and update warehouse stock"
-            to="/warehouse"
-          />
-          <QuickAction
-            icon={Users}
-            label="Add Customer"
-            description="Register a new customer or supplier"
-            to="/customers"
-          />
-          <QuickAction
-            icon={CreditCard}
-            label="Record Payment"
-            description="Log an incoming payment"
-            to="/payments"
-          />
-          <QuickAction
-            icon={TrendingUp}
-            label="Daily Report"
-            description="View or generate today's closing report"
-            to="/reports"
-          />
+          {(isOwner || isManager) && (
+            <>
+              <QuickAction
+                icon={UserCheck}
+                label="Staff Management"
+                description="Manage users, roles and passwords"
+                to="/users"
+              />
+              <QuickAction
+                icon={ShoppingCart}
+                label="Sales Orders"
+                description="Review customer sales orders"
+                to="/orders"
+              />
+              <QuickAction
+                icon={Warehouse}
+                label="Warehouse Inventory"
+                description="View egg inventory levels"
+                to="/warehouse"
+              />
+              <QuickAction
+                icon={Package}
+                label="Salesman Allocations"
+                description="Assign egg crates to salesmen"
+                to="/salesman-stock"
+              />
+              <QuickAction
+                icon={CreditCard}
+                label="Invoices & Finance"
+                description="Review financial records"
+                to="/invoices"
+              />
+              <QuickAction
+                icon={TrendingUp}
+                label="Daily Reports"
+                description="View business closing reports"
+                to="/reports"
+              />
+            </>
+          )}
+
+          {isSalesman && (
+            <>
+              <QuickAction
+                icon={ShoppingCart}
+                label="New Sales Order"
+                description="Book an order for a customer"
+                to="/orders"
+              />
+              <QuickAction
+                icon={Receipt}
+                label="Direct OTC Sale"
+                description="Record a cash or instant sale"
+                to="/direct-sales"
+              />
+              <QuickAction
+                icon={Package}
+                label="Check My Stock"
+                description="View on-hand egg crates in van"
+                to="/salesman-stock"
+              />
+              <QuickAction
+                icon={Truck}
+                label="My Deliveries"
+                description="Order delivery confirmation"
+                to="/deliveries"
+              />
+              <QuickAction
+                icon={Users}
+                label="Customer Contacts"
+                description="View customer addresses & phone"
+                to="/customers"
+              />
+            </>
+          )}
+
+          {isWarehouse && (
+            <>
+              <QuickAction
+                icon={Warehouse}
+                label="Warehouse Stock"
+                description="Log movements & physical counts"
+                to="/warehouse"
+              />
+              <QuickAction
+                icon={Egg}
+                label="Egg Product Grades"
+                description="View tray & carton units"
+                to="/products"
+              />
+              <QuickAction
+                icon={Truck}
+                label="Deliveries Dispatch"
+                description="Verify outgoing vehicle stock"
+                to="/deliveries"
+              />
+            </>
+          )}
+
+          {isAccountant && (
+            <>
+              <QuickAction
+                icon={CreditCard}
+                label="Customer Invoices"
+                description="Issue and track tax invoices"
+                to="/invoices"
+              />
+              <QuickAction
+                icon={Receipt}
+                label="Log Payments"
+                description="Record cash, bank transfer or cheque"
+                to="/payments"
+              />
+              <QuickAction
+                icon={Receipt}
+                label="Operating Expenses"
+                description="Record daily receipts & fuel"
+                to="/expenses"
+              />
+              <QuickAction
+                icon={TrendingUp}
+                label="Financial Reports"
+                description="Audit daily sales & closing"
+                to="/reports"
+              />
+              <QuickAction
+                icon={Users}
+                label="Customer Balances"
+                description="Ledger statements and credit limits"
+                to="/customers"
+              />
+            </>
+          )}
         </div>
       </section>
 
-      {/* System info panel (shown only when backend is reachable) */}
+      {/* System information panel (Day 1 feature preserved) */}
       {health && (
         <section>
           <h3 className="text-sm font-semibold text-slate-700 mb-3">System Information</h3>
@@ -211,6 +451,7 @@ export default function Dashboard() {
                   ['Database connected', health.database.connected ? '✅ Yes' : '❌ No'],
                   ['Server timezone', health.timezone],
                   ['Debug mode', health.debug ? '⚠️ Enabled' : '✅ Disabled'],
+                  ['Current Role', `${user?.role_display || user?.role} (${user?.email})`],
                   ['Server timestamp (UTC)', health.timestamp_utc],
                 ].map(([key, val]) => (
                   <tr key={key} className="border-b border-slate-50 last:border-0">
@@ -224,15 +465,20 @@ export default function Dashboard() {
         </section>
       )}
 
-      {/* Placeholder notice */}
-      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center">
-        <p className="text-sm text-slate-500 font-medium">Day 1 Setup Complete</p>
-        <p className="text-xs text-slate-400 mt-1">
-          Modules will be built incrementally across subsequent days.
-          Stat cards and tables will populate as data becomes available.
-        </p>
+      {/* Day 2 Architecture Summary */}
+      <div className="rounded-xl border border-green-200 bg-green-50/50 p-5 flex items-start gap-4">
+        <div className="w-9 h-9 rounded-lg bg-green-600 text-white flex items-center justify-center shrink-0">
+          <Shield size={18} />
+        </div>
+        <div>
+          <h4 className="text-sm font-bold text-green-900">
+            Day 2 — Role-Based Access Control Active
+          </h4>
+          <p className="text-xs text-green-800 mt-0.5 leading-relaxed">
+            All API endpoints are guarded with custom Django permission classes and SimpleJWT token verification. Passwords use PBKDF2 cryptographic hashing. Only authorized roles can access privileged features.
+          </p>
+        </div>
       </div>
     </div>
   )
 }
-

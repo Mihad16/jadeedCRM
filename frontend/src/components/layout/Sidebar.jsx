@@ -1,14 +1,10 @@
 /**
- * Sidebar navigation for the CRM.
+ * Sidebar navigation for Jadeed Al Jazeera CRM.
  *
- * Nav items are grouped by section. Each item maps to a route.
- * Active route is highlighted with a green accent.
- *
- * Props:
- *   isOpen   boolean  — controls mobile drawer visibility
- *   onClose  fn       — called when user taps the backdrop on mobile
+ * Nav items are grouped by section and filtered based on the current user's role.
  */
-import { NavLink, useLocation } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { useAuth } from '../../context/AuthContext'
 import {
   LayoutDashboard,
   Users,
@@ -23,55 +19,80 @@ import {
   ChevronRight,
   X,
   Egg,
+  UserCheck,
+  LogOut,
+  Shield,
 } from 'lucide-react'
 
-const NAV_SECTIONS = [
+// Defined navigation links with required role authorization
+const ALL_NAV_SECTIONS = [
   {
     label: 'Main',
     items: [
-      { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
+      { to: '/', icon: LayoutDashboard, label: 'Dashboard', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'People',
     items: [
-      { to: '/customers', icon: Users, label: 'Customers & Suppliers' },
+      { to: '/customers', icon: Users, label: 'Customers & Suppliers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'Inventory',
     items: [
-      { to: '/products', icon: Egg, label: 'Egg Products' },
-      { to: '/warehouse', icon: Warehouse, label: 'Warehouse Stock' },
-      { to: '/salesman-stock', icon: Package, label: 'Salesman Stock' },
+      { to: '/products', icon: Egg, label: 'Egg Products', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/warehouse', icon: Warehouse, label: 'Warehouse Stock', roles: ['OWNER', 'MANAGER', 'WAREHOUSE'] },
+      { to: '/salesman-stock', icon: Package, label: 'Salesman Stock', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
     ],
   },
   {
     label: 'Sales',
     items: [
-      { to: '/orders', icon: ShoppingCart, label: 'Sales Orders' },
-      { to: '/direct-sales', icon: Receipt, label: 'Direct Sales' },
-      { to: '/deliveries', icon: Truck, label: 'Deliveries' },
+      { to: '/orders', icon: ShoppingCart, label: 'Sales Orders', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
+      { to: '/direct-sales', icon: Receipt, label: 'Direct Sales', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
+      { to: '/deliveries', icon: Truck, label: 'Deliveries', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
     ],
   },
   {
     label: 'Finance',
     items: [
-      { to: '/invoices', icon: FileText, label: 'Invoices' },
-      { to: '/payments', icon: CreditCard, label: 'Payments' },
-      { to: '/expenses', icon: Receipt, label: 'Expenses' },
+      { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/payments', icon: CreditCard, label: 'Payments', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/expenses', icon: Receipt, label: 'Expenses', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'Reports',
     items: [
-      { to: '/reports', icon: BarChart3, label: 'Daily Reports' },
+      { to: '/reports', icon: BarChart3, label: 'Daily Reports', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+    ],
+  },
+  {
+    label: 'Administration',
+    items: [
+      { to: '/users', icon: UserCheck, label: 'Staff Management', roles: ['OWNER', 'MANAGER'] },
     ],
   },
 ]
 
 export default function Sidebar({ isOpen, onClose }) {
   const location = useLocation()
+  const navigate = useNavigate()
+  const { user, logout } = useAuth()
+
+  const handleLogout = async () => {
+    await logout()
+    navigate('/login', { replace: true })
+  }
+
+  // Filter sections and items based on the user's role
+  const filteredSections = ALL_NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter(
+      (item) => !item.roles || (user && item.roles.includes(user.role))
+    ),
+  })).filter((section) => section.items.length > 0)
 
   return (
     <>
@@ -95,8 +116,8 @@ export default function Sidebar({ isOpen, onClose }) {
         ].join(' ')}
       >
         {/* Logo */}
-        <div className="flex items-center gap-3 px-5 py-5 border-b border-slate-700">
-          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-green-600">
+        <div className="flex items-center gap-3 px-5 py-5 border-b border-slate-700/80">
+          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-green-600 shadow-md shadow-green-600/30">
             <Egg size={18} className="text-white" />
           </div>
           <div className="leading-tight">
@@ -105,7 +126,7 @@ export default function Sidebar({ isOpen, onClose }) {
           </div>
           {/* Mobile close button */}
           <button
-            className="ml-auto lg:hidden text-slate-400 hover:text-white"
+            className="ml-auto lg:hidden text-slate-400 hover:text-white cursor-pointer"
             onClick={onClose}
             aria-label="Close sidebar"
           >
@@ -115,7 +136,7 @@ export default function Sidebar({ isOpen, onClose }) {
 
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-5">
-          {NAV_SECTIONS.map((section) => (
+          {filteredSections.map((section) => (
             <div key={section.label}>
               <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
                 {section.label}
@@ -130,8 +151,8 @@ export default function Sidebar({ isOpen, onClose }) {
                         [
                           'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
                           isActive
-                            ? 'bg-green-700/30 text-green-400'
-                            : 'text-slate-300 hover:bg-slate-700/50 hover:text-white',
+                            ? 'bg-green-700/30 text-green-400 font-semibold'
+                            : 'text-slate-300 hover:bg-slate-800 hover:text-white',
                         ].join(' ')
                       }
                       onClick={onClose}
@@ -149,13 +170,36 @@ export default function Sidebar({ isOpen, onClose }) {
           ))}
         </nav>
 
-        {/* Footer */}
-        <div className="px-5 py-4 border-t border-slate-700">
-          <p className="text-xs text-slate-500">© 2026 Jadeed Al Jazeera</p>
-          <p className="text-xs text-slate-600">v1.0.0 — Day 1</p>
+        {/* User Status & Logout Footer */}
+        <div className="p-3 border-t border-slate-800 bg-slate-950/40">
+          {user && (
+            <div className="flex items-center justify-between p-2 rounded-lg bg-slate-900 border border-slate-800 mb-2">
+              <div className="min-w-0 pr-2">
+                <p className="text-xs font-semibold text-white truncate">
+                  {user.full_name}
+                </p>
+                <div className="flex items-center gap-1 mt-0.5">
+                  <Shield size={10} className="text-green-400" />
+                  <span className="text-[10px] font-bold text-green-400 uppercase tracking-wider">
+                    {user.role_display || user.role}
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={handleLogout}
+                title="Log out"
+                className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 transition cursor-pointer"
+              >
+                <LogOut size={16} />
+              </button>
+            </div>
+          )}
+          <div className="flex items-center justify-between px-2 text-[10px] text-slate-500">
+            <span>UAE · Asia/Dubai</span>
+            <span>Day 2 RBAC</span>
+          </div>
         </div>
       </aside>
     </>
   )
 }
-
