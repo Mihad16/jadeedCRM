@@ -17,6 +17,7 @@ Day 2:
 import json
 import time
 from datetime import timedelta
+from decimal import Decimal
 import jwt
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -25,7 +26,18 @@ from django.test import Client, TestCase
 from rest_framework import status
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
-from .models import UserRole
+from .models import (
+    Customer,
+    CustomerType,
+    EggSize,
+    EggType,
+    PackagingUnit,
+    PackagingUnitType,
+    Product,
+    ProductPrice,
+    Supplier,
+    UserRole,
+)
 
 User = get_user_model()
 
@@ -665,3 +677,485 @@ class UnauthorizedAccessAndSecurityTestCase(TestCase):
         )
         self.assertEqual(resp.get("Access-Control-Allow-Origin"), "http://localhost:5173")
         self.assertEqual(resp.get("Access-Control-Allow-Credentials"), "true")
+
+
+# ===========================================================================
+# Day 3 Tests: Customer Management
+# ===========================================================================
+class CustomerAPITestCase(TestCase):
+    """
+    Tests for Customer CRUD, salesman scoping, validation, and deactivation.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+        self.owner = User.objects.create_user(
+            email="owner_cust@jadeed.ae",
+            password="OwnerCustPassword123!",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="manager_cust@jadeed.ae",
+            password="ManagerCustPassword123!",
+            role=UserRole.MANAGER,
+        )
+        self.salesman_a = User.objects.create_user(
+            email="salesman_a@jadeed.ae",
+            password="SalesPass123!",
+            role=UserRole.SALESMAN,
+        )
+        self.salesman_b = User.objects.create_user(
+            email="salesman_b@jadeed.ae",
+            password="SalesPass123!",
+            role=UserRole.SALESMAN,
+        )
+        self.warehouse = User.objects.create_user(
+            email="warehouse_cust@jadeed.ae",
+            password="WarehousePass123!",
+            role=UserRole.WAREHOUSE,
+        )
+
+        self.owner_token = str(RefreshToken.for_user(self.owner).access_token)
+        self.manager_token = str(RefreshToken.for_user(self.manager).access_token)
+        self.salesman_a_token = str(RefreshToken.for_user(self.salesman_a).access_token)
+        self.salesman_b_token = str(RefreshToken.for_user(self.salesman_b).access_token)
+        self.warehouse_token = str(RefreshToken.for_user(self.warehouse).access_token)
+
+        # Existing customer for tests
+        self.customer_a = Customer.objects.create(
+            customer_code="CUST-1001",
+            name="Supermarket One",
+            phone="+971501111111",
+            area="Deira",
+            customer_type=CustomerType.SUPERMARKET,
+            credit_limit=Decimal("5000.00"),
+            assigned_salesman=self.salesman_a,
+        )
+        self.customer_b = Customer.objects.create(
+            customer_code="CUST-1002",
+            name="Grocery Two",
+            phone="+971502222222",
+            area="Al Barsha",
+            customer_type=CustomerType.SHOP,
+            credit_limit=Decimal("2000.00"),
+            assigned_salesman=self.salesman_b,
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_create_and_retrieve_customer(self):
+        """Owner can create and retrieve a customer with full details."""
+        resp = self.client.post(
+            "/api/v1/customers/",
+            data=json.dumps({
+                "customer_code": "CUST-9999",
+                "name": "New Golden Cafeteria",
+                "contact_person": "Ali",
+                "phone": "+971509999999",
+                "email": "goldencaf@gmail.com",
+                "address": "Street 10, Karama",
+                "area": "Karama",
+                "customer_type": "RESTAURANT",
+                "credit_limit": "3500.50",
+                "assigned_salesman": self.salesman_a.id,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        cust_id = resp.json()["id"]
+
+        # Retrieve
+        get_resp = self.client.get(
+            f"/api/v1/customers/{cust_id}/",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+        data = get_resp.json()
+        self.assertEqual(data["name"], "New Golden Cafeteria")
+        self.assertEqual(Decimal(str(data["credit_limit"])), Decimal("3500.50"))
+        self.assertEqual(data["assigned_salesman"], self.salesman_a.id)
+
+    def test_update_customer(self):
+        """Manager can update customer details."""
+        resp = self.client.patch(
+            f"/api/v1/customers/{self.customer_a.id}/",
+            data=json.dumps({
+                "name": "Supermarket One Renamed",
+                "credit_limit": "7500.00",
+                "area": "Deira Clock Tower",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.customer_a.refresh_from_db()
+        self.assertEqual(self.customer_a.name, "Supermarket One Renamed")
+        self.assertEqual(self.customer_a.credit_limit, Decimal("7500.00"))
+
+    def test_search_and_filter_customers(self):
+        """Filtering by query search and customer type."""
+        # Search by name
+        resp = self.client.get(
+            "/api/v1/customers/?search=Grocery",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        results = resp.json()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["customer_code"], "CUST-1002")
+
+        # Filter by customer_type
+        resp_type = self.client.get(
+            "/api/v1/customers/?customer_type=SUPERMARKET",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp_type.status_code, status.HTTP_200_OK)
+        results_type = resp_type.json()
+        self.assertTrue(all(c["customer_type"] == "SUPERMARKET" for c in results_type))
+
+    def test_salesman_can_only_see_assigned_customers(self):
+        """Security: Salesman A cannot view or retrieve Salesman B's customers."""
+        resp = self.client.get(
+            "/api/v1/customers/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.json()
+        codes = [c["customer_code"] for c in data]
+        self.assertIn("CUST-1001", codes)
+        self.assertNotIn("CUST-1002", codes)
+
+        # Salesman A trying to directly fetch customer_b -> 404 Not Found
+        direct_resp = self.client.get(
+            f"/api/v1/customers/{self.customer_b.id}/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(direct_resp.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_salesman_creating_customer_auto_assigns_self(self):
+        """Salesman creating customer automatically assigns himself."""
+        resp = self.client.post(
+            "/api/v1/customers/",
+            data=json.dumps({
+                "name": "Corner Mini Mart",
+                "phone": "+971505555555",
+                "area": "Satwa",
+                "customer_type": "SHOP",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        created = Customer.objects.get(id=resp.json()["id"])
+        self.assertEqual(created.assigned_salesman, self.salesman_a)
+
+    def test_salesman_cannot_modify_credit_limit_or_reassign(self):
+        """Security: Salesman cannot alter credit limit or reassign customer."""
+        # Attempt to change credit limit
+        resp = self.client.patch(
+            f"/api/v1/customers/{self.customer_a.id}/",
+            data=json.dumps({"credit_limit": "99999.00"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Attempt to reassign salesman
+        resp_reassign = self.client.patch(
+            f"/api/v1/customers/{self.customer_a.id}/",
+            data=json.dumps({"assigned_salesman": self.salesman_b.id}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_reassign.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_customer_deletion_permissions_and_deactivation(self):
+        """Owner can delete customer; salesman cannot. Business history triggers deactivation."""
+        # Salesman attempt -> 403 Forbidden
+        resp_sales = self.client.delete(
+            f"/api/v1/customers/{self.customer_a.id}/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_sales.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Deletion with business history converts to deactivation
+        temp_cust = Customer.objects.create(
+            customer_code="CUST-HIST",
+            name="Historic Client",
+            phone="+971500001111",
+            area="Jumeirah",
+        )
+        # Simulate business history
+        with unittest_mock_history(temp_cust):
+            del_resp = self.client.delete(
+                f"/api/v1/customers/{temp_cust.id}/",
+                HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+            )
+            self.assertEqual(del_resp.status_code, status.HTTP_200_OK)
+            temp_cust.refresh_from_db()
+            self.assertFalse(temp_cust.is_active)
+
+    def test_invalid_customer_data_rejected(self):
+        """Negative credit limit or duplicate code rejected."""
+        resp = self.client.post(
+            "/api/v1/customers/",
+            data=json.dumps({
+                "customer_code": "CUST-1001",  # duplicate
+                "name": "Duplicate Shop",
+                "phone": "+971501112233",
+                "area": "Deira",
+                "credit_limit": "-50.00",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+# Helper context manager to simulate business history on Customer
+class unittest_mock_history:
+    def __init__(self, customer):
+        self.customer = customer
+
+    def __enter__(self):
+        self.orig = Customer.has_business_history
+        Customer.has_business_history = property(lambda s: True)
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        Customer.has_business_history = self.orig
+
+
+# ===========================================================================
+# Day 3 Tests: Supplier Management
+# ===========================================================================
+class SupplierAPITestCase(TestCase):
+    """Tests for Supplier CRUD and permissions."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+        self.owner = User.objects.create_user(
+            email="owner_sup@jadeed.ae",
+            password="OwnerPassword123!",
+            role=UserRole.OWNER,
+        )
+        self.warehouse = User.objects.create_user(
+            email="warehouse_sup@jadeed.ae",
+            password="WarehousePassword123!",
+            role=UserRole.WAREHOUSE,
+        )
+        self.salesman = User.objects.create_user(
+            email="salesman_sup@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+        )
+
+        self.owner_token = str(RefreshToken.for_user(self.owner).access_token)
+        self.warehouse_token = str(RefreshToken.for_user(self.warehouse).access_token)
+        self.salesman_token = str(RefreshToken.for_user(self.salesman).access_token)
+
+        self.supplier = Supplier.objects.create(
+            supplier_code="SUP-101",
+            name="Al Ain Farms",
+            phone="+97137812000",
+            address="Al Ain, UAE",
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_owner_crud_supplier(self):
+        """Owner can create, retrieve, update, and delete suppliers."""
+        # Create
+        resp = self.client.post(
+            "/api/v1/suppliers/",
+            data=json.dumps({
+                "supplier_code": "SUP-102",
+                "name": "Gulf Hatchery",
+                "phone": "+97172284000",
+                "email": "orders@gulfhatchery.ae",
+                "address": "Ras Al Khaimah",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        # Update
+        patch_resp = self.client.patch(
+            f"/api/v1/suppliers/{self.supplier.id}/",
+            data=json.dumps({"contact_person": "Eng. Tariq"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.contact_person, "Eng. Tariq")
+
+    def test_warehouse_read_only_and_salesman_forbidden(self):
+        """Warehouse can view suppliers; Salesman is forbidden."""
+        # Warehouse can read
+        wh_resp = self.client.get(
+            "/api/v1/suppliers/",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(wh_resp.status_code, status.HTTP_200_OK)
+
+        # Warehouse cannot write
+        wh_post = self.client.post(
+            "/api/v1/suppliers/",
+            data=json.dumps({"name": "Disallowed Farm", "phone": "+971000000"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(wh_post.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Salesman cannot view
+        sales_resp = self.client.get(
+            "/api/v1/suppliers/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_token}",
+        )
+        self.assertEqual(sales_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
+# ===========================================================================
+# Day 3 Tests: Product, Packaging Units & Pricing
+# ===========================================================================
+class ProductAndPricingAPITestCase(TestCase):
+    """Tests for Products, Packaging Units, and Decimal Pricing."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+        self.owner = User.objects.create_user(
+            email="owner_prod@jadeed.ae",
+            password="OwnerPassword123!",
+            role=UserRole.OWNER,
+        )
+        self.salesman = User.objects.create_user(
+            email="salesman_prod@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+        )
+
+        self.owner_token = str(RefreshToken.for_user(self.owner).access_token)
+        self.salesman_token = str(RefreshToken.for_user(self.salesman).access_token)
+
+        self.unit_tray = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+        )
+        self.unit_carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+        )
+
+        self.product = Product.objects.create(
+            product_code="PRD-0100",
+            name="White Table Eggs — Large",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+            brand="Al Jazira",
+        )
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_create_and_retrieve_product(self):
+        """Owner creates and retrieves an egg product."""
+        resp = self.client.post(
+            "/api/v1/products/",
+            data=json.dumps({
+                "product_code": "PRD-0101",
+                "name": "Brown Farm Eggs — Medium",
+                "egg_type": "BROWN",
+                "size": "MEDIUM",
+                "brand": "Al Jazira Gold",
+                "description": "Rich yolk fresh brown eggs.",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        get_resp = self.client.get(
+            f"/api/v1/products/{resp.json()['id']}/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_token}",
+        )
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_resp.json()["name"], "Brown Farm Eggs — Medium")
+
+    def test_packaging_units_and_validation(self):
+        """Packaging units require positive integer egg count."""
+        resp = self.client.post(
+            "/api/v1/packaging-units/",
+            data=json.dumps({"name": "BOX", "eggs_per_unit": 180}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        # Invalid zero or negative eggs
+        resp_invalid = self.client.post(
+            "/api/v1/packaging-units/",
+            data=json.dumps({"name": "CRATE", "eggs_per_unit": 0}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp_invalid.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_decimal_pricing_accuracy(self):
+        """Pricing handles exact decimal currency amounts without float issues."""
+        resp = self.client.post(
+            "/api/v1/product-prices/",
+            data=json.dumps({
+                "product": str(self.product.id),
+                "packaging_unit": str(self.unit_tray.id),
+                "selling_price": "18.50",
+                "purchase_price": "15.25",
+                "currency": "AED",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        price_id = resp.json()["id"]
+
+        price_obj = ProductPrice.objects.get(id=price_id)
+        self.assertEqual(price_obj.selling_price, Decimal("18.50"))
+        self.assertEqual(price_obj.purchase_price, Decimal("15.25"))
+
+        # Zero or negative selling price rejected
+        resp_bad_price = self.client.post(
+            "/api/v1/product-prices/",
+            data=json.dumps({
+                "product": str(self.product.id),
+                "packaging_unit": str(self.unit_carton.id),
+                "selling_price": "0.00",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp_bad_price.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_salesman_read_only_access(self):
+        """Salesman has read-only access to products and packaging units."""
+        # Salesman can view
+        list_resp = self.client.get(
+            "/api/v1/products/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_token}",
+        )
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+
+        # Salesman cannot create product
+        post_resp = self.client.post(
+            "/api/v1/products/",
+            data=json.dumps({"name": "Disallowed Product"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_token}",
+        )
+        self.assertEqual(post_resp.status_code, status.HTTP_403_FORBIDDEN)
+

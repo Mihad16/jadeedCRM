@@ -1,5 +1,5 @@
 """
-Role-based permission classes for Jadeed Al Jazeera CRM.
+Role-based permission classes for Jadeed Al Jazeera CRM — Day 2 & Day 3.
 
 Enforces role boundaries at the API layer. Roles:
   - OWNER
@@ -111,3 +111,108 @@ class IsUserManagementAllowed(BaseRolePermission):
             return True
 
         return False
+
+
+# ===========================================================================
+# Day 3: Customer, Supplier & Product Permissions
+# ===========================================================================
+class IsCustomerPermission(BaseRolePermission):
+    """
+    Customer permission policy:
+      - OWNER, MANAGER, ACCOUNTANT: Full view / create / edit.
+      - SALESMAN: Can view and manage their assigned customers. Cannot delete.
+      - WAREHOUSE: Denied.
+      - Deletion: Restricted strictly to OWNER and MANAGER.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        # Warehouse staff does not manage customers
+        if request.user.role == UserRole.WAREHOUSE:
+            return False
+
+        # Only Owner and Manager can delete customer records
+        if request.method == "DELETE":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            if request.method == "DELETE":
+                return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+            return True
+
+        if request.user.role == UserRole.SALESMAN:
+            if request.method == "DELETE":
+                return False
+            return obj.assigned_salesman_id == request.user.id
+
+        return False
+
+
+class IsSupplierPermission(BaseRolePermission):
+    """
+    Supplier permission policy:
+      - OWNER, MANAGER, ACCOUNTANT: Full access.
+      - WAREHOUSE: Read-only access (needed for receiving egg shipments).
+      - SALESMAN: Denied (salesmen do not purchase or manage supplier inventory).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        # Salesmen do not deal with suppliers
+        if request.user.role == UserRole.SALESMAN:
+            return False
+
+        # Warehouse has read-only access for intake verification
+        if request.user.role == UserRole.WAREHOUSE:
+            return request.method in ("GET", "HEAD", "OPTIONS")
+
+        # Owner, Manager, Accountant have full access
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+
+
+class IsProductCatalogAdminOrReadOnly(BaseRolePermission):
+    """
+    Product & Packaging Unit permission policy:
+      - All authenticated users: Read-only (GET, HEAD, OPTIONS).
+      - Write (POST, PUT, PATCH, DELETE): OWNER and MANAGER only.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsPriceAdminOrReadOnly(BaseRolePermission):
+    """
+    Product Price matrix permission policy:
+      - All authenticated users: Read-only.
+      - Write: OWNER, MANAGER, and ACCOUNTANT.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.ACCOUNTANT,
+        )

@@ -12,7 +12,7 @@ Includes:
 import datetime
 import django
 from django.conf import settings
-from django.db import connection
+from django.db import connection, models
 from rest_framework import status, viewsets
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -21,11 +21,30 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .models import User, UserRole
-from .permissions import IsUserManagementAllowed
+from .models import (
+    Customer,
+    PackagingUnit,
+    Product,
+    ProductPrice,
+    Supplier,
+    User,
+    UserRole,
+)
+from .permissions import (
+    IsCustomerPermission,
+    IsPriceAdminOrReadOnly,
+    IsProductCatalogAdminOrReadOnly,
+    IsSupplierPermission,
+    IsUserManagementAllowed,
+)
 from .throttling import LoginRateThrottle
 from .serializers import (
     CustomTokenObtainPairSerializer,
+    CustomerSerializer,
+    PackagingUnitSerializer,
+    ProductPriceSerializer,
+    ProductSerializer,
+    SupplierSerializer,
     UserAdminCreateSerializer,
     UserAdminUpdateSerializer,
     UserMeUpdateSerializer,
@@ -214,3 +233,185 @@ class UserManagementViewSet(viewsets.ModelViewSet):
 
         self.perform_destroy(instance)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Day 3: Customer Management ViewSet
+# ---------------------------------------------------------------------------
+class CustomerViewSet(viewsets.ModelViewSet):
+    """
+    CRUD API for customer accounts.
+    Enforces that Salesmen can only access and view their assigned accounts.
+    """
+
+    serializer_class = CustomerSerializer
+    permission_classes = [IsAuthenticated, IsCustomerPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return Customer.objects.none()
+
+        if user.role == UserRole.SALESMAN:
+            qs = Customer.objects.filter(assigned_salesman=user)
+        else:
+            qs = Customer.objects.all()
+
+        # Query param filters
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(customer_code__icontains=search)
+                | models.Q(phone__icontains=search)
+                | models.Q(area__icontains=search)
+                | models.Q(contact_person__icontains=search)
+            )
+
+        customer_type = self.request.query_params.get("customer_type")
+        if customer_type:
+            qs = qs.filter(customer_type=customer_type)
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        salesman_id = self.request.query_params.get("salesman")
+        if salesman_id and user.role != UserRole.SALESMAN:
+            qs = qs.filter(assigned_salesman_id=salesman_id)
+
+        return qs.select_related("assigned_salesman").order_by("name")
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.has_business_history:
+            instance.is_active = False
+            instance.save()
+            return Response(
+                {
+                    "detail": "Customer has active business history; account deactivated rather than deleted."
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Day 3: Supplier Management ViewSet
+# ---------------------------------------------------------------------------
+class SupplierViewSet(viewsets.ModelViewSet):
+    """
+    CRUD API for egg suppliers and poultry farms.
+    """
+
+    serializer_class = SupplierSerializer
+    permission_classes = [IsAuthenticated, IsSupplierPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return Supplier.objects.none()
+
+        qs = Supplier.objects.all()
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(supplier_code__icontains=search)
+                | models.Q(phone__icontains=search)
+                | models.Q(contact_person__icontains=search)
+            )
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("name")
+
+
+# ---------------------------------------------------------------------------
+# Day 3: Product, Packaging Units & Pricing ViewSets
+# ---------------------------------------------------------------------------
+class ProductViewSet(viewsets.ModelViewSet):
+    """
+    CRUD API for egg products.
+    Read: All staff. Write: Owner and Manager only.
+    """
+
+    serializer_class = ProductSerializer
+    permission_classes = [IsAuthenticated, IsProductCatalogAdminOrReadOnly]
+
+    def get_queryset(self):
+        qs = Product.objects.prefetch_related("prices__packaging_unit").all()
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(product_code__icontains=search)
+                | models.Q(brand__icontains=search)
+            )
+
+        egg_type = self.request.query_params.get("egg_type")
+        if egg_type:
+            qs = qs.filter(egg_type=egg_type)
+
+        size = self.request.query_params.get("size")
+        if size:
+            qs = qs.filter(size=size)
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("name")
+
+
+class PackagingUnitViewSet(viewsets.ModelViewSet):
+    """
+    CRUD API for Packaging Units.
+    Read: All staff. Write: Owner and Manager only.
+    """
+
+    serializer_class = PackagingUnitSerializer
+    permission_classes = [IsAuthenticated, IsProductCatalogAdminOrReadOnly]
+    queryset = PackagingUnit.objects.all().order_by("eggs_per_unit")
+
+
+class ProductPriceViewSet(viewsets.ModelViewSet):
+    """
+    CRUD API for Product Pricing Matrix.
+    Read: All staff. Write: Owner, Manager, Accountant.
+    """
+
+    serializer_class = ProductPriceSerializer
+    permission_classes = [IsAuthenticated, IsPriceAdminOrReadOnly]
+
+    def get_queryset(self):
+        qs = ProductPrice.objects.select_related("product", "packaging_unit").all()
+        product_id = self.request.query_params.get("product")
+        if product_id:
+            qs = qs.filter(product_id=product_id)
+
+        packaging_unit_id = self.request.query_params.get("packaging_unit")
+        if packaging_unit_id:
+            qs = qs.filter(packaging_unit_id=packaging_unit_id)
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("-effective_from", "product__name")
+

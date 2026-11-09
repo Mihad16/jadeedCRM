@@ -10,10 +10,11 @@ import AppShell from './components/layout/AppShell'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import UsersPage from './pages/UsersPage'
+import CustomersPage from './pages/CustomersPage'
+import SuppliersPage from './pages/SuppliersPage'
+import ProductsPage from './pages/ProductsPage'
 import PlaceholderPage from './pages/PlaceholderPage'
 import {
-  Users,
-  Egg,
   Warehouse,
   Package,
   ShoppingCart,
@@ -42,31 +43,18 @@ export default function App() {
                 <Route path="users" element={<UsersPage />} />
               </Route>
 
-              {/* Day 1 Preserved Routes with Role Guards */}
+              {/* Day 3: Customers & Suppliers */}
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
-                <Route
-                  path="customers"
-                  element={
-                    <PlaceholderPage
-                      title="Customers & Suppliers"
-                      description="Manage your customers, suppliers, contact details, credit limits and balances."
-                      icon={Users}
-                    />
-                  }
-                />
+                <Route path="customers" element={<CustomersPage />} />
               </Route>
 
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT', 'WAREHOUSE']} />}>
+                <Route path="suppliers" element={<SuppliersPage />} />
+              </Route>
+
+              {/* Day 3: Egg Products Catalog & Pricing */}
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT']} />}>
-                <Route
-                  path="products"
-                  element={
-                    <PlaceholderPage
-                      title="Egg Products"
-                      description="Define egg grades, packaging units (trays, boxes, cartons) and prices."
-                      icon={Egg}
-                    />
-                  }
-                />
+                <Route path="products" element={<ProductsPage />} />
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'WAREHOUSE']} />}>

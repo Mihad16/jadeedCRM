@@ -8,7 +8,15 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import User, UserRole
+from .models import (
+    Customer,
+    PackagingUnit,
+    Product,
+    ProductPrice,
+    Supplier,
+    User,
+    UserRole,
+)
 
 
 class UserPublicSerializer(serializers.ModelSerializer):
@@ -255,3 +263,226 @@ class UserAdminUpdateSerializer(serializers.ModelSerializer):
             instance.set_password(password)
         instance.save()
         return instance
+
+
+# ===========================================================================
+# Day 3: Helper Code Generator
+# ===========================================================================
+def generate_code(prefix, model_class, field_name):
+    """Generates an incremental unique business identifier like CUST-0001."""
+    count = model_class.objects.count() + 1
+    code = f"{prefix}-{count:04d}"
+    while model_class.objects.filter(**{field_name: code}).exists():
+        count += 1
+        code = f"{prefix}-{count:04d}"
+    return code
+
+
+# ===========================================================================
+# Day 3: Customer & Supplier Serializers
+# ===========================================================================
+class CustomerSerializer(serializers.ModelSerializer):
+    """
+    Serializer for Customer entities.
+    Enforces that Salesmen cannot modify credit limits or reassign salesmen.
+    """
+
+    customer_code = serializers.CharField(required=False, allow_blank=True)
+    customer_type_display = serializers.CharField(
+        source="get_customer_type_display", read_only=True
+    )
+    assigned_salesman_detail = UserPublicSerializer(
+        source="assigned_salesman", read_only=True
+    )
+
+    class Meta:
+        model = Customer
+        fields = [
+            "id",
+            "customer_code",
+            "name",
+            "contact_person",
+            "phone",
+            "email",
+            "address",
+            "area",
+            "customer_type",
+            "customer_type_display",
+            "credit_limit",
+            "assigned_salesman",
+            "assigned_salesman_detail",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_credit_limit(self, value):
+        if value < 0:
+            raise serializers.ValidationError("Credit limit cannot be negative.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        user = request.user if request else None
+
+        # Auto-assign customer_code if omitted
+        if not attrs.get("customer_code") and not self.instance:
+            attrs["customer_code"] = generate_code("CUST", Customer, "customer_code")
+
+        # Security: Salesman role restrictions
+        if user and user.role == UserRole.SALESMAN:
+            if not self.instance:
+                # Salesman creating customer always assigns to himself
+                attrs["assigned_salesman"] = user
+            else:
+                # Salesman cannot change assigned salesman
+                if (
+                    "assigned_salesman" in attrs
+                    and attrs["assigned_salesman"] != self.instance.assigned_salesman
+                ):
+                    raise serializers.ValidationError(
+                        {"assigned_salesman": "Salesmen cannot reassign customer accounts."}
+                    )
+                # Salesman cannot modify credit limit
+                if (
+                    "credit_limit" in attrs
+                    and attrs["credit_limit"] != self.instance.credit_limit
+                ):
+                    raise serializers.ValidationError(
+                        {"credit_limit": "Salesmen cannot modify customer credit limits."}
+                    )
+
+        return attrs
+
+
+class SupplierSerializer(serializers.ModelSerializer):
+    """Serializer for Supplier records."""
+
+    supplier_code = serializers.CharField(required=False, allow_blank=True)
+
+    class Meta:
+        model = Supplier
+        fields = [
+            "id",
+            "supplier_code",
+            "name",
+            "contact_person",
+            "phone",
+            "email",
+            "address",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if not attrs.get("supplier_code") and not self.instance:
+            attrs["supplier_code"] = generate_code("SUP", Supplier, "supplier_code")
+        return attrs
+
+
+# ===========================================================================
+# Day 3: Product, Packaging Units & Pricing Serializers
+# ===========================================================================
+class PackagingUnitSerializer(serializers.ModelSerializer):
+    """Serializer for Packaging Units."""
+
+    name_display = serializers.CharField(source="get_name_display", read_only=True)
+
+    class Meta:
+        model = PackagingUnit
+        fields = [
+            "id",
+            "name",
+            "name_display",
+            "eggs_per_unit",
+            "is_active",
+        ]
+        read_only_fields = ["id"]
+
+    def validate_eggs_per_unit(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Eggs per unit must be greater than zero.")
+        return value
+
+
+class ProductPriceSerializer(serializers.ModelSerializer):
+    """
+    Serializer for Product Pricing.
+    Ensures exact decimal accuracy for all monetary values.
+    """
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    packaging_unit_name = serializers.CharField(
+        source="packaging_unit.get_name_display", read_only=True
+    )
+    eggs_per_unit = serializers.IntegerField(
+        source="packaging_unit.eggs_per_unit", read_only=True
+    )
+
+    class Meta:
+        model = ProductPrice
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "packaging_unit",
+            "packaging_unit_name",
+            "eggs_per_unit",
+            "selling_price",
+            "purchase_price",
+            "currency",
+            "effective_from",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_selling_price(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Selling price must be greater than zero.")
+        return value
+
+    def validate_purchase_price(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Purchase price cannot be negative.")
+        return value
+
+
+class ProductSerializer(serializers.ModelSerializer):
+    """Serializer for Egg Products with nested active price matrix."""
+
+    product_code = serializers.CharField(required=False, allow_blank=True)
+    egg_type_display = serializers.CharField(source="get_egg_type_display", read_only=True)
+    size_display = serializers.CharField(source="get_size_display", read_only=True)
+    prices = ProductPriceSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "product_code",
+            "name",
+            "egg_type",
+            "egg_type_display",
+            "size",
+            "size_display",
+            "brand",
+            "description",
+            "is_active",
+            "prices",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if not attrs.get("product_code") and not self.instance:
+            attrs["product_code"] = generate_code("PRD", Product, "product_code")
+        return attrs
+

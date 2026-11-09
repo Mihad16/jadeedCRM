@@ -9,6 +9,11 @@ from . import views
 
 router = DefaultRouter()
 router.register(r"users", views.UserManagementViewSet, basename="user")
+router.register(r"customers", views.CustomerViewSet, basename="customer")
+router.register(r"suppliers", views.SupplierViewSet, basename="supplier")
+router.register(r"products", views.ProductViewSet, basename="product")
+router.register(r"packaging-units", views.PackagingUnitViewSet, basename="packaging-unit")
+router.register(r"product-prices", views.ProductPriceViewSet, basename="product-price")
 
 urlpatterns = [
     # Day 1: Health check

@@ -1,0 +1,535 @@
+/**
+ * Supplier Management Page for Jadeed Al Jazeera CRM.
+ *
+ * Poultry farms, hatcheries, and feed/egg suppliers.
+ */
+import { useState, useEffect, useCallback } from 'react'
+import { supplierApi } from '../api/suppliers'
+import { useAuth } from '../context/AuthContext'
+import {
+  Truck,
+  Plus,
+  Search,
+  Phone,
+  Mail,
+  MapPin,
+  CheckCircle,
+  XCircle,
+  AlertCircle,
+  Loader2,
+  X,
+  Edit2,
+  Trash2,
+  Eye,
+  Building2,
+} from 'lucide-react'
+
+export default function SuppliersPage() {
+  const { isWarehouse } = useAuth()
+  const [suppliers, setSuppliers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [searchTerm, setSearchTerm] = useState('')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
+
+  // Modals & Drawers
+  const [isFormModalOpen, setIsFormModalOpen] = useState(false)
+  const [isEditing, setIsEditing] = useState(false)
+  const [viewingSupplier, setViewingSupplier] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+
+  // Form State
+  const [formData, setFormData] = useState({
+    id: null,
+    supplier_code: '',
+    name: '',
+    contact_person: '',
+    phone: '',
+    email: '',
+    address: '',
+    is_active: true,
+  })
+
+  // Load Suppliers
+  const fetchSuppliers = useCallback(async () => {
+    try {
+      setLoading(true)
+      const params = {}
+      if (searchTerm.trim()) params.search = searchTerm.trim()
+
+      const data = await supplierApi.getSuppliers(params)
+      setSuppliers(data)
+    } catch (err) {
+      setErrorMessage(err.response?.data?.detail || 'Failed to load suppliers.')
+    } finally {
+      setLoading(false)
+    }
+  }, [searchTerm])
+
+  useEffect(() => {
+    const delayDebounce = setTimeout(() => {
+      fetchSuppliers()
+    }, 250)
+    return () => clearTimeout(delayDebounce)
+  }, [fetchSuppliers])
+
+  // Open Add Modal
+  const handleOpenAdd = () => {
+    setIsEditing(false)
+    setFormData({
+      id: null,
+      supplier_code: '',
+      name: '',
+      contact_person: '',
+      phone: '',
+      email: '',
+      address: '',
+      is_active: true,
+    })
+    setIsFormModalOpen(true)
+    setErrorMessage('')
+    setSuccessMessage('')
+  }
+
+  // Open Edit Modal
+  const handleOpenEdit = (sup) => {
+    setIsEditing(true)
+    setFormData({
+      id: sup.id,
+      supplier_code: sup.supplier_code,
+      name: sup.name,
+      contact_person: sup.contact_person || '',
+      phone: sup.phone,
+      email: sup.email || '',
+      address: sup.address || '',
+      is_active: sup.is_active,
+    })
+    setIsFormModalOpen(true)
+    setErrorMessage('')
+    setSuccessMessage('')
+  }
+
+  // Handle Form Submit
+  const handleFormSubmit = async (e) => {
+    e.preventDefault()
+    setSubmitting(true)
+    setErrorMessage('')
+
+    try {
+      const payload = { ...formData }
+      if (!payload.supplier_code) delete payload.supplier_code
+
+      if (isEditing) {
+        await supplierApi.updateSupplier(formData.id, payload)
+        setSuccessMessage(`Supplier "${formData.name}" updated successfully.`)
+      } else {
+        await supplierApi.createSupplier(payload)
+        setSuccessMessage(`Supplier "${formData.name}" registered successfully.`)
+      }
+      setIsFormModalOpen(false)
+      fetchSuppliers()
+    } catch (err) {
+      const data = err.response?.data
+      let msg = 'Failed to save supplier.'
+      if (data) {
+        if (typeof data === 'string') msg = data
+        else if (data.detail) msg = data.detail
+        else {
+          const firstKey = Object.keys(data)[0]
+          msg = `${firstKey}: ${Array.isArray(data[firstKey]) ? data[firstKey][0] : data[firstKey]}`
+        }
+      }
+      setErrorMessage(msg)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  // Handle Delete
+  const handleDeleteSupplier = async (sup) => {
+    if (!confirm(`Are you sure you want to remove supplier "${sup.name}"?`)) {
+      return
+    }
+
+    try {
+      await supplierApi.deleteSupplier(sup.id)
+      setSuccessMessage(`Supplier "${sup.name}" removed successfully.`)
+      if (viewingSupplier?.id === sup.id) setViewingSupplier(null)
+      fetchSuppliers()
+    } catch (err) {
+      setErrorMessage(err.response?.data?.detail || 'Failed to delete supplier.')
+    }
+  }
+
+  return (
+    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
+      {/* Top Banner & Title */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <Truck className="text-green-600" size={24} />
+            Suppliers & Poultry Farms
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Directory of source poultry farms and egg hatcheries delivering inventory.
+          </p>
+        </div>
+        {!isWarehouse && (
+          <button
+            onClick={handleOpenAdd}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold rounded-lg shadow-sm transition cursor-pointer"
+          >
+            <Plus size={16} /> Add Supplier
+          </button>
+        )}
+      </div>
+
+      {/* Notifications */}
+      {errorMessage && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+          <AlertCircle size={18} className="shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+      {successMessage && (
+        <div className="p-3.5 rounded-lg bg-green-50 border border-green-200 text-green-700 text-sm flex items-center gap-2">
+          <CheckCircle size={18} className="shrink-0" />
+          <span>{successMessage}</span>
+        </div>
+      )}
+
+      {/* Search Bar */}
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search size={16} className="absolute left-3 top-3 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search by supplier farm name, contact person, code or phone..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
+          />
+        </div>
+      </div>
+
+      {/* Supplier Table */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        {loading ? (
+          <div className="p-12 text-center text-slate-500">
+            <Loader2 size={24} className="animate-spin mx-auto mb-2 text-green-600" />
+            <p className="text-sm">Loading supplier farms...</p>
+          </div>
+        ) : suppliers.length === 0 ? (
+          <div className="p-12 text-center text-slate-500">
+            <Building2 size={36} className="mx-auto mb-2 text-slate-300" />
+            <p className="text-sm font-medium">No suppliers found</p>
+            <p className="text-xs text-slate-400 mt-1">Add your poultry farms and egg providers.</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <th className="px-5 py-3">Code & Supplier</th>
+                  <th className="px-5 py-3">Contact Person</th>
+                  <th className="px-5 py-3">Phone & Email</th>
+                  <th className="px-5 py-3">Location / Address</th>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {suppliers.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-5 py-3.5">
+                      <div className="font-semibold text-slate-900">{s.name}</div>
+                      <div className="text-xs font-mono text-slate-500">{s.supplier_code}</div>
+                    </td>
+                    <td className="px-5 py-3.5 text-xs text-slate-700">
+                      {s.contact_person || <span className="text-slate-400">—</span>}
+                    </td>
+                    <td className="px-5 py-3.5 text-xs text-slate-600">
+                      <div className="flex items-center gap-1 font-mono text-slate-700">
+                        <Phone size={11} className="text-slate-400" />
+                        {s.phone}
+                      </div>
+                      {s.email && (
+                        <div className="flex items-center gap-1 text-slate-500 mt-0.5">
+                          <Mail size={11} className="text-slate-400" />
+                          {s.email}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-5 py-3.5 text-xs text-slate-600">
+                      <div className="flex items-center gap-1 text-slate-600">
+                        <MapPin size={11} className="text-slate-400 shrink-0" />
+                        <span className="truncate max-w-[200px]">{s.address || '—'}</span>
+                      </div>
+                    </td>
+                    <td className="px-5 py-3.5">
+                      {s.is_active ? (
+                        <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-medium">
+                          <CheckCircle size={13} className="text-emerald-500" /> Active
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs text-slate-400 font-medium">
+                          <XCircle size={13} className="text-slate-400" /> Inactive
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-5 py-3.5 text-right space-x-1">
+                      <button
+                        onClick={() => setViewingSupplier(s)}
+                        title="View Supplier Details"
+                        className="text-slate-500 hover:text-slate-800 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                      >
+                        <Eye size={16} />
+                      </button>
+                      {!isWarehouse && (
+                        <>
+                          <button
+                            onClick={() => handleOpenEdit(s)}
+                            title="Edit Supplier"
+                            className="text-blue-600 hover:text-blue-800 p-1.5 rounded-lg hover:bg-blue-50 transition cursor-pointer"
+                          >
+                            <Edit2 size={16} />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteSupplier(s)}
+                            title="Delete Supplier"
+                            className="text-red-500 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50 transition cursor-pointer"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add / Edit Supplier Modal */}
+      {isFormModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full p-6 relative my-8">
+            <button
+              onClick={() => setIsFormModalOpen(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+            <h2 className="text-lg font-bold text-slate-900 mb-1">
+              {isEditing ? 'Edit Supplier Record' : 'Add New Supplier Farm'}
+            </h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Enter poultry farm or egg supplier contact and location information.
+            </p>
+
+            <form onSubmit={handleFormSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Supplier Code (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.supplier_code}
+                    onChange={(e) => setFormData({ ...formData, supplier_code: e.target.value })}
+                    placeholder="Auto-generated if blank (e.g. SUP-0001)"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Farm / Supplier Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formData.name}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    placeholder="e.g. Al Ain Poultry Farms"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Contact Person
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.contact_person}
+                    onChange={(e) => setFormData({ ...formData, contact_person: e.target.value })}
+                    placeholder="e.g. Dr. Tariq"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Phone Number (UAE) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formData.phone}
+                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                    placeholder="+971 3 ..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  value={formData.email}
+                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                  placeholder="orders@alainpoultry.ae"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Farm / Warehouse Address
+                </label>
+                <input
+                  type="text"
+                  value={formData.address}
+                  onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                  placeholder="Al Hayer Road, Al Ain, UAE"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  id="sup_is_active"
+                  checked={formData.is_active}
+                  onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
+                  className="rounded text-green-600 focus:ring-green-500"
+                />
+                <label htmlFor="sup_is_active" className="text-xs font-semibold text-slate-700">
+                  Supplier is active for egg shipments
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsFormModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-sm hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-semibold flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {submitting && <Loader2 size={16} className="animate-spin" />}
+                  {isEditing ? 'Save Changes' : 'Create Supplier'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Supplier Detail Drawer */}
+      {viewingSupplier && (
+        <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/40 p-0 sm:p-4">
+          <div className="bg-white h-full sm:h-auto sm:max-h-[90vh] sm:rounded-2xl shadow-2xl max-w-lg w-full p-6 overflow-y-auto relative flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">{viewingSupplier.name}</h3>
+                  <span className="text-xs font-mono text-green-700 bg-green-50 px-2 py-0.5 rounded-md font-semibold">
+                    {viewingSupplier.supplier_code}
+                  </span>
+                </div>
+                <button
+                  onClick={() => setViewingSupplier(null)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="py-4 space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Contact Person</p>
+                    <p className="text-sm font-medium text-slate-800">
+                      {viewingSupplier.contact_person || '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Phone Number</p>
+                    <p className="text-sm font-mono font-medium text-slate-800">
+                      {viewingSupplier.phone}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Email</p>
+                  <p className="text-sm font-medium text-slate-800">
+                    {viewingSupplier.email || '—'}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Location / Address</p>
+                  <p className="text-sm font-medium text-slate-800">{viewingSupplier.address || '—'}</p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-2 text-[11px] text-slate-400 border-t border-slate-100">
+                  <div>
+                    <span>Registered: </span>
+                    <span>{new Date(viewingSupplier.created_at).toLocaleDateString('en-AE')}</span>
+                  </div>
+                  <div>
+                    <span>Last Updated: </span>
+                    <span>{new Date(viewingSupplier.updated_at).toLocaleDateString('en-AE')}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
+              {!isWarehouse && (
+                <button
+                  onClick={() => {
+                    setViewingSupplier(null)
+                    handleOpenEdit(viewingSupplier)
+                  }}
+                  className="px-3.5 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  Edit Supplier
+                </button>
+              )}
+              <button
+                onClick={() => setViewingSupplier(null)}
+                className="px-3.5 py-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

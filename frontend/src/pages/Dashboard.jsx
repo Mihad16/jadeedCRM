@@ -304,6 +304,24 @@ export default function Dashboard() {
           {(isOwner || isManager) && (
             <>
               <QuickAction
+                icon={Users}
+                label="Customer Directory"
+                description="Manage customers, credit limits & salesmen"
+                to="/customers"
+              />
+              <QuickAction
+                icon={Egg}
+                label="Product & Pricing"
+                description="Manage egg grades, packaging & prices"
+                to="/products"
+              />
+              <QuickAction
+                icon={Truck}
+                label="Supplier Registry"
+                description="Manage egg farms & suppliers"
+                to="/suppliers"
+              />
+              <QuickAction
                 icon={UserCheck}
                 label="Staff Management"
                 description="Manage users, roles and passwords"
@@ -320,24 +338,6 @@ export default function Dashboard() {
                 label="Warehouse Inventory"
                 description="View egg inventory levels"
                 to="/warehouse"
-              />
-              <QuickAction
-                icon={Package}
-                label="Salesman Allocations"
-                description="Assign egg crates to salesmen"
-                to="/salesman-stock"
-              />
-              <QuickAction
-                icon={CreditCard}
-                label="Invoices & Finance"
-                description="Review financial records"
-                to="/invoices"
-              />
-              <QuickAction
-                icon={TrendingUp}
-                label="Daily Reports"
-                description="View business closing reports"
-                to="/reports"
               />
             </>
           )}

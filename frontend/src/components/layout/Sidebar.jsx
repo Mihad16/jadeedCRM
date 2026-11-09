@@ -35,7 +35,8 @@ const ALL_NAV_SECTIONS = [
   {
     label: 'People',
     items: [
-      { to: '/customers', icon: Users, label: 'Customers & Suppliers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/customers', icon: Users, label: 'Customers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/suppliers', icon: Truck, label: 'Suppliers', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT', 'WAREHOUSE'] },
     ],
   },
   {
