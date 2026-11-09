@@ -205,8 +205,18 @@ SIMPLE_JWT = {
 }
 
 # ---------------------------------------------------------------------------
-# Logging — structured logs to console in development
+# UAE VAT & Company Configuration (Day 5)
 # ---------------------------------------------------------------------------
+COMPANY_NAME = os.getenv("COMPANY_NAME", "Jadeed Al Jazeera Egg Trading LLC")
+COMPANY_ADDRESS = os.getenv(
+    "COMPANY_ADDRESS", "Al Aweer Fruit & Vegetable Market Zone C, Dubai, UAE"
+)
+COMPANY_PHONE = os.getenv("COMPANY_PHONE", "+971 4 333 4567")
+COMPANY_EMAIL = os.getenv("COMPANY_EMAIL", "sales@jadeedaljazeera.ae")
+COMPANY_TRN = os.getenv("COMPANY_TRN", "100234567800003")
+DEFAULT_TAX_RATE = os.getenv("DEFAULT_TAX_RATE", "5.00")
+DEFAULT_CURRENCY = os.getenv("DEFAULT_CURRENCY", "AED")
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

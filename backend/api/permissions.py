@@ -328,3 +328,100 @@ class IsAdjustmentAdmin(BaseRolePermission):
             return False
         return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
 
+
+# ===========================================================================
+# Day 5: Sales Orders, Deliveries & Invoices Permissions
+# ===========================================================================
+class IsSalesOrderPermission(BaseRolePermission):
+    """
+    Sales Order access policy:
+      - OWNER, MANAGER: Full access (view, approve, cancel, edit).
+      - SALESMAN: Create orders for assigned customers; view own orders.
+      - WAREHOUSE: View approved orders requiring preparation; update to PREPARING / READY_FOR_DELIVERY.
+      - ACCOUNTANT: Read-only access.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        # All authenticated roles can list or retrieve (scoped in get_queryset)
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+        # Creation & workflow actions allowed for Salesmen, Owner, Manager, and Warehouse
+        if request.method == "POST":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.SALESMAN, UserRole.WAREHOUSE)
+        # Updates / Deletions restricted to Owner and Manager
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.WAREHOUSE)
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.WAREHOUSE:
+            # Warehouse can view approved/prep orders and mark prepared
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            return obj.salesman_id == request.user.id or (
+                obj.customer.assigned_salesman_id == request.user.id
+            )
+        return False
+
+
+class IsDeliveryPermission(BaseRolePermission):
+    """
+    Delivery access policy:
+      - OWNER, MANAGER, WAREHOUSE: Can create, update, and dispatch deliveries.
+      - SALESMAN: View assigned deliveries.
+      - ACCOUNTANT: Read-only.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.WAREHOUSE, UserRole.SALESMAN)
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.WAREHOUSE, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            return obj.salesman_id == request.user.id
+        return False
+
+
+class IsInvoicePermission(BaseRolePermission):
+    """
+    Commercial Tax Invoice policy:
+      - OWNER, MANAGER, ACCOUNTANT: Full access.
+      - SALESMAN: Read-only for their assigned customers' invoices.
+      - WAREHOUSE: Denied.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.WAREHOUSE:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                return False
+            return (
+                (obj.sales_order and obj.sales_order.salesman_id == request.user.id)
+                or obj.customer.assigned_salesman_id == request.user.id
+            )
+        return False
+
+

@@ -18,12 +18,15 @@ import WarehouseStockPage from './pages/WarehouseStockPage'
 import SalesmanInventoryPage from './pages/SalesmanInventoryPage'
 import ReturnsAndDamagePage from './pages/ReturnsAndDamagePage'
 import StockMovementsPage from './pages/StockMovementsPage'
+import SalesDashboardPage from './pages/SalesDashboardPage'
+import OrderManagementPage from './pages/OrderManagementPage'
+import CreateSalesOrderPage from './pages/CreateSalesOrderPage'
+import DirectSalesPage from './pages/DirectSalesPage'
+import DeliveryManagementPage from './pages/DeliveryManagementPage'
+import InvoiceManagementPage from './pages/InvoiceManagementPage'
 import PlaceholderPage from './pages/PlaceholderPage'
 import {
-  ShoppingCart,
   Receipt,
-  Truck,
-  FileText,
   CreditCard,
   BarChart3,
 } from 'lucide-react'
@@ -75,53 +78,26 @@ export default function App() {
                 <Route path="returns-damage" element={<ReturnsAndDamagePage />} />
               </Route>
 
-              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN']} />}>
-                <Route
-                  path="orders"
-                  element={
-                    <PlaceholderPage
-                      title="Sales Orders"
-                      description="Create, manage and track customer sales orders through to delivery."
-                      icon={ShoppingCart}
-                    />
-                  }
-                />
-                <Route
-                  path="direct-sales"
-                  element={
-                    <PlaceholderPage
-                      title="Direct Sales"
-                      description="Record walk-in and over-the-counter direct sales transactions."
-                      icon={Receipt}
-                    />
-                  }
-                />
+              {/* Day 5: Sales, Orders, Deliveries & Invoices */}
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT']} />}>
+                <Route path="sales" element={<SalesDashboardPage />} />
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE']} />}>
-                <Route
-                  path="deliveries"
-                  element={
-                    <PlaceholderPage
-                      title="Deliveries"
-                      description="Manage delivery schedules, routes and confirmation of delivered orders."
-                      icon={Truck}
-                    />
-                  }
-                />
+                <Route path="orders" element={<OrderManagementPage />} />
+                <Route path="deliveries" element={<DeliveryManagementPage />} />
+              </Route>
+
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN']} />}>
+                <Route path="orders/new" element={<CreateSalesOrderPage />} />
+                <Route path="direct-sales" element={<DirectSalesPage />} />
+              </Route>
+
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
+                <Route path="invoices" element={<InvoiceManagementPage />} />
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
-                <Route
-                  path="invoices"
-                  element={
-                    <PlaceholderPage
-                      title="Invoices"
-                      description="Generate, view and print customer invoices. Completed invoices are preserved."
-                      icon={FileText}
-                    />
-                  }
-                />
                 <Route
                   path="payments"
                   element={

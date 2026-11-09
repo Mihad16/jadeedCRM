@@ -13,6 +13,7 @@ import datetime
 import django
 from django.conf import settings
 from django.db import connection, models
+from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
@@ -25,11 +26,21 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from .models import (
     Customer,
     DamageRecord,
+    Delivery,
+    DeliveryItem,
+    DeliveryStatus,
+    Invoice,
+    InvoiceItem,
+    InvoiceStatus,
     MovementType,
+    OrderStatus,
     PackagingUnit,
     Product,
     ProductPrice,
     ReturnRequestStatus,
+    SalesOrder,
+    SalesOrderItem,
+    SalesType,
     StockBatch,
     StockLocation,
     StockLocationType,
@@ -44,9 +55,12 @@ from .permissions import (
     IsAdjustmentAdmin,
     IsCustomerPermission,
     IsDamageReportAllowed,
+    IsDeliveryPermission,
+    IsInvoicePermission,
     IsPriceAdminOrReadOnly,
     IsProductCatalogAdminOrReadOnly,
     IsReturnRequestAllowed,
+    IsSalesOrderPermission,
     IsStockReceivingAllowed,
     IsStockTransferAllowed,
     IsSupplierPermission,
@@ -59,9 +73,20 @@ from .serializers import (
     CustomerSerializer,
     DamageRecordInputSerializer,
     DamageRecordSerializer,
+    DeliveryCreateInputSerializer,
+    DeliveryItemInputSerializer,
+    DeliveryItemSerializer,
+    DeliverySerializer,
+    DirectSaleInputSerializer,
+    InvoiceItemSerializer,
+    InvoiceSerializer,
+    OrderLineInputSerializer,
     PackagingUnitSerializer,
     ProductPriceSerializer,
     ProductSerializer,
+    SalesOrderCreateInputSerializer,
+    SalesOrderItemSerializer,
+    SalesOrderSerializer,
     StockAdjustmentInputSerializer,
     StockBatchSerializer,
     StockLocationSerializer,
@@ -76,6 +101,16 @@ from .serializers import (
     UserMeUpdateSerializer,
     UserPublicSerializer,
     WarehouseSerializer,
+)
+from .sales_service import (
+    approve_sales_order,
+    calculate_line_amounts,
+    create_delivery,
+    create_direct_sale,
+    create_sales_order,
+    generate_invoice_for_delivery,
+    generate_invoice_pdf,
+    prepare_sales_order,
 )
 from .inventory_service import (
     adjust_stock,
@@ -1102,5 +1137,349 @@ class LowStockAlertView(APIView):
         summary_view = InventorySummaryView()
         response = summary_view.get(request)
         return Response(response.data.get("low_stock_products", []), status=status.HTTP_200_OK)
+
+
+# ===========================================================================
+# Day 5: Sales Orders, Deliveries & Invoices Views
+# ===========================================================================
+class SalesOrderViewSet(viewsets.ModelViewSet):
+    """
+    CRUD and workflow management for Sales Orders.
+    Roles:
+      - Salesman: create, view assigned/own orders, cannot approve
+      - Manager/Owner: full CRUD, approve, manage all orders
+      - Warehouse: view orders, mark preparing
+    """
+
+    serializer_class = SalesOrderSerializer
+    permission_classes = [IsSalesOrderPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            SalesOrder.objects.select_related("customer", "salesman", "created_by", "approved_by")
+            .prefetch_related("items__product", "items__packaging_unit")
+            .order_by("-created_at")
+        )
+        if user.is_authenticated and user.role == UserRole.SALESMAN:
+            qs = qs.filter(models.Q(salesman=user) | models.Q(customer__assigned_salesman=user))
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        sales_type_param = self.request.query_params.get("sales_type")
+        if sales_type_param:
+            qs = qs.filter(sales_type=sales_type_param.upper())
+
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(order_number__icontains=search)
+                | models.Q(customer__name__icontains=search)
+                | models.Q(customer__phone__icontains=search)
+            )
+
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = SalesOrderCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        salesman_id = data.get("salesman_id")
+        if request.user.role == UserRole.SALESMAN:
+            salesman_id = request.user.id
+
+        order = create_sales_order(
+            customer_id=data["customer_id"],
+            salesman_id=salesman_id,
+            items_data=data["items"],
+            created_by=request.user,
+            notes=data.get("notes", ""),
+        )
+        output_serializer = self.get_serializer(order)
+        return Response(output_serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="approve")
+    def approve(self, request, pk=None):
+        """Manager or Owner approves a pending order."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Managers and Owners can approve sales orders."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        order = self.get_object()
+        updated_order = approve_sales_order(order, approved_by=request.user)
+        return Response(self.get_serializer(updated_order).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="prepare")
+    def prepare(self, request, pk=None):
+        """Warehouse or Manager marks order as preparing in warehouse."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER, UserRole.WAREHOUSE]:
+            return Response(
+                {"error": "Only Warehouse staff, Managers, or Owners can prepare orders."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        order = self.get_object()
+        updated_order = prepare_sales_order(order, user=request.user)
+        return Response(self.get_serializer(updated_order).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="deliver")
+    def deliver(self, request, pk=None):
+        """
+        Record actual delivery (full or partial) against this sales order.
+        Atomically creates a Delivery, deducts stock via StockMovement(movement_type='SALE'),
+        updates remaining quantities, and generates a corresponding Tax Invoice.
+        """
+        order = self.get_object()
+        serializer = DeliveryCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        warehouse_id = data.get("warehouse_id")
+        delivery, invoice = create_delivery(
+            order=order,
+            items_delivered_data=data["items"],
+            delivered_by=request.user,
+            warehouse_id=warehouse_id,
+            notes=data.get("notes", ""),
+        )
+
+        return Response(
+            {
+                "delivery": DeliverySerializer(delivery).data,
+                "invoice": InvoiceSerializer(invoice).data,
+                "order": SalesOrderSerializer(order).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class DeliveryViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Read-only audit view for Delivery slips.
+    Deliveries are created through order execution or direct van sales.
+    """
+
+    serializer_class = DeliverySerializer
+    permission_classes = [IsDeliveryPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            Delivery.objects.select_related("order__customer", "salesman", "warehouse", "delivered_by")
+            .prefetch_related("items__order_item__product", "items__order_item__packaging_unit")
+            .order_by("-created_at")
+        )
+        if user.is_authenticated and user.role == UserRole.SALESMAN:
+            qs = qs.filter(salesman=user)
+
+        order_id = self.request.query_params.get("order_id")
+        if order_id:
+            qs = qs.filter(order_id=order_id)
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(delivery_number__icontains=search)
+                | models.Q(order__order_number__icontains=search)
+                | models.Q(order__customer__name__icontains=search)
+            )
+
+        return qs
+
+
+class InvoiceViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Commercial Tax Invoices.
+    Immutable snapshots of sales transactions conforming to UAE VAT.
+    """
+
+    serializer_class = InvoiceSerializer
+    permission_classes = [IsInvoicePermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            Invoice.objects.select_related("customer", "sales_order", "delivery", "created_by")
+            .prefetch_related("items__product", "items__packaging_unit")
+            .order_by("-created_at")
+        )
+        if user.is_authenticated and user.role == UserRole.SALESMAN:
+            qs = qs.filter(models.Q(sales_order__salesman=user) | models.Q(customer__assigned_salesman=user))
+
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(invoice_number__icontains=search)
+                | models.Q(customer__name__icontains=search)
+                | models.Q(sales_order__order_number__icontains=search)
+            )
+
+        return qs
+
+    @action(detail=True, methods=["get"], url_path="pdf")
+    def pdf(self, request, pk=None):
+        """
+        Generate and return a professional PDF tax invoice conforming to UAE VAT regulations.
+        """
+        invoice = self.get_object()
+        pdf_bytes = generate_invoice_pdf(invoice)
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="{invoice.invoice_number}.pdf"'
+        return response
+
+
+class DirectSaleView(APIView):
+    """
+    POST /api/v1/sales/direct/
+    Instant on-the-spot van sale by a Salesman (or Manager/Owner).
+    Atomically:
+      1. Validates available physical stock in the salesman van location.
+      2. Creates a SalesOrder with status DELIVERED.
+      3. Deducts stock from the salesman van location via StockMovement(movement_type='SALE').
+      4. Creates a Delivery record.
+      5. Generates an immutable Tax Invoice with 5% VAT.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER, UserRole.SALESMAN]:
+            return Response(
+                {"error": "You do not have permission to execute direct van sales."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = DirectSaleInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        salesman = request.user
+        if request.user.role in [UserRole.OWNER, UserRole.MANAGER] and data.get("salesman_id"):
+            salesman = User.objects.filter(id=data["salesman_id"]).first()
+            if not salesman:
+                return Response({"error": "Specified salesman not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        order, delivery, invoice = create_direct_sale(
+            customer_id=data["customer_id"],
+            salesman=salesman,
+            items_data=data["items"],
+            created_by=request.user,
+            notes=data.get("notes", ""),
+        )
+
+        return Response(
+            {
+                "order": SalesOrderSerializer(order).data,
+                "delivery": DeliverySerializer(delivery).data,
+                "invoice": InvoiceSerializer(invoice).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class SalesConfigView(APIView):
+    """
+    GET /api/v1/sales/config/
+    Returns company tax profile and defaults (TRN, Tax Rate, Currency, Address).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(
+            {
+                "company_name": getattr(settings, "COMPANY_NAME", "Jadeed Al Jazeera Egg Trading LLC"),
+                "company_address": getattr(settings, "COMPANY_ADDRESS", "Warehouse 12, Al Aweer Wholesale Market, Dubai, UAE"),
+                "company_phone": getattr(settings, "COMPANY_PHONE", "+971 4 000 0000"),
+                "company_email": getattr(settings, "COMPANY_EMAIL", "accounts@jadeedaljazeera.ae"),
+                "company_trn": getattr(settings, "COMPANY_TRN", "100234567800003"),
+                "default_tax_rate": getattr(settings, "DEFAULT_TAX_RATE", 5.00),
+                "currency": getattr(settings, "DEFAULT_CURRENCY", "AED"),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class SalesDashboardSummaryView(APIView):
+    """
+    GET /api/v1/sales/summary/
+    High-level metrics for sales operations.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        orders_qs = SalesOrder.objects.all()
+        invoices_qs = Invoice.objects.all()
+
+        if user.role == UserRole.SALESMAN:
+            orders_qs = orders_qs.filter(models.Q(salesman=user) | models.Q(customer__assigned_salesman=user))
+            invoices_qs = invoices_qs.filter(models.Q(sales_order__salesman=user) | models.Q(customer__assigned_salesman=user))
+
+        today = datetime.date.today()
+        month_start = today.replace(day=1)
+
+        total_orders = orders_qs.count()
+        pending_orders = orders_qs.filter(status=OrderStatus.PENDING).count()
+        approved_orders = orders_qs.filter(status=OrderStatus.APPROVED).count()
+        preparing_orders = orders_qs.filter(status=OrderStatus.PREPARING).count()
+        ready_orders = orders_qs.filter(status=OrderStatus.READY_FOR_DELIVERY).count()
+        delivered_orders = orders_qs.filter(status=OrderStatus.DELIVERED).count()
+
+        direct_sales_count = orders_qs.filter(sales_type=SalesType.DIRECT_SALE).count()
+        order_based_count = orders_qs.filter(sales_type=SalesType.ORDER_BASED).count()
+
+        sales_today = (
+            invoices_qs.filter(invoice_date=today).aggregate(total=models.Sum("total_amount"))["total"]
+            or 0
+        )
+        sales_this_month = (
+            invoices_qs.filter(invoice_date__gte=month_start).aggregate(total=models.Sum("total_amount"))["total"]
+            or 0
+        )
+        total_invoices_amount = (
+            invoices_qs.aggregate(total=models.Sum("total_amount"))["total"]
+            or 0
+        )
+        total_tax_collected = (
+            invoices_qs.aggregate(total=models.Sum("tax_amount"))["total"]
+            or 0
+        )
+
+        return Response(
+            {
+                "total_orders": total_orders,
+                "pending_orders": pending_orders,
+                "approved_orders": approved_orders,
+                "preparing_orders": preparing_orders,
+                "ready_orders": ready_orders,
+                "delivered_orders": delivered_orders,
+                "direct_sales_count": direct_sales_count,
+                "order_based_count": order_based_count,
+                "sales_today": float(sales_today),
+                "sales_this_month": float(sales_this_month),
+                "total_invoices_amount": float(total_invoices_amount),
+                "total_tax_collected": float(total_tax_collected),
+                "total_invoices_count": invoices_qs.count(),
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 

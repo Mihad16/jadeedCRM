@@ -55,15 +55,16 @@ const ALL_NAV_SECTIONS = [
   {
     label: 'Sales',
     items: [
-      { to: '/orders', icon: ShoppingCart, label: 'Sales Orders', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
-      { to: '/direct-sales', icon: Receipt, label: 'Direct Sales', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
+      { to: '/sales', icon: ShoppingCart, label: 'Sales Hub', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/orders', icon: Package, label: 'Sales Orders', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
+      { to: '/direct-sales', icon: Receipt, label: 'Direct Van Sales', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
       { to: '/deliveries', icon: Truck, label: 'Deliveries', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
     ],
   },
   {
     label: 'Finance',
     items: [
-      { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
       { to: '/payments', icon: CreditCard, label: 'Payments', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
       { to: '/expenses', icon: Receipt, label: 'Expenses', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
     ],

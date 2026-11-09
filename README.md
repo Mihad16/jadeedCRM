@@ -183,22 +183,65 @@ npm test
 
 ## Development Roadmap
 
-| Day | Focus |
-|-----|-------|
-| **Day 1 ✅** | Project setup, folder structure, Django + React scaffold, health-check API, dashboard shell |
-| Day 2 | Authentication, JWT tokens, role-based access, login page |
-| Day 3 | Customer & supplier module |
-| Day 4 | Egg products & packaging units |
-| Day 5 | Warehouse inventory + stock movements |
-| Day 6 | Salesman stock allocation |
-| Day 7 | Sales orders |
-| Day 8 | Direct sales |
-| Day 9 | Deliveries |
-| Day 10 | Invoices |
-| Day 11 | Payments & customer balances |
-| Day 12 | Expenses & cash handovers |
-| Day 13 | Daily closing reports |
-| Day 14 | Polish, audit logs, production deployment |
+| Day | Focus | Status |
+|-----|-------|--------|
+| **Day 1** | Project setup, folder structure, Django + React scaffold, health-check API, dashboard shell | ✅ Completed |
+| **Day 2** | Authentication, JWT tokens, role-based access, rate-limiting, login page | ✅ Completed |
+| **Day 3** | Customer, Supplier & Product catalog management, Packaging units, Pricing with effective dates | ✅ Completed |
+| **Day 4** | Traceable double-entry egg inventory ledger, warehouse batches, salesman van allocation, cycle audit adjustments, return & damage reporting | ✅ Completed |
+| **Day 5** | Sales orders, atomic order delivery, direct van spot sales, physical stock deduction, immutable UAE VAT 5% tax invoices, ReportLab PDF generation | ✅ Completed |
+| **Day 6** | Payments & customer ledger balances | ⏳ Next |
+| **Day 7** | Expenses & cash handovers | ⏳ Upcoming |
+| **Day 8** | Daily closing & reconciliation reports | ⏳ Upcoming |
+
+---
+
+## Day 5: Sales, Orders, Deliveries & Invoices
+
+### 1. Workflows
+- **Order-Based Sales**:
+  1. Salesman places order for assigned customer account. Draft/Pending orders do not affect physical stock.
+  2. Manager / Owner approves the order.
+  3. Warehouse prepares the order.
+  4. Warehouse / Driver records actual delivered quantity (full or partial delivery supported).
+  5. Stock is atomically deducted from Warehouse via `StockMovement(movement_type='SALE')` and a legal Tax Invoice is generated.
+- **Direct Van Sales (Spot Deliveries)**:
+  1. Salesman selects customer and products directly on the van.
+  2. System validates real-time physical stock on the salesman's vehicle.
+  3. Atomically creates a DELIVERED `SalesOrder`, `Delivery` slip, and `StockMovement(movement_type='SALE')` deducting strictly from the salesman van location.
+  4. Generates an immediate Tax Invoice with PDF download and print options.
+
+### 2. Tax Compliance & Immutable Snapshots
+- UAE VAT (5%) computed with exact Decimal arithmetic (`ROUND_HALF_UP`).
+- `InvoiceItem` preserves immutable snapshots of `product_name`, `product_code`, `packaging_unit_name`, `quantity`, `unit_price`, `discount`, `tax_rate`, `tax_amount`, and `line_total`.
+- Subsequent changes to catalog prices or product descriptions never alter historical invoices.
+- Registered Company TRN: `100234567800003`.
+
+### 3. API Endpoints
+- `GET, POST /api/v1/orders/`: List and create sales orders
+- `GET, PATCH /api/v1/orders/{id}/`: Order details
+- `POST /api/v1/orders/{id}/approve/`: Manager/Owner approval
+- `POST /api/v1/orders/{id}/prepare/`: Warehouse preparation
+- `POST /api/v1/orders/{id}/deliver/`: Dispatch full/partial delivery & issue invoice
+- `POST /api/v1/sales/direct/`: Instant van spot sale
+- `GET /api/v1/deliveries/`: Delivery dispatch logs
+- `GET /api/v1/invoices/`: Commercial tax invoices
+- `GET /api/v1/invoices/{id}/pdf/`: Professional PDF invoice conforming to FTA UAE
+- `GET /api/v1/sales/summary/`: Real-time sales metrics
+- `GET /api/v1/sales/config/`: Company VAT profile
+
+### 4. Running Tests & Demo Seeding
+```bash
+# Run full 85-test backend test suite (Days 1–5)
+backend/venv/bin/python backend/manage.py test api.tests
+
+# Seed Day 5 demo orders, deliveries, van sales, and VAT invoices
+backend/venv/bin/python backend/manage.py seed_day5_sales
+
+# Frontend lint & build
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
 
 ---
 

@@ -30,14 +30,24 @@ from .models import (
     Customer,
     CustomerType,
     DamageRecord,
+    Delivery,
+    DeliveryItem,
+    DeliveryStatus,
     EggSize,
     EggType,
+    Invoice,
+    InvoiceItem,
+    InvoiceStatus,
     MovementType,
+    OrderStatus,
     PackagingUnit,
     PackagingUnitType,
     Product,
     ProductPrice,
     ReturnRequestStatus,
+    SalesOrder,
+    SalesOrderItem,
+    SalesType,
     StockBatch,
     StockLocation,
     StockLocationType,
@@ -1714,5 +1724,789 @@ class InventoryAndStockManagementAPITestCase(TestCase):
         self.assertEqual(alert_resp.status_code, status.HTTP_200_OK)
         data = alert_resp.json()
         self.assertTrue(any(p["product_id"] == str(self.product_white.id) for p in data))
+
+
+class Day5SalesWorkflowTests(TestCase):
+    """
+    Day 5 Comprehensive Sales, Orders, Deliveries & Invoices Test Suite.
+    Validates:
+      1. Order calculation (5% VAT, line total, zero inventory side-effects).
+      2. Manager / Owner approval workflow.
+      3. Warehouse order preparation.
+      4. Full delivery with stock deduction and invoice generation.
+      5. Partial deliveries and remaining quantity tracking.
+      6. Completion of partial deliveries with subsequent slips and invoices.
+      7. Validation preventing delivery exceeding ordered amounts.
+      8. Warehouse stock exhaustion handling.
+      9. Direct van sales with instant van stock deduction.
+      10. Direct sales failure on insufficient van stock.
+      11. Isolation of warehouse stock during direct van sales.
+      12. Salesman data isolation (cannot access other salesman's orders/invoices).
+      13. Immutable invoice snapshots on subsequent catalog/pricing changes.
+      14. PDF invoice generation endpoint returning valid binary PDF.
+      15. Discount limit validation (cannot exceed gross amount).
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+
+        # 1. Users & Tokens
+        self.owner = User.objects.create_user(
+            email="owner_sales@jadeed.ae",
+            password="OwnerPassword123!",
+            role=UserRole.OWNER,
+            first_name="Ahmed",
+            last_name="Al-Mansoor",
+        )
+        self.manager = User.objects.create_user(
+            email="mgr_sales@jadeed.ae",
+            password="ManagerPassword123!",
+            role=UserRole.MANAGER,
+            first_name="Fatima",
+            last_name="Al-Zahra",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="wh_sales@jadeed.ae",
+            password="WarehousePassword123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Saeed",
+            last_name="Qasimi",
+        )
+        self.salesman_a = User.objects.create_user(
+            email="sales_a_sales@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Rashid",
+            last_name="Khan",
+        )
+        self.salesman_b = User.objects.create_user(
+            email="sales_b_sales@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Tariq",
+            last_name="Mahmood",
+        )
+        self.accountant = User.objects.create_user(
+            email="acc_sales@jadeed.ae",
+            password="AccountantPassword123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Farah",
+            last_name="Siddiqui",
+        )
+
+        self.owner_token = str(AccessToken.for_user(self.owner))
+        self.manager_token = str(AccessToken.for_user(self.manager))
+        self.warehouse_token = str(AccessToken.for_user(self.warehouse_user))
+        self.salesman_a_token = str(AccessToken.for_user(self.salesman_a))
+        self.salesman_b_token = str(AccessToken.for_user(self.salesman_b))
+        self.accountant_token = str(AccessToken.for_user(self.accountant))
+
+        # 2. Locations & Packaging
+        self.warehouse = Warehouse.objects.create(
+            name="Main Sales Depot",
+            location="Al Aweer Wholesale Market, Dubai",
+        )
+        self.tray = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+        )
+        self.carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+        )
+
+        # 3. Products & Pricing
+        self.product_white = Product.objects.create(
+            product_code="EGG-WHT-LRG",
+            name="Fresh White Eggs Large",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+        )
+        self.product_brown = Product.objects.create(
+            product_code="EGG-BRN-MED",
+            name="Fresh Brown Eggs Medium",
+            egg_type=EggType.BROWN,
+            size=EggSize.MEDIUM,
+        )
+
+        # Prices:
+        # White tray: 15.00 AED
+        ProductPrice.objects.create(
+            product=self.product_white,
+            packaging_unit=self.tray,
+            selling_price=Decimal("15.00"),
+            currency="AED",
+        )
+        # White carton: 180.00 AED
+        ProductPrice.objects.create(
+            product=self.product_white,
+            packaging_unit=self.carton,
+            selling_price=Decimal("180.00"),
+            currency="AED",
+        )
+        # Brown tray: 18.00 AED
+        ProductPrice.objects.create(
+            product=self.product_brown,
+            packaging_unit=self.tray,
+            selling_price=Decimal("18.00"),
+            currency="AED",
+        )
+
+        # 4. Customers
+        self.customer_a = Customer.objects.create(
+            customer_code="CUST-SM-001",
+            name="Al Madina Supermarket",
+            customer_type=CustomerType.SUPERMARKET,
+            phone="+971501234567",
+            address="Al Barsha 1",
+            area="Al Barsha",
+            assigned_salesman=self.salesman_a,
+        )
+        self.customer_b = Customer.objects.create(
+            customer_code="CUST-RT-002",
+            name="Bait Al Mandi Restaurant",
+            customer_type=CustomerType.RESTAURANT,
+            phone="+971509876543",
+            address="Deira, Dubai",
+            area="Deira",
+            assigned_salesman=self.salesman_b,
+        )
+
+        # 5. Inventory service helpers
+        from .inventory_service import receive_stock, transfer_to_salesman
+        # Seed 100 cartons (36,000 eggs) into warehouse
+        receive_stock(
+            product=self.product_white,
+            warehouse=self.warehouse,
+            batch_number="BATCH-WH-01",
+            quantity=100,
+            packaging_unit=self.carton,
+            created_by=self.warehouse_user,
+        )
+        # Transfer 10 cartons (3,600 eggs) to Salesman A van
+        transfer_to_salesman(
+            salesman_user=self.salesman_a,
+            warehouse=self.warehouse,
+            product=self.product_white,
+            quantity=10,
+            packaging_unit=self.carton,
+            created_by=self.warehouse_user,
+        )
+
+    def test_01_create_sales_order_calculates_subtotal_vat_and_no_stock_impact(self):
+        """1. Sales order calculation with 5% VAT; no stock deducted at creation."""
+        from .inventory_service import get_available_stock
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        initial_wh_stock = get_available_stock(wh_loc, self.product_white)
+
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "notes": "Weekly supermarket replenishment",
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 2,
+                    "unit_price": "180.00",
+                    "discount": "0.00",
+                    "tax_rate": "5.00",
+                },
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.tray.id),
+                    "quantity": 4,
+                    "unit_price": "15.00",
+                    "discount": "0.00",
+                    "tax_rate": "5.00",
+                },
+            ],
+        }
+
+        resp = self.client.post(
+            "/api/v1/orders/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+
+        # Expected:
+        # Line 1: 2 * 180 = 360.00; tax = 18.00; line total = 378.00
+        # Line 2: 4 * 15 = 60.00; tax = 3.00; line total = 63.00
+        # Subtotal: 420.00, Tax: 21.00, Total: 441.00
+        self.assertEqual(Decimal(str(data["subtotal"])), Decimal("420.00"))
+        self.assertEqual(Decimal(str(data["tax_amount"])), Decimal("21.00"))
+        self.assertEqual(Decimal(str(data["total_amount"])), Decimal("441.00"))
+        self.assertEqual(data["status"], OrderStatus.PENDING)
+
+        # Inventory check: stock must NOT have changed
+        current_wh_stock = get_available_stock(wh_loc, self.product_white)
+        self.assertEqual(current_wh_stock, initial_wh_stock)
+
+    def test_02_manager_or_owner_approves_order(self):
+        """2. Manager / Owner approves sales order; Salesman cannot approve."""
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-02",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("180.00"),
+            tax_amount=Decimal("9.00"),
+            total_amount=Decimal("189.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.PENDING,
+        )
+
+        # Salesman attempts to approve -> 403 Forbidden
+        sm_resp = self.client.post(
+            f"/api/v1/orders/{order.id}/approve/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(sm_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Manager approves -> 200 OK
+        mgr_resp = self.client.post(
+            f"/api/v1/orders/{order.id}/approve/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(mgr_resp.status_code, status.HTTP_200_OK)
+        order.refresh_from_db()
+        self.assertEqual(order.status, OrderStatus.APPROVED)
+        self.assertEqual(order.approved_by, self.manager)
+
+    def test_03_warehouse_prepares_order(self):
+        """3. Warehouse marks order as PREPARING."""
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-03",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("180.00"),
+            tax_amount=Decimal("9.00"),
+            total_amount=Decimal("189.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.APPROVED,
+        )
+
+        wh_resp = self.client.post(
+            f"/api/v1/orders/{order.id}/prepare/",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(wh_resp.status_code, status.HTTP_200_OK)
+        order.refresh_from_db()
+        self.assertEqual(order.status, OrderStatus.PREPARING)
+
+    def test_04_full_delivery_deducts_warehouse_stock_and_creates_invoice(self):
+        """4. Full order delivery deducts stock via SALE movement and generates invoice."""
+        from .inventory_service import get_location_balance
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        initial_wh_eggs = get_location_balance(wh_loc, self.product_white)
+
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-04",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("360.00"),
+            tax_amount=Decimal("18.00"),
+            total_amount=Decimal("378.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.APPROVED,
+        )
+        item = SalesOrderItem.objects.create(
+            order=order,
+            product=self.product_white,
+            packaging_unit=self.carton,
+            quantity=2,
+            base_quantity=720,
+            unit_price=Decimal("180.00"),
+            tax_rate=Decimal("5.00"),
+            tax_amount=Decimal("18.00"),
+            line_total=Decimal("378.00"),
+        )
+
+        payload = {
+            "warehouse_id": str(self.warehouse.id),
+            "notes": "Full dispatch from central depot",
+            "items": [
+                {
+                    "order_item_id": str(item.id),
+                    "quantity_delivered": 2,
+                }
+            ],
+        }
+
+        resp = self.client.post(
+            f"/api/v1/orders/{order.id}/deliver/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+
+        # Verify order marked DELIVERED
+        order.refresh_from_db()
+        self.assertEqual(order.status, OrderStatus.DELIVERED)
+
+        # Verify warehouse stock deducted by 720 eggs (2 cartons)
+        final_wh_eggs = get_location_balance(wh_loc, self.product_white)
+        self.assertEqual(final_wh_eggs, initial_wh_eggs - 720)
+
+        # Verify DeliveryItem has SALE movement
+        delivery_id = data["delivery"]["id"]
+        delivery = Delivery.objects.get(id=delivery_id)
+        del_item = delivery.items.first()
+        self.assertIsNotNone(del_item.movement)
+        self.assertEqual(del_item.movement.movement_type, MovementType.SALE)
+        self.assertEqual(del_item.movement.base_quantity, 720)
+
+        # Verify Invoice generated
+        invoice_id = data["invoice"]["id"]
+        invoice = Invoice.objects.get(id=invoice_id)
+        self.assertEqual(invoice.status, InvoiceStatus.ISSUED)
+        self.assertEqual(invoice.total_amount, Decimal("378.00"))
+        self.assertEqual(invoice.tax_amount, Decimal("18.00"))
+
+    def test_05_partial_delivery_deducts_proportional_stock_updates_remaining(self):
+        """5. Partial delivery (4 of 10 cartons): stock decreases by 4 cartons, remaining is 6."""
+        from .inventory_service import get_location_balance
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        initial_wh_eggs = get_location_balance(wh_loc, self.product_white)
+
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-05",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("1800.00"),
+            tax_amount=Decimal("90.00"),
+            total_amount=Decimal("1890.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.APPROVED,
+        )
+        item = SalesOrderItem.objects.create(
+            order=order,
+            product=self.product_white,
+            packaging_unit=self.carton,
+            quantity=10,
+            base_quantity=3600,
+            unit_price=Decimal("180.00"),
+            tax_rate=Decimal("5.00"),
+            tax_amount=Decimal("90.00"),
+            line_total=Decimal("1890.00"),
+        )
+
+        payload = {
+            "warehouse_id": str(self.warehouse.id),
+            "notes": "First partial batch: 4 cartons",
+            "items": [
+                {
+                    "order_item_id": str(item.id),
+                    "quantity_delivered": 4,
+                }
+            ],
+        }
+
+        resp = self.client.post(
+            f"/api/v1/orders/{order.id}/deliver/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        order.refresh_from_db()
+        item.refresh_from_db()
+
+        self.assertEqual(order.status, OrderStatus.PARTIALLY_DELIVERED)
+        self.assertEqual(item.delivered_quantity, 4)
+        self.assertEqual(item.remaining_quantity, 6)
+
+        # Stock deducted by 4 cartons = 1,440 eggs
+        final_wh_eggs = get_location_balance(wh_loc, self.product_white)
+        self.assertEqual(final_wh_eggs, initial_wh_eggs - 1440)
+
+        # Invoice for partial delivery: 4 * 180 = 720.00, Tax = 36.00, Total = 756.00
+        inv = Invoice.objects.filter(sales_order=order).first()
+        self.assertEqual(inv.total_amount, Decimal("756.00"))
+
+    def test_06_complete_partial_delivery_second_slip_and_invoice(self):
+        """6. Complete remaining partial delivery (6 cartons): order becomes DELIVERED with separate invoice."""
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-06",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("1800.00"),
+            tax_amount=Decimal("90.00"),
+            total_amount=Decimal("1890.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.APPROVED,
+        )
+        item = SalesOrderItem.objects.create(
+            order=order,
+            product=self.product_white,
+            packaging_unit=self.carton,
+            quantity=10,
+            base_quantity=3600,
+            unit_price=Decimal("180.00"),
+            tax_rate=Decimal("5.00"),
+            tax_amount=Decimal("90.00"),
+            line_total=Decimal("1890.00"),
+        )
+
+        # Delivery 1: 4 cartons
+        self.client.post(
+            f"/api/v1/orders/{order.id}/deliver/",
+            data=json.dumps({
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{"order_item_id": str(item.id), "quantity_delivered": 4}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        # Delivery 2: Remaining 6 cartons
+        resp2 = self.client.post(
+            f"/api/v1/orders/{order.id}/deliver/",
+            data=json.dumps({
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{"order_item_id": str(item.id), "quantity_delivered": 6}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp2.status_code, status.HTTP_201_CREATED)
+        order.refresh_from_db()
+        item.refresh_from_db()
+
+        self.assertEqual(order.status, OrderStatus.DELIVERED)
+        self.assertEqual(item.remaining_quantity, 0)
+        self.assertEqual(Invoice.objects.filter(sales_order=order).count(), 2)
+
+    def test_07_attempt_delivery_more_than_ordered_fails(self):
+        """7. Delivering more than remaining quantity is strictly rejected."""
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-07",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("180.00"),
+            tax_amount=Decimal("9.00"),
+            total_amount=Decimal("189.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.APPROVED,
+        )
+        item = SalesOrderItem.objects.create(
+            order=order,
+            product=self.product_white,
+            packaging_unit=self.carton,
+            quantity=1,
+            base_quantity=360,
+            unit_price=Decimal("180.00"),
+            tax_rate=Decimal("5.00"),
+            tax_amount=Decimal("9.00"),
+            line_total=Decimal("189.00"),
+        )
+
+        # Attempt to deliver 2 cartons against order for 1
+        resp = self.client.post(
+            f"/api/v1/orders/{order.id}/deliver/",
+            data=json.dumps({
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{"order_item_id": str(item.id), "quantity_delivered": 2}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("exceeds remaining", str(resp.json()))
+
+    def test_08_delivery_fails_when_insufficient_warehouse_stock(self):
+        """8. Delivery attempt fails with clear error when warehouse has insufficient physical stock."""
+        # Product Brown has 0 warehouse stock
+        order = SalesOrder.objects.create(
+            order_number="SO-TEST-08",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("18.00"),
+            tax_amount=Decimal("0.90"),
+            total_amount=Decimal("18.90"),
+            created_by=self.salesman_a,
+            status=OrderStatus.APPROVED,
+        )
+        item = SalesOrderItem.objects.create(
+            order=order,
+            product=self.product_brown,
+            packaging_unit=self.tray,
+            quantity=1,
+            base_quantity=30,
+            unit_price=Decimal("18.00"),
+            tax_rate=Decimal("5.00"),
+            tax_amount=Decimal("0.90"),
+            line_total=Decimal("18.90"),
+        )
+
+        resp = self.client.post(
+            f"/api/v1/orders/{order.id}/deliver/",
+            data=json.dumps({
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{"order_item_id": str(item.id), "quantity_delivered": 1}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Insufficient stock", str(resp.json()))
+
+    def test_09_direct_van_sale_deducts_strictly_from_salesman_stock(self):
+        """9. Direct van sale executes atomically, deducting strictly from salesman van stock."""
+        from .inventory_service import get_location_balance
+        sm_loc = StockLocation.get_salesman_location(self.salesman_a)
+        initial_van_stock = get_location_balance(sm_loc, self.product_white)
+        self.assertEqual(initial_van_stock, 3600)  # 10 cartons transferred in setUp
+
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "notes": "Instant van delivery at supermarket",
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 2,
+                    "unit_price": "180.00",
+                    "discount": "0.00",
+                    "tax_rate": "5.00",
+                }
+            ],
+        }
+
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+
+        # Check SalesOrder
+        self.assertEqual(data["order"]["sales_type"], SalesType.DIRECT_SALE)
+        self.assertEqual(data["order"]["status"], OrderStatus.DELIVERED)
+
+        # Check Van Stock: 3600 - 720 = 2880 eggs (8 cartons)
+        final_van_stock = get_location_balance(sm_loc, self.product_white)
+        self.assertEqual(final_van_stock, 2880)
+
+        # Check Tax Invoice
+        self.assertEqual(Decimal(str(data["invoice"]["total_amount"])), Decimal("378.00"))
+        self.assertEqual(Decimal(str(data["invoice"]["tax_amount"])), Decimal("18.00"))
+
+    def test_10_direct_sale_fails_when_van_has_insufficient_stock(self):
+        """10. Direct sale fails immediately when salesman van stock is insufficient."""
+        # Salesman B has 0 stock in his van
+        payload = {
+            "customer_id": str(self.customer_b.id),
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                }
+            ],
+        }
+
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_b_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Insufficient stock", str(resp.json()))
+
+    def test_11_direct_sale_does_not_affect_warehouse_stock(self):
+        """11. Direct van sale strictly consumes van inventory; central warehouse is untouched."""
+        from .inventory_service import get_location_balance
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        initial_wh_eggs = get_location_balance(wh_loc, self.product_white)
+
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                }
+            ],
+        }
+
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
+        current_wh_eggs = get_location_balance(wh_loc, self.product_white)
+        self.assertEqual(current_wh_eggs, initial_wh_eggs)
+
+    def test_12_salesman_cannot_access_other_salesman_orders_or_invoices(self):
+        """12. Salesman data isolation: Salesman B cannot view Salesman A's orders or invoices."""
+        order_a = SalesOrder.objects.create(
+            order_number="SO-ISOLATION-A",
+            customer=self.customer_a,
+            salesman=self.salesman_a,
+            subtotal=Decimal("180.00"),
+            tax_amount=Decimal("9.00"),
+            total_amount=Decimal("189.00"),
+            created_by=self.salesman_a,
+            status=OrderStatus.PENDING,
+        )
+
+        # Salesman B list orders
+        resp_b = self.client.get(
+            "/api/v1/orders/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_b_token}",
+        )
+        self.assertEqual(resp_b.status_code, status.HTTP_200_OK)
+        data_b = resp_b.json()
+        orders_b = data_b.get("results", data_b) if isinstance(data_b, dict) else data_b
+        order_ids_b = [o["id"] for o in orders_b]
+        self.assertNotIn(str(order_a.id), order_ids_b)
+
+        # Salesman A list orders
+        resp_a = self.client.get(
+            "/api/v1/orders/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_a.status_code, status.HTTP_200_OK)
+        data_a = resp_a.json()
+        orders_a = data_a.get("results", data_a) if isinstance(data_a, dict) else data_a
+        order_ids_a = [o["id"] for o in orders_a]
+        self.assertIn(str(order_a.id), order_ids_a)
+
+    def test_13_immutable_invoice_snapshot_preserved_on_catalog_updates(self):
+        """13. Invoices preserve immutable price and product snapshots even after catalog edits."""
+        # Direct sale creates an invoice
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                }
+            ],
+        }
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        inv_id = resp.json()["invoice"]["id"]
+
+        # Later, manager changes product name and product price
+        self.product_white.name = "Renamed White Eggs 2027"
+        self.product_white.save()
+
+        price_obj = ProductPrice.objects.get(product=self.product_white, packaging_unit=self.carton)
+        price_obj.selling_price = Decimal("250.00")
+        price_obj.save()
+
+        # Fetch existing invoice: must still show original name and 180.00 AED
+        inv_resp = self.client.get(
+            f"/api/v1/invoices/{inv_id}/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(inv_resp.status_code, status.HTTP_200_OK)
+        inv_data = inv_resp.json()
+
+        item_data = inv_data["items"][0]
+        self.assertEqual(item_data["product_name"], "Fresh White Eggs Large")
+        self.assertEqual(Decimal(str(item_data["unit_price"])), Decimal("180.00"))
+        self.assertEqual(Decimal(str(inv_data["total_amount"])), Decimal("189.00"))
+
+    def test_14_pdf_invoice_endpoint_returns_pdf(self):
+        """14. GET /api/v1/invoices/{id}/pdf/ returns binary PDF with valid header."""
+        # Create a direct sale to get an invoice
+        payload = {
+            "customer_id": str(self.customer_a.id),
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                }
+            ],
+        }
+        sale_resp = self.client.post(
+            "/api/v1/sales/direct/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        inv_id = sale_resp.json()["invoice"]["id"]
+
+        # Request PDF
+        pdf_resp = self.client.get(
+            f"/api/v1/invoices/{inv_id}/pdf/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(pdf_resp["Content-Type"], "application/pdf")
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+    def test_15_discount_cannot_exceed_line_total(self):
+        """15. Discount cannot exceed the gross line total (and salesman policy)."""
+        # A. Salesman cannot exceed 10% discount threshold
+        payload_salesman = {
+            "customer_id": str(self.customer_a.id),
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                    "discount": "25.00",  # exceeds 10% (18.00)
+                }
+            ],
+        }
+
+        resp_sm = self.client.post(
+            "/api/v1/orders/",
+            data=json.dumps(payload_salesman),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(resp_sm.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("exceeds salesman threshold", str(resp_sm.json()))
+
+        # B. Owner cannot set discount exceeding gross line amount
+        payload_owner = {
+            "customer_id": str(self.customer_a.id),
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                    "discount": "250.00",  # exceeds 180.00
+                }
+            ],
+        }
+
+        resp_owner = self.client.post(
+            "/api/v1/orders/",
+            data=json.dumps(payload_owner),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp_owner.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("cannot exceed the line amount", str(resp_owner.json()))
+
 
 

@@ -2,6 +2,7 @@
 Serializers for Jadeed Al Jazeera CRM authentication & user management.
 """
 
+from decimal import Decimal
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
@@ -11,11 +12,21 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from .models import (
     Customer,
     DamageRecord,
+    Delivery,
+    DeliveryItem,
+    DeliveryStatus,
+    Invoice,
+    InvoiceItem,
+    InvoiceStatus,
     MovementType,
+    OrderStatus,
     PackagingUnit,
     Product,
     ProductPrice,
     ReturnRequestStatus,
+    SalesOrder,
+    SalesOrderItem,
+    SalesType,
     StockBatch,
     StockLocation,
     StockLocationType,
@@ -717,6 +728,7 @@ class StockTransferInputSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True)
 
 
+
 class StockReturnCreateInputSerializer(serializers.Serializer):
     """Input validation for salesman unsold return request."""
 
@@ -748,8 +760,249 @@ class StockAdjustmentInputSerializer(serializers.Serializer):
     batch_id = serializers.UUIDField(required=False, allow_null=True)
     quantity = serializers.IntegerField(min_value=1)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
-    adjustment_type = serializers.ChoiceField(choices=["INCREASE", "DECREASE"])
+    adjustment_type = serializers.ChoiceField(choices=['INCREASE', 'DECREASE'])
     reason = serializers.CharField(max_length=255)
     notes = serializers.CharField(required=False, allow_blank=True)
 
+
+# ===========================================================================
+# Day 5: Sales Orders, Deliveries & Invoices Serializers
+# ===========================================================================
+class SalesOrderItemSerializer(serializers.ModelSerializer):
+    """Line item serializer with packaging conversion and remaining quantity."""
+
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    product_code = serializers.CharField(source='product.product_code', read_only=True)
+    packaging_unit_name = serializers.CharField(source='packaging_unit.get_name_display', read_only=True)
+    delivered_quantity = serializers.IntegerField(read_only=True)
+    remaining_quantity = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SalesOrderItem
+        fields = [
+            'id',
+            'product',
+            'product_name',
+            'product_code',
+            'packaging_unit',
+            'packaging_unit_name',
+            'quantity',
+            'base_quantity',
+            'unit_price',
+            'discount',
+            'tax_rate',
+            'tax_amount',
+            'line_total',
+            'delivered_quantity',
+            'remaining_quantity',
+        ]
+        read_only_fields = fields
+
+
+class SalesOrderSerializer(serializers.ModelSerializer):
+    """Full sales order serializer including lines and customer metadata."""
+
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    customer_phone = serializers.CharField(source='customer.phone', read_only=True)
+    customer_area = serializers.CharField(source='customer.area', read_only=True)
+    salesman_name = serializers.CharField(source='salesman.get_full_name', read_only=True)
+    salesman_email = serializers.CharField(source='salesman.email', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    sales_type_display = serializers.CharField(source='get_sales_type_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
+    items = SalesOrderItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = SalesOrder
+        fields = [
+            'id',
+            'order_number',
+            'customer',
+            'customer_name',
+            'customer_phone',
+            'customer_area',
+            'salesman',
+            'salesman_name',
+            'salesman_email',
+            'sales_type',
+            'sales_type_display',
+            'order_date',
+            'status',
+            'status_display',
+            'subtotal',
+            'discount_amount',
+            'tax_amount',
+            'total_amount',
+            'notes',
+            'created_by',
+            'created_by_name',
+            'approved_by',
+            'approved_by_name',
+            'approved_at',
+            'items',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+class DeliveryItemSerializer(serializers.ModelSerializer):
+    """Delivery item line serializer."""
+
+    product_name = serializers.CharField(source='order_item.product.name', read_only=True)
+    packaging_unit_name = serializers.CharField(source='order_item.packaging_unit.get_name_display', read_only=True)
+    movement_id = serializers.UUIDField(source='movement.id', read_only=True)
+
+    class Meta:
+        model = DeliveryItem
+        fields = [
+            'id',
+            'order_item',
+            'product_name',
+            'packaging_unit_name',
+            'quantity_delivered',
+            'base_quantity_delivered',
+            'movement_id',
+        ]
+        read_only_fields = fields
+
+
+class DeliverySerializer(serializers.ModelSerializer):
+    """Delivery record serializer."""
+
+    customer_name = serializers.CharField(source='order.customer.name', read_only=True)
+    order_number = serializers.CharField(source='order.order_number', read_only=True)
+    salesman_name = serializers.CharField(source='salesman.get_full_name', read_only=True)
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    delivered_by_name = serializers.CharField(source='delivered_by.get_full_name', read_only=True)
+    items = DeliveryItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Delivery
+        fields = [
+            'id',
+            'delivery_number',
+            'order',
+            'order_number',
+            'customer_name',
+            'salesman',
+            'salesman_name',
+            'delivery_date',
+            'status',
+            'status_display',
+            'warehouse',
+            'warehouse_name',
+            'notes',
+            'delivered_by',
+            'delivered_by_name',
+            'items',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+
+class InvoiceItemSerializer(serializers.ModelSerializer):
+    """Immutable snapshot invoice line serializer."""
+
+    class Meta:
+        model = InvoiceItem
+        fields = [
+            'id',
+            'product',
+            'product_name',
+            'product_code',
+            'packaging_unit',
+            'packaging_unit_name',
+            'quantity',
+            'base_quantity',
+            'unit_price',
+            'discount',
+            'taxable_amount',
+            'tax_rate',
+            'tax_amount',
+            'line_total',
+        ]
+        read_only_fields = fields
+
+
+class InvoiceSerializer(serializers.ModelSerializer):
+    """Commercial tax invoice serializer."""
+
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    customer_phone = serializers.CharField(source='customer.phone', read_only=True)
+    customer_area = serializers.CharField(source='customer.area', read_only=True)
+    order_number = serializers.CharField(source='sales_order.order_number', read_only=True)
+    delivery_number = serializers.CharField(source='delivery.delivery_number', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    items = InvoiceItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Invoice
+        fields = [
+            'id',
+            'invoice_number',
+            'customer',
+            'customer_name',
+            'customer_phone',
+            'customer_area',
+            'sales_order',
+            'order_number',
+            'delivery',
+            'delivery_number',
+            'invoice_date',
+            'subtotal',
+            'discount_amount',
+            'taxable_amount',
+            'tax_amount',
+            'total_amount',
+            'status',
+            'status_display',
+            'notes',
+            'created_by',
+            'created_by_name',
+            'items',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+# ---------------------------------------------------------------------------
+# Input Validation Serializers
+# ---------------------------------------------------------------------------
+class OrderLineInputSerializer(serializers.Serializer):
+    product_id = serializers.UUIDField()
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=Decimal('0.00'))
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal('5.00'))
+
+
+class SalesOrderCreateInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField()
+    salesman_id = serializers.IntegerField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = OrderLineInputSerializer(many=True)
+
+
+class DeliveryItemInputSerializer(serializers.Serializer):
+    order_item_id = serializers.UUIDField()
+    quantity_delivered = serializers.IntegerField(min_value=1)
+
+
+class DeliveryCreateInputSerializer(serializers.Serializer):
+    warehouse_id = serializers.UUIDField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = DeliveryItemInputSerializer(many=True)
+
+
+class DirectSaleInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField()
+    salesman_id = serializers.IntegerField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = OrderLineInputSerializer(many=True)
 

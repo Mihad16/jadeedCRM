@@ -14,6 +14,12 @@ from .models import (
     Supplier,
     User,
     Warehouse,
+    SalesOrder,
+    SalesOrderItem,
+    Delivery,
+    DeliveryItem,
+    Invoice,
+    InvoiceItem,
 )
 
 
@@ -201,5 +207,48 @@ class DamageRecordAdmin(admin.ModelAdmin):
     list_display = ("id", "product", "location", "quantity", "base_quantity", "reason", "reported_by", "created_at")
     list_filter = ("product", "location", "created_at")
     search_fields = ("reason", "notes", "product__name")
+
+
+class SalesOrderItemInline(admin.TabularInline):
+    model = SalesOrderItem
+    extra = 0
+    readonly_fields = [f.name for f in SalesOrderItem._meta.fields]
+
+
+@admin.register(SalesOrder)
+class SalesOrderAdmin(admin.ModelAdmin):
+    list_display = ("order_number", "customer", "salesman", "sales_type", "order_date", "status", "total_amount", "created_at")
+    list_filter = ("status", "sales_type", "order_date")
+    search_fields = ("order_number", "customer__name", "salesman__first_name", "salesman__last_name")
+    inlines = [SalesOrderItemInline]
+
+
+class DeliveryItemInline(admin.TabularInline):
+    model = DeliveryItem
+    extra = 0
+    readonly_fields = [f.name for f in DeliveryItem._meta.fields]
+
+
+@admin.register(Delivery)
+class DeliveryAdmin(admin.ModelAdmin):
+    list_display = ("delivery_number", "order", "salesman", "warehouse", "delivery_date", "status", "created_at")
+    list_filter = ("status", "delivery_date", "warehouse")
+    search_fields = ("delivery_number", "order__order_number", "salesman__first_name")
+    inlines = [DeliveryItemInline]
+
+
+class InvoiceItemInline(admin.TabularInline):
+    model = InvoiceItem
+    extra = 0
+    readonly_fields = [f.name for f in InvoiceItem._meta.fields]
+
+
+@admin.register(Invoice)
+class InvoiceAdmin(admin.ModelAdmin):
+    list_display = ("invoice_number", "customer", "sales_order", "invoice_date", "total_amount", "status", "created_at")
+    list_filter = ("status", "invoice_date")
+    search_fields = ("invoice_number", "customer__name", "sales_order__order_number")
+    inlines = [InvoiceItemInline]
+
 
 
