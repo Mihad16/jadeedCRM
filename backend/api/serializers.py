@@ -13,6 +13,9 @@ from .models import (
     CashHandover,
     CashHandoverStatus,
     Customer,
+    DailyClosing,
+    DailyClosingStatus,
+    DailyClosingStockItem,
     DamageRecord,
     Delivery,
     DeliveryItem,
@@ -1193,5 +1196,107 @@ class ExpenseCreateInputSerializer(serializers.Serializer):
 
 class ExpenseActionInputSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True)
+
+
+# ===========================================================================
+# Day 7: Daily Closing Serializers
+# ===========================================================================
+class DailyClosingStockItemSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    egg_type = serializers.CharField(source="product.egg_type", read_only=True)
+    size = serializers.CharField(source="product.size", read_only=True)
+
+    class Meta:
+        model = DailyClosingStockItem
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "egg_type",
+            "size",
+            "opening_stock",
+            "received_stock",
+            "sold_stock",
+            "returned_stock",
+            "damaged_stock",
+            "closing_stock",
+            "actual_stock",
+            "difference",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class DailyClosingSerializer(serializers.ModelSerializer):
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    salesman_email = serializers.CharField(source="salesman.email", read_only=True)
+    reviewed_by_name = serializers.CharField(source="reviewed_by.get_full_name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    stock_items = DailyClosingStockItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = DailyClosing
+        fields = [
+            "id",
+            "closing_number",
+            "salesman",
+            "salesman_name",
+            "salesman_email",
+            "closing_date",
+            "total_sales",
+            "credit_sales",
+            "cash_collected",
+            "card_collected",
+            "bank_transfer_collected",
+            "approved_cash_expenses",
+            "expected_cash",
+            "actual_cash_handed_over",
+            "cash_difference",
+            "stock_issued",
+            "stock_sold",
+            "stock_returned",
+            "stock_damaged",
+            "closing_notes",
+            "review_notes",
+            "status",
+            "status_display",
+            "submitted_at",
+            "reviewed_by",
+            "reviewed_by_name",
+            "reviewed_at",
+            "created_at",
+            "updated_at",
+            "stock_items",
+        ]
+        read_only_fields = fields
+
+
+class DailyClosingCreateInputSerializer(serializers.Serializer):
+    closing_date = serializers.DateField(required=False)
+    salesman_id = serializers.UUIDField(required=False)
+    actual_cash_handed_over = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+    )
+    actual_stock_counts = serializers.DictField(
+        child=serializers.IntegerField(),
+        required=False,
+    )
+    closing_notes = serializers.CharField(required=False, allow_blank=True)
+    auto_submit = serializers.BooleanField(default=False)
+
+
+class DailyClosingReviewInputSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["APPROVE", "REJECT", "UNDER_REVIEW"])
+    review_notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class DailyClosingReopenInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=True)
+
 
 

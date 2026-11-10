@@ -24,6 +24,8 @@ import {
   AlertCircle,
   ShieldAlert,
   FileSpreadsheet,
+  FileCheck,
+  Package,
 } from 'lucide-react'
 
 export default function OwnerDashboardPage() {
@@ -402,6 +404,135 @@ export default function OwnerDashboardPage() {
               )}
             </div>
           </div>
+
+          {/* Day 7: Salesman Closing Status & Top Selling Products */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Salesman Closing Status */}
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-4">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                  <FileCheck className="w-4 h-4 text-emerald-600" />
+                  Route Daily Closing Status
+                </h3>
+                <Link to="/daily-closings" className="text-xs text-emerald-600 font-medium hover:underline">
+                  View All Closings
+                </Link>
+              </div>
+
+              {!metrics?.closings_status || metrics.closings_status.length === 0 ? (
+                <div className="text-center py-6 text-xs text-gray-400">
+                  No active salesmen registered.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {metrics.closings_status.map((sm) => {
+                    const diff = Number(sm.cash_difference || 0)
+                    return (
+                      <div key={sm.salesman_id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                        <div>
+                          <div className="font-semibold text-xs text-gray-900">{sm.salesman_name}</div>
+                          <div className="text-[11px] text-gray-400">
+                            {sm.has_closing ? `Closing #${sm.closing_number}` : 'No report submitted yet'}
+                          </div>
+                        </div>
+                        <div className="text-right flex items-center gap-2">
+                          {sm.has_closing && diff !== 0 && (
+                            <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">
+                              {diff < 0 ? `Short ${diff.toFixed(2)}` : `Excess +${diff.toFixed(2)}`}
+                            </span>
+                          )}
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+                            sm.status === 'APPROVED'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : sm.status === 'SUBMITTED'
+                              ? 'bg-blue-100 text-blue-800'
+                              : sm.status === 'UNDER_REVIEW'
+                              ? 'bg-purple-100 text-purple-800'
+                              : sm.status === 'REJECTED'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}>
+                            {sm.status}
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Top-Selling Products */}
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-4">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                  <Package className="w-4 h-4 text-amber-600" />
+                  Top-Selling Products (Volume & Revenue)
+                </h3>
+                <Link to="/products" className="text-xs text-amber-600 font-medium hover:underline">
+                  Catalog
+                </Link>
+              </div>
+
+              {!metrics?.top_products || metrics.top_products.length === 0 ? (
+                <div className="text-center py-6 text-xs text-gray-400">
+                  No products delivered for this period.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {metrics.top_products.map((p, idx) => (
+                    <div key={p.product_id} className="flex items-center justify-between p-2.5 bg-gray-50 rounded-lg">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-5 h-5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px] flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <div>
+                          <div className="font-semibold text-xs text-gray-900">{p.product_name}</div>
+                          <div className="text-[10px] text-gray-400">{p.egg_type} — {p.size}</div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-mono font-bold text-xs text-gray-900">
+                          {p.total_eggs_sold.toLocaleString()} eggs
+                        </div>
+                        <div className="font-mono text-[11px] text-emerald-700">
+                          {Number(p.total_revenue).toFixed(2)} AED
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Stock Discrepancy Alerts if any */}
+          {metrics?.stock_discrepancies && metrics.stock_discrepancies.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+              <div className="flex items-center gap-2 text-amber-900 font-bold text-sm mb-2">
+                <ShieldAlert className="w-5 h-5 text-amber-600" />
+                Physical Stock Discrepancy Alerts ({metrics.stock_discrepancies.length})
+              </div>
+              <div className="space-y-2">
+                {metrics.stock_discrepancies.map((sd, i) => (
+                  <div key={i} className="bg-white p-3 rounded-lg border border-amber-200 flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-mono font-bold text-gray-900">{sd.closing_number}</span>
+                      <span className="text-gray-500 ml-2">Salesman: <strong>{sd.salesman_name}</strong></span>
+                      <span className="text-gray-600 ml-2">Product: <strong>{sd.product_name}</strong></span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-gray-500">Expected: {sd.closing_stock} eggs</span>
+                      <span className="text-gray-900 font-bold">Counted: {sd.actual_stock} eggs</span>
+                      <span className="font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded">
+                        Diff: {sd.difference > 0 ? `+${sd.difference}` : sd.difference} eggs
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

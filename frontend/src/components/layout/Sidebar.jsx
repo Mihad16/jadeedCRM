@@ -26,6 +26,7 @@ import {
   RotateCcw,
   TrendingUp,
   DollarSign,
+  FileCheck,
 } from 'lucide-react'
 
 // Defined navigation links with required role authorization
@@ -72,6 +73,7 @@ const ALL_NAV_SECTIONS = [
       { to: '/statement', icon: FileText, label: 'Statement of Account', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
       { to: '/cash-handovers', icon: DollarSign, label: 'Cash Handovers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
       { to: '/expenses', icon: Receipt, label: 'Expenses', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/daily-closings', icon: FileCheck, label: 'Daily Closings', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
     ],
   },
   {

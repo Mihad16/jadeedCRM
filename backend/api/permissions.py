@@ -524,4 +524,35 @@ class IsFinancialDashboardPermission(BaseRolePermission):
         return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
 
 
+class IsDailyClosingPermission(BaseRolePermission):
+    """
+    Daily Closing permissions policy:
+      - OWNER, MANAGER, ACCOUNTANT: Full view, review (approve/reject), reopening.
+      - SALESMAN: Can create, preview, submit, and view their OWN daily closings.
+      - WAREHOUSE: Denied.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.WAREHOUSE:
+            return False
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.ACCOUNTANT,
+            UserRole.SALESMAN,
+        )
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+            return True
+        if request.user.role == UserRole.SALESMAN:
+            return obj.salesman_id == request.user.id
+        return False
+
+
+
 

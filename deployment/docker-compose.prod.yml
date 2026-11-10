@@ -1,0 +1,79 @@
+version: '3.8'
+
+# ===========================================================================
+# Jadeed Al Jazeera Egg Trading LLC — Production Docker Compose Stack
+# ===========================================================================
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: jadeed_postgres_prod
+    restart: always
+    environment:
+      POSTGRES_DB: ${DB_NAME:-jadeed_crm_prod}
+      POSTGRES_USER: ${DB_USER:-jadeed_db_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in production .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-jadeed_db_user} -d ${DB_NAME:-jadeed_crm_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jadeed_internal
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.backend
+    container_name: jadeed_django_prod
+    restart: always
+    env_file:
+      - .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=core.settings_prod
+      - DB_HOST=db
+      - DB_PORT=5432
+    volumes:
+      - static_volume:/app/staticfiles
+      - media_volume:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py collectstatic --noinput &&
+             gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers 4 --threads 2 --timeout 60"
+    networks:
+      - jadeed_internal
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.frontend
+    container_name: jadeed_nginx_prod
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - static_volume:/app/staticfiles:ro
+      - media_volume:/app/media:ro
+    depends_on:
+      - backend
+    networks:
+      - jadeed_internal
+
+volumes:
+  postgres_data:
+    driver: local
+  static_volume:
+    driver: local
+  media_volume:
+    driver: local
+
+networks:
+  jadeed_internal:
+    driver: bridge

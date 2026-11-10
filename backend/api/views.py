@@ -29,6 +29,9 @@ from .models import (
     CashHandover,
     CashHandoverStatus,
     Customer,
+    DailyClosing,
+    DailyClosingStatus,
+    DailyClosingStockItem,
     DamageRecord,
     Delivery,
     DeliveryItem,
@@ -66,6 +69,7 @@ from .permissions import (
     IsAdjustmentAdmin,
     IsCashHandoverPermission,
     IsCustomerPermission,
+    IsDailyClosingPermission,
     IsDamageReportAllowed,
     IsDeliveryPermission,
     IsExpensePermission,
@@ -89,6 +93,11 @@ from .serializers import (
     CashHandoverSerializer,
     CustomTokenObtainPairSerializer,
     CustomerSerializer,
+    DailyClosingCreateInputSerializer,
+    DailyClosingReopenInputSerializer,
+    DailyClosingReviewInputSerializer,
+    DailyClosingSerializer,
+    DailyClosingStockItemSerializer,
     DamageRecordInputSerializer,
     DamageRecordSerializer,
     DeliveryCreateInputSerializer,
@@ -156,6 +165,14 @@ from .sales_service import (
     generate_invoice_for_delivery,
     generate_invoice_pdf,
     prepare_sales_order,
+)
+from .closing_service import (
+    create_or_update_daily_closing,
+    generate_daily_closing_preview,
+    get_extended_owner_dashboard,
+    reopen_daily_closing,
+    review_daily_closing,
+    submit_daily_closing,
 )
 from .inventory_service import (
     adjust_stock,
@@ -1872,7 +1889,7 @@ class OwnerDashboardFinancialView(APIView):
             start_date = request.query_params.get("start_date")
             end_date = request.query_params.get("end_date")
 
-        metrics = get_owner_dashboard_metrics(start_date=start_date, end_date=end_date)
+        metrics = get_extended_owner_dashboard(start_date=start_date, end_date=end_date)
         return Response(metrics, status=status.HTTP_200_OK)
 
 
@@ -1901,6 +1918,172 @@ class ReportsExportView(APIView):
             return response
         else:
             return Response({"error": f"Unknown report type '{report_type}'."}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ===========================================================================
+# Day 7: Daily Closing ViewSet
+# ===========================================================================
+class DailyClosingViewSet(viewsets.ModelViewSet):
+    """
+    CRUD and review workflow viewset for Daily Closings.
+    Endpoints:
+      - GET /api/v1/daily-closings/
+      - POST /api/v1/daily-closings/
+      - GET /api/v1/daily-closings/{id}/
+      - GET /api/v1/daily-closings/preview/?closing_date=YYYY-MM-DD
+      - POST /api/v1/daily-closings/{id}/submit/
+      - POST /api/v1/daily-closings/{id}/review/
+      - POST /api/v1/daily-closings/{id}/reopen/
+    """
+
+    serializer_class = DailyClosingSerializer
+    permission_classes = [IsDailyClosingPermission]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = DailyClosing.objects.select_related("salesman", "reviewed_by").prefetch_related("stock_items__product")
+
+        if user.role == UserRole.SALESMAN:
+            qs = qs.filter(salesman=user)
+
+        # Query filters
+        salesman_id = self.request.query_params.get("salesman")
+        if salesman_id and user.role in [UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT]:
+            qs = qs.filter(salesman_id=salesman_id)
+
+        closing_date = self.request.query_params.get("closing_date")
+        if closing_date:
+            qs = qs.filter(closing_date=closing_date)
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(closing_number__icontains=search)
+                | models.Q(salesman__first_name__icontains=search)
+                | models.Q(salesman__last_name__icontains=search)
+            )
+
+        return qs
+
+    @action(detail=False, methods=["get"], url_path="preview")
+    def preview(self, request):
+        """
+        Preview real-time sales, payment, and stock reconciliation before finalizing a closing report.
+        """
+        closing_date_str = request.query_params.get("closing_date")
+        if closing_date_str:
+            try:
+                closing_date = datetime.date.fromisoformat(closing_date_str)
+            except ValueError:
+                return Response({"error": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            closing_date = timezone.localdate()
+
+        salesman = request.user
+        if request.user.role in [UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT]:
+            target_salesman_id = request.query_params.get("salesman_id")
+            if target_salesman_id:
+                salesman = User.objects.filter(id=target_salesman_id, role=UserRole.SALESMAN).first()
+                if not salesman:
+                    return Response({"error": "Salesman not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        preview_data = generate_daily_closing_preview(salesman, closing_date)
+        return Response(preview_data, status=status.HTTP_200_OK)
+
+    def create(self, request, *args, **kwargs):
+        """
+        Generate or update a daily closing report from ledger calculations.
+        """
+        serializer = DailyClosingCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        salesman = request.user
+        if request.user.role in [UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT]:
+            target_salesman_id = data.get("salesman_id")
+            if target_salesman_id:
+                salesman = User.objects.filter(id=target_salesman_id, role=UserRole.SALESMAN).first()
+                if not salesman:
+                    return Response({"error": "Target salesman not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        closing = create_or_update_daily_closing(
+            salesman=salesman,
+            closing_date=data.get("closing_date"),
+            actual_cash_handed_over=data.get("actual_cash_handed_over"),
+            actual_stock_counts=data.get("actual_stock_counts"),
+            closing_notes=data.get("closing_notes", ""),
+        )
+
+        if data.get("auto_submit"):
+            closing = submit_daily_closing(closing, request.user)
+
+        output_serializer = self.get_serializer(closing)
+        return Response(output_serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="submit")
+    def submit(self, request, pk=None):
+        """
+        Submit a draft closing report for review.
+        """
+        closing = self.get_object()
+        if request.user.role == UserRole.SALESMAN and closing.salesman_id != request.user.id:
+            return Response({"error": "You can only submit your own closing reports."}, status=status.HTTP_403_FORBIDDEN)
+
+        closing = submit_daily_closing(closing, request.user)
+        return Response(self.get_serializer(closing).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="review")
+    def review(self, request, pk=None):
+        """
+        Manager/Owner review action (APPROVE, REJECT, or UNDER_REVIEW).
+        """
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT]:
+            return Response(
+                {"error": "Only Managers, Owners, or Accountants can review daily closings."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        closing = self.get_object()
+        serializer = DailyClosingReviewInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        closing = review_daily_closing(
+            closing=closing,
+            manager_user=request.user,
+            action=data["action"],
+            review_notes=data.get("review_notes", ""),
+        )
+        return Response(self.get_serializer(closing).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="reopen")
+    def reopen(self, request, pk=None):
+        """
+        Authorized reopening of a submitted or approved report for corrections.
+        """
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Owners or Managers can reopen a closed daily report."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        closing = self.get_object()
+        serializer = DailyClosingReopenInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        closing = reopen_daily_closing(
+            closing=closing,
+            manager_user=request.user,
+            reason=data["reason"],
+        )
+        return Response(self.get_serializer(closing).data, status=status.HTTP_200_OK)
+
 
 
 

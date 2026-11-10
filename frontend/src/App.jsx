@@ -30,6 +30,7 @@ import CashHandoverPage from './pages/CashHandoverPage'
 import ExpensesPage from './pages/ExpensesPage'
 import OwnerDashboardPage from './pages/OwnerDashboardPage'
 import ReportsPage from './pages/ReportsPage'
+import DailyClosingsPage from './pages/DailyClosingsPage'
 import PlaceholderPage from './pages/PlaceholderPage'
 
 export default function App() {
@@ -98,12 +99,13 @@ export default function App() {
                 <Route path="invoices" element={<InvoiceManagementPage />} />
               </Route>
 
-              {/* Day 6: Payments, Statements, Handovers, Expenses & Reports */}
+              {/* Day 6 & 7: Payments, Statements, Handovers, Expenses, Closings & Reports */}
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
                 <Route path="payments" element={<PaymentsPage />} />
                 <Route path="statement" element={<CustomerStatementPage />} />
                 <Route path="cash-handovers" element={<CashHandoverPage />} />
                 <Route path="expenses" element={<ExpensesPage />} />
+                <Route path="daily-closings" element={<DailyClosingsPage />} />
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>

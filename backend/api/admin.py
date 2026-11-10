@@ -21,6 +21,8 @@ from .models import (
     Invoice,
     InvoiceItem,
     CashHandover,
+    DailyClosing,
+    DailyClosingStockItem,
     Expense,
     Payment,
     PaymentAllocation,
@@ -281,6 +283,34 @@ class ExpenseAdmin(admin.ModelAdmin):
     list_display = ("expense_number", "category", "amount", "payment_method", "expense_date", "recorded_by", "approved_by", "status", "created_at")
     list_filter = ("category", "status", "payment_method", "expense_date")
     search_fields = ("expense_number", "description", "receipt_reference")
+
+
+class DailyClosingStockItemInline(admin.TabularInline):
+    model = DailyClosingStockItem
+    extra = 0
+    readonly_fields = [f.name for f in DailyClosingStockItem._meta.fields]
+
+
+@admin.register(DailyClosing)
+class DailyClosingAdmin(admin.ModelAdmin):
+    list_display = (
+        "closing_number",
+        "salesman",
+        "closing_date",
+        "total_sales",
+        "cash_collected",
+        "expected_cash",
+        "actual_cash_handed_over",
+        "cash_difference",
+        "stock_sold",
+        "status",
+        "submitted_at",
+        "reviewed_by",
+    )
+    list_filter = ("status", "closing_date")
+    search_fields = ("closing_number", "salesman__first_name", "salesman__last_name", "salesman__email")
+    inlines = [DailyClosingStockItemInline]
+
 
 
 

@@ -1347,6 +1347,10 @@ class Payment(models.Model):
         return alloc or Decimal("0.00")
 
     @property
+    def allocated_amount(self) -> Decimal:
+        return self.total_allocated
+
+    @property
     def unallocated_amount(self) -> Decimal:
         return max(Decimal("0.00"), self.amount - self.total_allocated)
 
@@ -1460,6 +1464,203 @@ class Expense(models.Model):
 
     def __str__(self):
         return f"{self.expense_number} - {self.get_category_display()}: {self.amount} AED ({self.status})"
+
+
+# ===========================================================================
+# Day 7: Daily Closing & End-of-Day Reconciliation
+# ===========================================================================
+class DailyClosingStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    SUBMITTED = "SUBMITTED", _("Submitted")
+    UNDER_REVIEW = "UNDER_REVIEW", _("Under Review")
+    APPROVED = "APPROVED", _("Approved")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class DailyClosing(models.Model):
+    """
+    End-of-day reconciliation report submitted by salesmen and reviewed by managers.
+    Reconciles daily sales, payment collections, cash handovers, and physical egg inventory.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    closing_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="daily_closings",
+    )
+    closing_date = models.DateField(default=timezone.localdate, db_index=True)
+
+    # Sales & Invoicing Reconciliation
+    total_sales = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total completed & issued sales in AED for this date"),
+    )
+    credit_sales = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total unpaid/credit balance on today's issued invoices in AED"),
+    )
+
+    # Collections Reconciliation
+    cash_collected = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total confirmed cash collections received today in AED"),
+    )
+    card_collected = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total confirmed card/POS collections received today in AED"),
+    )
+    bank_transfer_collected = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total confirmed bank transfer collections received today in AED"),
+    )
+
+    # Expenses & Cash Handover Balancing
+    approved_cash_expenses = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Approved cash expenses paid out from daily collections in AED"),
+    )
+    expected_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Expected physical cash = Cash collected - Approved cash expenses - Cash previously handed over"),
+    )
+    actual_cash_handed_over = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Physical cash handed over at the closing desk in AED"),
+    )
+    cash_difference = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Discrepancy: actual cash handed over - expected cash"),
+    )
+
+    # Aggregate Stock Tally (Base unit: pieces/individual eggs)
+    stock_issued = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs received from warehouse today"),
+    )
+    stock_sold = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs delivered / sold today"),
+    )
+    stock_returned = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs returned to warehouse today"),
+    )
+    stock_damaged = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs damaged / written off today"),
+    )
+
+    closing_notes = models.TextField(blank=True, default="")
+    review_notes = models.TextField(blank=True, default="")
+
+    status = models.CharField(
+        max_length=20,
+        choices=DailyClosingStatus.choices,
+        default=DailyClosingStatus.DRAFT,
+        db_index=True,
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_daily_closings",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-closing_date", "-created_at"]
+        unique_together = ("salesman", "closing_date")
+        verbose_name = _("Daily Closing")
+        verbose_name_plural = _("Daily Closings")
+
+    def __str__(self):
+        return f"{self.closing_number or 'DRAFT'} - {self.salesman.get_full_name()} ({self.closing_date}) [{self.status}]"
+
+
+class DailyClosingStockItem(models.Model):
+    """
+    Product-wise stock reconciliation item for a salesman's daily closing.
+    Tracks opening, received, sold, returned, damaged, and remaining stock in base egg units.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    daily_closing = models.ForeignKey(
+        DailyClosing,
+        on_delete=models.CASCADE,
+        related_name="stock_items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="daily_closing_items",
+    )
+    opening_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base egg count at beginning of the business date"),
+    )
+    received_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs received/transferred from warehouse today"),
+    )
+    sold_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs delivered to orders or sold via van direct sales today"),
+    )
+    returned_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs returned back to central warehouse today"),
+    )
+    damaged_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs recorded as breakage / damaged today"),
+    )
+    closing_stock = models.IntegerField(
+        default=0,
+        help_text=_("Expected closing stock = Opening + Received - Sold - Returned - Damaged"),
+    )
+    actual_stock = models.IntegerField(
+        default=0,
+        help_text=_("Actual physical count in salesman van at end of day"),
+    )
+    difference = models.IntegerField(
+        default=0,
+        help_text=_("Stock mismatch: actual_stock - closing_stock"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["product__name"]
+        unique_together = ("daily_closing", "product")
+        verbose_name = _("Daily Closing Stock Item")
+        verbose_name_plural = _("Daily Closing Stock Items")
+
+    def __str__(self):
+        return f"{self.product.name}: Expected {self.closing_stock}, Actual {self.actual_stock} (Diff: {self.difference})"
+
 
 
 

@@ -31,6 +31,9 @@ from .models import (
     CashHandoverStatus,
     Customer,
     CustomerType,
+    DailyClosing,
+    DailyClosingStatus,
+    DailyClosingStockItem,
     DamageRecord,
     Delivery,
     DeliveryItem,
@@ -2469,6 +2472,8 @@ class Day5SalesWorkflowTests(TestCase):
         self.assertEqual(pdf_resp["Content-Type"], "application/pdf")
         self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
 
+
+
     def test_15_discount_cannot_exceed_line_total(self):
         """15. Discount cannot exceed the gross line total (and salesman policy)."""
         # A. Salesman cannot exceed 10% discount threshold
@@ -3077,6 +3082,498 @@ class Day6PaymentAndDashboardTests(TestCase):
         self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(pdf_resp["Content-Type"], "application/pdf")
         self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+
+# ===========================================================================
+# Day 7 Tests: Daily Closing, Complete Business Workflow & End-of-Day Audit
+# ===========================================================================
+class Day7DailyClosingAndWorkflowTests(TestCase):
+    """
+    Day 7 end-to-end integration and daily closing test suite.
+    Includes the complete 20-step business workflow scenario.
+    """
+
+    def setUp(self):
+        self.client = Client()
+        # 1. Staff users
+        self.owner = User.objects.create_user(
+            email="owner_d7@jadeed.ae",
+            password="OwnerPassword123!",
+            role=UserRole.OWNER,
+            first_name="Ahmed",
+            last_name="Al Mansoori",
+        )
+        self.manager = User.objects.create_user(
+            email="manager_d7@jadeed.ae",
+            password="ManagerPassword123!",
+            role=UserRole.MANAGER,
+            first_name="Sultan",
+            last_name="Al Shamsi",
+        )
+        self.accountant = User.objects.create_user(
+            email="accountant_d7@jadeed.ae",
+            password="AccountantPassword123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Zayd",
+            last_name="Farooq",
+        )
+        self.salesman_a = User.objects.create_user(
+            email="sales_a_d7@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Rashid",
+            last_name="Khatri",
+        )
+        self.salesman_b = User.objects.create_user(
+            email="sales_b_d7@jadeed.ae",
+            password="SalesPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Tariq",
+            last_name="Mahmood",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="wh_d7@jadeed.ae",
+            password="WarehousePassword123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Saeed",
+            last_name="Qasimi",
+        )
+
+        self.owner_token = str(AccessToken.for_user(self.owner))
+        self.manager_token = str(AccessToken.for_user(self.manager))
+        self.accountant_token = str(AccessToken.for_user(self.accountant))
+        self.salesman_a_token = str(AccessToken.for_user(self.salesman_a))
+        self.salesman_b_token = str(AccessToken.for_user(self.salesman_b))
+        self.warehouse_token = str(AccessToken.for_user(self.warehouse_user))
+
+        self.warehouse = Warehouse.objects.create(name="Central Coldstore Al Aweer", location="Al Aweer Zone C")
+        self.warehouse_loc = StockLocation.get_warehouse_location(self.warehouse)
+        self.salesman_a_loc = StockLocation.get_salesman_location(self.salesman_a)
+        self.salesman_b_loc = StockLocation.get_salesman_location(self.salesman_b)
+
+    def test_01_full_business_workflow_scenario_20_steps(self):
+        """
+        Complete 20-step end-to-end business workflow scenario from Section G:
+        1. Create customer.
+        2. Create egg products and packaging units.
+        3. Receive 500 trays into the warehouse.
+        4. Issue 100 trays to Salesman A.
+        5. Issue 150 trays to Salesman B.
+        6. Salesman A creates order for 20 trays.
+        7. Approve and deliver the order.
+        8. Verify stock decreases exactly once.
+        9. Generate the invoice.
+        10. Record a partial customer payment.
+        11. Allocate payment to invoice.
+        12. Verify outstanding customer balance.
+        13. Record direct sale from Salesman A's stock.
+        14. Record damaged stock report.
+        15. Record stock return to warehouse.
+        16. Record approved cash expense.
+        17. Submit Salesman A's daily closing report.
+        18. Reconcile cash and stock.
+        19. Manager reviews the report.
+        20. Owner views final dashboard.
+        """
+        # Step 1: Create a customer
+        cust_payload = {
+            "name": "Al Maya Supermarket LLC",
+            "phone": "+971501234567",
+            "area": "Deira, Dubai",
+            "customer_type": "SUPERMARKET",
+            "credit_limit": "20000.00",
+            "assigned_salesman": str(self.salesman_a.id),
+        }
+        cust_resp = self.client.post(
+            "/api/v1/customers/",
+            data=json.dumps(cust_payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(cust_resp.status_code, status.HTTP_201_CREATED)
+        customer_id = cust_resp.json()["id"]
+
+        # Step 2: Create egg products and packaging units (30 eggs/tray)
+        pkg_unit = PackagingUnit.objects.create(name=PackagingUnitType.TRAY, eggs_per_unit=30)
+        product = Product.objects.create(
+            product_code="EGG-WHT-MED-D7",
+            name="White Fresh Table Eggs Medium",
+            egg_type=EggType.WHITE,
+            size=EggSize.MEDIUM,
+        )
+        ProductPrice.objects.create(
+            product=product,
+            packaging_unit=pkg_unit,
+            selling_price=Decimal("18.00"),
+            purchase_price=Decimal("12.00"),
+        )
+
+        # Step 3: Receive 500 trays into warehouse (500 * 30 = 15,000 eggs)
+        receive_payload = {
+            "product_id": str(product.id),
+            "warehouse_id": str(self.warehouse.id),
+            "packaging_unit_id": str(pkg_unit.id),
+            "quantity": 500,
+            "unit_cost": "12.00",
+            "batch_number": "BATCH-500-D7",
+        }
+        rec_resp = self.client.post(
+            "/api/v1/inventory/receive/",
+            data=json.dumps(receive_payload),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(rec_resp.status_code, status.HTTP_201_CREATED)
+
+        # Step 4: Issue 100 trays to Salesman A (100 * 30 = 3,000 eggs)
+        issue_a = self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "product_id": str(product.id),
+                "warehouse_id": str(self.warehouse.id),
+                "salesman_id": str(self.salesman_a.id),
+                "packaging_unit_id": str(pkg_unit.id),
+                "quantity": 100,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(issue_a.status_code, status.HTTP_201_CREATED)
+
+        # Step 5: Issue 150 trays to Salesman B (150 * 30 = 4,500 eggs)
+        issue_b = self.client.post(
+            "/api/v1/inventory/issue/",
+            data=json.dumps({
+                "product_id": str(product.id),
+                "warehouse_id": str(self.warehouse.id),
+                "salesman_id": str(self.salesman_b.id),
+                "packaging_unit_id": str(pkg_unit.id),
+                "quantity": 150,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        self.assertEqual(issue_b.status_code, status.HTTP_201_CREATED)
+
+        # Step 6: Salesman A creates an order for 20 trays
+        order_resp = self.client.post(
+            "/api/v1/orders/",
+            data=json.dumps({
+                "customer_id": customer_id,
+                "sales_type": "ORDER_BASED",
+                "items": [{
+                    "product_id": str(product.id),
+                    "packaging_unit_id": str(pkg_unit.id),
+                    "quantity": 20,
+                    "unit_price": "18.00",
+                }],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(order_resp.status_code, status.HTTP_201_CREATED)
+        order_id = order_resp.json()["id"]
+
+        # Step 7: Approve, prepare, and deliver the order
+        self.client.post(
+            f"/api/v1/orders/{order_id}/approve/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.client.post(
+            f"/api/v1/orders/{order_id}/prepare/",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+        del_item = SalesOrderItem.objects.filter(order_id=order_id).first()
+        del_resp = self.client.post(
+            f"/api/v1/orders/{order_id}/deliver/",
+            data=json.dumps({
+                "items": [{"order_item_id": str(del_item.id), "quantity_delivered": 20}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(del_resp.status_code, status.HTTP_201_CREATED)
+
+        # Step 8: Verify stock decreases exactly once (100 - 20 = 80 trays = 2,400 eggs in Salesman A van)
+        sm_bal = self.client.get(
+            f"/api/v1/inventory/balances/salesman/?salesman_id={self.salesman_a.id}",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(sm_bal.json()[0]["balance_eggs"], 2400)
+
+        # Step 9: Generate/Verify invoice (20 trays * 18 AED = 360 AED + 5% VAT 18 AED = 378.00 AED)
+        invoice = Invoice.objects.filter(sales_order_id=order_id).first()
+        self.assertIsNotNone(invoice)
+        self.assertEqual(invoice.total_amount, Decimal("378.00"))
+        self.assertEqual(invoice.status, InvoiceStatus.ISSUED)
+
+        # Step 10 & 11: Record partial customer payment of 100 AED and allocate
+        pay_resp = self.client.post(
+            "/api/v1/payments/",
+            data=json.dumps({
+                "customer_id": customer_id,
+                "amount": "100.00",
+                "payment_method": "CASH",
+                "allocations": [{"invoice_id": str(invoice.id), "amount": "100.00"}],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(pay_resp.status_code, status.HTTP_201_CREATED)
+
+        # Step 12: Verify outstanding customer balance (378 - 100 = 278 AED)
+        bal_resp = self.client.get(
+            f"/api/v1/customers/{customer_id}/balance/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(Decimal(str(bal_resp.json()["outstanding_receivables"])), Decimal("278.00"))
+
+        # Step 13: Record direct van sale from Salesman A's stock (5 trays = 150 eggs)
+        direct_resp = self.client.post(
+            "/api/v1/sales/direct/",
+            data=json.dumps({
+                "customer_id": customer_id,
+                "items": [{
+                    "product_id": str(product.id),
+                    "packaging_unit_id": str(pkg_unit.id),
+                    "quantity": 5,
+                    "unit_price": "18.00",
+                }],
+                "payment_method": "CASH",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(direct_resp.status_code, status.HTTP_201_CREATED)
+
+        # Step 14: Record damaged stock report (1 tray = 30 eggs)
+        dmg_resp = self.client.post(
+            "/api/v1/damage-records/",
+            data=json.dumps({
+                "product_id": str(product.id),
+                "location_id": str(self.salesman_a_loc.id),
+                "packaging_unit_id": str(pkg_unit.id),
+                "quantity": 1,
+                "reason": "Accidental transit breakage",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(dmg_resp.status_code, status.HTTP_201_CREATED)
+
+        # Step 15: Record stock return to warehouse (4 trays = 120 eggs)
+        ret_resp = self.client.post(
+            "/api/v1/return-requests/",
+            data=json.dumps({
+                "warehouse_id": str(self.warehouse.id),
+                "product_id": str(product.id),
+                "packaging_unit_id": str(pkg_unit.id),
+                "quantity": 4,
+                "reason": "End-of-route surplus return",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(ret_resp.status_code, status.HTTP_201_CREATED)
+        ret_id = ret_resp.json()["id"]
+        # Warehouse confirms return
+        self.client.post(
+            f"/api/v1/return-requests/{ret_id}/confirm/",
+            HTTP_AUTHORIZATION=f"Bearer {self.warehouse_token}",
+        )
+
+        # Step 16: Record approved cash expense (50.00 AED diesel)
+        exp_resp = self.client.post(
+            "/api/v1/expenses/",
+            data=json.dumps({
+                "category": "FUEL",
+                "description": "Route delivery diesel",
+                "amount": "50.00",
+                "payment_method": "CASH",
+                "receipt_reference": "ADNOC-D7-111",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(exp_resp.status_code, status.HTTP_201_CREATED)
+        exp_id = exp_resp.json()["id"]
+        self.client.post(
+            f"/api/v1/expenses/{exp_id}/approve/",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+
+        # Step 17: Submit Salesman A's daily closing report
+        closing_resp = self.client.post(
+            "/api/v1/daily-closings/",
+            data=json.dumps({
+                "closing_notes": "Completed route 7 successfully.",
+                "auto_submit": True,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(closing_resp.status_code, status.HTTP_201_CREATED)
+        closing_data = closing_resp.json()
+        closing_id = closing_data["id"]
+        self.assertEqual(closing_data["status"], "SUBMITTED")
+
+        # Step 18: Reconcile cash and stock
+        # Stock: 100 issued - 20 order - 5 direct - 1 damaged - 4 returned = 70 trays = 2,100 eggs
+        self.assertEqual(closing_data["stock_sold"], 750)  # (20 + 5) * 30 = 750 eggs
+        self.assertEqual(closing_data["stock_returned"], 120)  # 4 * 30 = 120 eggs
+        self.assertEqual(closing_data["stock_damaged"], 30)  # 1 * 30 = 30 eggs
+
+        # Cash: 100 AED collected (order payment) - 50 AED approved fuel expense
+        # Expected cash = 100 - 50 = 50.00 AED
+        self.assertEqual(Decimal(str(closing_data["cash_collected"])), Decimal("100.00"))
+        self.assertEqual(Decimal(str(closing_data["approved_cash_expenses"])), Decimal("50.00"))
+        self.assertEqual(Decimal(str(closing_data["expected_cash"])), Decimal("50.00"))
+        self.assertEqual(Decimal(str(closing_data["total_sales"])), Decimal("472.50"))
+        self.assertEqual(Decimal(str(closing_data["credit_sales"])), Decimal("372.50"))
+
+        # Step 19: Manager reviews and approves report
+        review_resp = self.client.post(
+            f"/api/v1/daily-closings/{closing_id}/review/",
+            data=json.dumps({
+                "action": "APPROVE",
+                "review_notes": "All route sales, expenses, and tray balances reconciled accurately.",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(review_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(review_resp.json()["status"], "APPROVED")
+
+        # Step 20: Owner views final dashboard
+        dash_resp = self.client.get(
+            "/api/v1/dashboard/owner/?period=today",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(dash_resp.status_code, status.HTTP_200_OK)
+        dash_data = dash_resp.json()
+        self.assertIn("closings_status", dash_data)
+        self.assertIn("top_products", dash_data)
+        self.assertIn("sales_by_salesman", dash_data)
+
+    def test_02_prevent_duplicate_closing_report_unless_reopened(self):
+        """2. Prevent duplicate closing reports for same salesman and date."""
+        # Create and submit first closing
+        c1 = self.client.post(
+            "/api/v1/daily-closings/",
+            data=json.dumps({"auto_submit": True}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(c1.status_code, status.HTTP_201_CREATED)
+
+        # Attempting second closing for same date while SUBMITTED fails
+        c2 = self.client.post(
+            "/api/v1/daily-closings/",
+            data=json.dumps({}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(c2.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already SUBMITTED", str(c2.json()))
+
+    def test_03_reopen_closing_report_allows_corrections(self):
+        """3. Manager can reopen closing report with reason, returning status to DRAFT."""
+        c1 = self.client.post(
+            "/api/v1/daily-closings/",
+            data=json.dumps({"auto_submit": True}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        closing_id = c1.json()["id"]
+
+        # Salesman cannot reopen -> 403 Forbidden
+        sm_reopen = self.client.post(
+            f"/api/v1/daily-closings/{closing_id}/reopen/",
+            data=json.dumps({"reason": "I made an error"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(sm_reopen.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Manager reopens -> 200 OK
+        mgr_reopen = self.client.post(
+            f"/api/v1/daily-closings/{closing_id}/reopen/",
+            data=json.dumps({"reason": "Reopened to verify returned tray counts"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(mgr_reopen.status_code, status.HTTP_200_OK)
+        self.assertEqual(mgr_reopen.json()["status"], "DRAFT")
+        self.assertIn("Reopened to verify returned tray counts", mgr_reopen.json()["review_notes"])
+
+    def test_04_salesman_isolation_on_closing_reports(self):
+        """4. Salesman B cannot view or submit closing reports for Salesman A."""
+        c1 = self.client.post(
+            "/api/v1/daily-closings/",
+            data=json.dumps({"auto_submit": False}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        closing_id = c1.json()["id"]
+
+        # Salesman B tries to access closing of Salesman A -> 404 or 403
+        resp = self.client.get(
+            f"/api/v1/daily-closings/{closing_id}/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_b_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
+        # Salesman B tries to submit closing of Salesman A -> 404 or 403
+        sub_resp = self.client.post(
+            f"/api/v1/daily-closings/{closing_id}/submit/",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_b_token}",
+        )
+        self.assertIn(sub_resp.status_code, [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND])
+
+    def test_05_manager_review_rejection_and_under_review(self):
+        """5. Manager can set closing report to UNDER_REVIEW or REJECT with review notes."""
+        c1 = self.client.post(
+            "/api/v1/daily-closings/",
+            data=json.dumps({"auto_submit": True}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        closing_id = c1.json()["id"]
+
+        # 1. Set UNDER_REVIEW
+        ur_resp = self.client.post(
+            f"/api/v1/daily-closings/{closing_id}/review/",
+            data=json.dumps({"action": "UNDER_REVIEW", "review_notes": "Auditing fuel receipts"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(ur_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(ur_resp.json()["status"], "UNDER_REVIEW")
+
+        # 2. Reject
+        rej_resp = self.client.post(
+            f"/api/v1/daily-closings/{closing_id}/review/",
+            data=json.dumps({"action": "REJECT", "review_notes": "Physical cash count does not match handover slip"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(rej_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(rej_resp.json()["status"], "REJECTED")
+
+    def test_06_extended_owner_dashboard_metrics(self):
+        """6. Extended owner dashboard returns closings status, top products and sales by salesman."""
+        dash_resp = self.client.get(
+            "/api/v1/dashboard/owner/?period=today",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(dash_resp.status_code, status.HTTP_200_OK)
+        data = dash_resp.json()
+        self.assertIn("closings_status", data)
+        self.assertIn("top_products", data)
+        self.assertIn("sales_by_salesman", data)
+        self.assertIn("cash_discrepancies", data)
+        self.assertIn("stock_discrepancies", data)
+
 
 
 
