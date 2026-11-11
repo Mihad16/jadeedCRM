@@ -31,6 +31,7 @@ import ExpensesPage from './pages/ExpensesPage'
 import OwnerDashboardPage from './pages/OwnerDashboardPage'
 import ReportsPage from './pages/ReportsPage'
 import DailyClosingsPage from './pages/DailyClosingsPage'
+import ProfilePage from './pages/ProfilePage'
 import PlaceholderPage from './pages/PlaceholderPage'
 
 export default function App() {
@@ -60,13 +61,13 @@ export default function App() {
                 <Route path="suppliers" element={<SuppliersPage />} />
               </Route>
 
-              {/* Day 3: Egg Products Catalog & Pricing */}
-              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT']} />}>
+              {/* Day 3: Egg Products Catalog & Pricing (Admin/Operations) */}
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT']} />}>
                 <Route path="products" element={<ProductsPage />} />
               </Route>
 
-              {/* Day 4: Inventory & Stock Management */}
-              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'WAREHOUSE', 'SALESMAN', 'ACCOUNTANT']} />}>
+              {/* Day 4: Inventory & Stock Management (Central & Depots) */}
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT']} />}>
                 <Route path="inventory" element={<InventoryDashboardPage />} />
                 <Route path="movements" element={<StockMovementsPage />} />
               </Route>
@@ -80,8 +81,8 @@ export default function App() {
                 <Route path="returns-damage" element={<ReturnsAndDamagePage />} />
               </Route>
 
-              {/* Day 5: Sales, Orders, Deliveries & Invoices */}
-              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT']} />}>
+              {/* Day 5: Sales Hub, Orders, Deliveries & Invoices */}
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
                 <Route path="sales" element={<SalesDashboardPage />} />
               </Route>
 
@@ -95,15 +96,15 @@ export default function App() {
                 <Route path="direct-sales" element={<DirectSalesPage />} />
               </Route>
 
-              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
                 <Route path="invoices" element={<InvoiceManagementPage />} />
-              </Route>
-
-              {/* Day 6 & 7: Payments, Statements, Handovers, Expenses, Closings & Reports */}
-              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
-                <Route path="payments" element={<PaymentsPage />} />
                 <Route path="statement" element={<CustomerStatementPage />} />
                 <Route path="cash-handovers" element={<CashHandoverPage />} />
+              </Route>
+
+              {/* Day 6 & 7: Salesman Collections, Expenses & Closings */}
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
+                <Route path="payments" element={<PaymentsPage />} />
                 <Route path="expenses" element={<ExpensesPage />} />
                 <Route path="daily-closings" element={<DailyClosingsPage />} />
               </Route>
@@ -112,6 +113,9 @@ export default function App() {
                 <Route path="dashboard/owner" element={<OwnerDashboardPage />} />
                 <Route path="reports" element={<ReportsPage />} />
               </Route>
+
+              {/* User Profile (Accessible to all authenticated staff) */}
+              <Route path="profile" element={<ProfilePage />} />
 
               {/* Catch-all inside AppShell */}
               <Route

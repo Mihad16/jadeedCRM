@@ -22,9 +22,40 @@ import jwt
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.test import Client, TestCase
+from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
+
+from .closing_service import (
+    create_or_update_daily_closing,
+    get_daily_payment_reconciliation,
+    get_daily_sales_reconciliation,
+    get_daily_stock_reconciliation,
+)
+from .inventory_service import (
+    calculate_base_quantity,
+    confirm_return_request,
+    create_return_request,
+    get_location_balance,
+    receive_stock,
+    record_damage,
+    transfer_to_salesman,
+)
+from .payment_service import (
+    allocate_payment,
+    approve_expense,
+    create_cash_handover,
+    get_customer_account_balance,
+    record_expense,
+    record_payment,
+)
+from .sales_service import (
+    calculate_line_amounts,
+    create_direct_sale,
+)
 
 from .models import (
     CashHandover,
@@ -3578,3 +3609,395 @@ class Day7DailyClosingAndWorkflowTests(TestCase):
 
 
 
+
+# ===========================================================================
+# Final Financial and Inventory Integrity Audit Test Suite
+# ===========================================================================
+class FinalFinancialAndInventoryIntegrityAuditTests(TestCase):
+    """
+    Dedicated financial, stock ledger, and reconciliation audit test suite.
+    Verifies multi-handover math, stock ledger conservation, VAT rounding,
+    allocation limits, and duplicate payment idempotency.
+    """
+
+    def setUp(self):
+        # 1. Users
+        self.owner = User.objects.create_user(
+            email="audit_owner@jadeed.ae",
+            password="SecureAuditPassword123!",
+            first_name="Audit",
+            last_name="Owner",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="audit_mgr@jadeed.ae",
+            password="SecureAuditPassword123!",
+            first_name="Audit",
+            last_name="Manager",
+            role=UserRole.MANAGER,
+        )
+        self.salesman = User.objects.create_user(
+            email="audit_salesman@jadeed.ae",
+            password="SecureAuditPassword123!",
+            first_name="Audit",
+            last_name="Salesman",
+            role=UserRole.SALESMAN,
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="audit_wh@jadeed.ae",
+            password="SecureAuditPassword123!",
+            first_name="Audit",
+            last_name="Warehouse",
+            role=UserRole.WAREHOUSE,
+        )
+
+        # 2. Locations & Packaging
+        self.warehouse = Warehouse.objects.create(name="Central Depo Al Aweer", location="Zone C", is_active=True)
+        self.wh_location = StockLocation.get_warehouse_location(self.warehouse)
+        self.salesman_location = StockLocation.get_salesman_location(self.salesman)
+        self.external_location = StockLocation.get_external_location()
+
+        self.unit_tray = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+            is_active=True,
+        )
+        self.unit_carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+            is_active=True,
+        )
+
+        # 3. Product & Price
+        self.product = Product.objects.create(
+            product_code="PRD-AUDIT-01",
+            name="Audit Fresh White Medium",
+            egg_type=EggType.WHITE,
+            size=EggSize.MEDIUM,
+            is_active=True,
+        )
+        self.price = ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.unit_tray,
+            selling_price=Decimal("18.00"),
+            effective_from=timezone.localdate(),
+            is_active=True,
+        )
+
+        # 4. Customer
+        self.customer = Customer.objects.create(
+            customer_code="CUST-AUDIT-01",
+            name="Audit Supermarket LLC",
+            phone="+971501112233",
+            address="Deira, Dubai",
+            area="Deira",
+            credit_limit=Decimal("50000.00"),
+            assigned_salesman=self.salesman,
+            is_active=True,
+        )
+
+        # Tokens
+        self.owner_token = str(RefreshToken.for_user(self.owner).access_token)
+        self.manager_token = str(RefreshToken.for_user(self.manager).access_token)
+        self.salesman_token = str(RefreshToken.for_user(self.salesman).access_token)
+
+    def test_priority_1_cash_reconciliation_multi_handovers_expenses_and_methods(self):
+        """
+        Priority 1 Audit:
+        Expected cash = Confirmed cash collections - Approved cash expenses - Previous cash handovers.
+        Cash discrepancy = Actual current handover - Expected cash.
+        Ensure current handover is not deducted twice.
+        Test multiple handovers, multiple expenses, and multiple payment methods.
+        """
+        today = timezone.localdate()
+
+        # A. Payments with multiple methods
+        p_cash1 = record_payment(self.customer, Decimal("500.00"), PaymentMethod.CASH, self.salesman, payment_date=today)
+        p_cash2 = record_payment(self.customer, Decimal("300.00"), PaymentMethod.CASH, self.salesman, payment_date=today)
+        p_card = record_payment(self.customer, Decimal("400.00"), PaymentMethod.CARD, self.salesman, payment_date=today)
+        p_bank = record_payment(self.customer, Decimal("1000.00"), PaymentMethod.BANK_TRANSFER, self.salesman, payment_date=today)
+
+        # B. Expenses: approved vs pending vs non-cash
+        e_fuel = record_expense(ExpenseCategory.FUEL, "Fuel route", Decimal("50.00"), PaymentMethod.CASH, self.salesman, expense_date=today)
+        approve_expense(e_fuel, self.manager)
+
+        e_toll = record_expense(ExpenseCategory.TRANSPORT, "Salik Toll", Decimal("25.00"), PaymentMethod.CASH, self.salesman, expense_date=today)
+        approve_expense(e_toll, self.manager)
+
+        # Pending cash expense (must NOT be deducted)
+        e_pending = record_expense(ExpenseCategory.MAINTENANCE, "Tire pressure", Decimal("100.00"), PaymentMethod.CASH, self.salesman, expense_date=today)
+
+        # Approved non-cash expense (must NOT be deducted from physical cash)
+        e_card = record_expense(ExpenseCategory.OTHER, "Supplies", Decimal("60.00"), PaymentMethod.CARD, self.salesman, expense_date=today)
+        approve_expense(e_card, self.manager)
+
+        # C. Multiple Mid-Day Cash Handovers
+        ho1 = create_cash_handover(self.salesman, Decimal("200.00"), handover_date=today, notes="Mid-day drop 1")
+        ho2 = create_cash_handover(self.salesman, Decimal("150.00"), handover_date=today, notes="Afternoon drop 2")
+
+        # Mathematical verification:
+        # Cash collections: 500 + 300 = 800.00
+        # Approved cash expenses: 50 + 25 = 75.00
+        # Previous cash handovers: 200 + 150 = 350.00
+        # Expected cash before current handover: 800 - 75 - 350 = 375.00
+        recon = get_daily_payment_reconciliation(self.salesman, today)
+        self.assertEqual(recon["cash_collected"], Decimal("800.00"))
+        self.assertEqual(recon["card_collected"], Decimal("400.00"))
+        self.assertEqual(recon["bank_transfer_collected"], Decimal("1000.00"))
+        self.assertEqual(recon["approved_cash_expenses"], Decimal("75.00"))
+        self.assertEqual(recon["cash_previously_handed_over"], Decimal("350.00"))
+        self.assertEqual(recon["expected_cash"], Decimal("375.00"))
+
+        # D. Closing report creation with exact handover
+        closing = create_or_update_daily_closing(
+            salesman=self.salesman,
+            closing_date=today,
+            actual_cash_handed_over=Decimal("375.00"),
+        )
+        self.assertEqual(closing.expected_cash, Decimal("375.00"))
+        self.assertEqual(closing.actual_cash_handed_over, Decimal("375.00"))
+        self.assertEqual(closing.cash_difference, Decimal("0.00"))
+
+        # E. Verify current handover is NOT deducted twice if closing is refreshed / previewed
+        recon_after = get_daily_payment_reconciliation(self.salesman, today)
+        self.assertEqual(recon_after["expected_cash"], Decimal("375.00"))
+        self.assertEqual(recon_after["cash_previously_handed_over"], Decimal("350.00"))
+
+        # F. Test Shortage and Surplus
+        closing_short = create_or_update_daily_closing(
+            salesman=self.salesman,
+            closing_date=today,
+            actual_cash_handed_over=Decimal("350.00"),
+        )
+        self.assertEqual(closing_short.cash_difference, Decimal("-25.00"))  # Shortage of 25
+
+        closing_surplus = create_or_update_daily_closing(
+            salesman=self.salesman,
+            closing_date=today,
+            actual_cash_handed_over=Decimal("400.00"),
+        )
+        self.assertEqual(closing_surplus.cash_difference, Decimal("25.00"))  # Surplus of 25
+
+    def test_priority_2_stock_reconciliation_warehouse_and_salesman_conservation(self):
+        """
+        Priority 2 Audit:
+        Opening + received - sold - returned - damaged = expected closing stock.
+        Separate location tracking for warehouse and salesman.
+        Verify transfers do not double count stock.
+        """
+        today = timezone.localdate()
+
+        # Step 1: Warehouse receives 1,000 trays = 30,000 eggs from supplier
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            batch_number="BATCH-AUDIT-001",
+            quantity=1000,
+            packaging_unit=self.unit_tray,
+            received_date=today,
+            created_by=self.warehouse_user,
+        )
+        self.assertEqual(get_location_balance(self.wh_location, self.product), 30000)
+        self.assertEqual(get_location_balance(self.salesman_location, self.product), 0)
+
+        # Step 2: Transfer 200 trays (6,000 eggs) to salesman van
+        transfer_to_salesman(
+            salesman_user=self.salesman,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=200,
+            packaging_unit=self.unit_tray,
+            created_by=self.warehouse_user,
+        )
+        # Warehouse debited, Salesman credited, Total stock conserved at exactly 30,000
+        wh_bal = get_location_balance(self.wh_location, self.product)
+        sm_bal = get_location_balance(self.salesman_location, self.product)
+        self.assertEqual(wh_bal, 24000)
+        self.assertEqual(sm_bal, 6000)
+        self.assertEqual(wh_bal + sm_bal, 30000)
+
+        # Step 3: Salesman delivers 50 trays (1,500 eggs) via Direct Sale
+        create_direct_sale(
+            customer=self.customer,
+            salesman=self.salesman,
+            items_data=[{
+                "product_id": str(self.product.id),
+                "packaging_unit_id": str(self.unit_tray.id),
+                "quantity": 50,
+                "unit_price": Decimal("18.00"),
+            }],
+        )
+        sm_bal = get_location_balance(self.salesman_location, self.product)
+        self.assertEqual(sm_bal, 4500)
+
+        # Step 4: Salesman records 2 trays (60 eggs) damaged
+        record_damage(
+            location=self.salesman_location,
+            product=self.product,
+            quantity=2,
+            packaging_unit=self.unit_tray,
+            reason="Cracked during transport",
+            reported_by=self.salesman,
+        )
+        sm_bal = get_location_balance(self.salesman_location, self.product)
+        self.assertEqual(sm_bal, 4440)
+
+        # Step 5: Salesman returns 10 trays (300 eggs) to warehouse; warehouse confirms
+        ret_req = create_return_request(
+            salesman_user=self.salesman,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=10,
+            packaging_unit=self.unit_tray,
+            reason="Excess stock",
+        )
+        confirm_return_request(ret_req, confirmed_by=self.warehouse_user)
+        sm_bal = get_location_balance(self.salesman_location, self.product)
+        wh_bal = get_location_balance(self.wh_location, self.product)
+        self.assertEqual(sm_bal, 4140)
+        self.assertEqual(wh_bal, 24300)
+
+        # Total eggs in system = Warehouse (24,300) + Van (4,140) + Sold (1,500) + Damaged (60) = 30,000
+        self.assertEqual(wh_bal + sm_bal + 1500 + 60, 30000)
+
+        # Step 6: Verify Daily Stock Reconciliation calculation
+        stock_recon = get_daily_stock_reconciliation(self.salesman, today)
+        self.assertEqual(stock_recon["stock_issued"], 6000)
+        self.assertEqual(stock_recon["stock_sold"], 1500)
+        self.assertEqual(stock_recon["stock_returned"], 300)
+        self.assertEqual(stock_recon["stock_damaged"], 60)
+
+        item = stock_recon["items"][0]
+        self.assertEqual(item["opening_stock"], 0)
+        self.assertEqual(item["received_stock"], 6000)
+        self.assertEqual(item["sold_stock"], 1500)
+        self.assertEqual(item["returned_stock"], 300)
+        self.assertEqual(item["damaged_stock"], 60)
+        # Expected closing: 0 + 6000 - 1500 - 300 - 60 = 4140
+        self.assertEqual(item["closing_stock"], 4140)
+        self.assertEqual(item["closing_stock"], sm_bal)
+
+    def test_priority_3_financial_integrity_invoices_vat_allocations_and_cancellations(self):
+        """
+        Priority 3 Audit:
+        - Invoice line totals and commercial VAT half-up rounding.
+        - Partial payment allocations with over-allocation prevention.
+        - Customer outstanding balances excluding cancelled invoices.
+        - Idempotency key preventing duplicate payment processing.
+        """
+        today = timezone.localdate()
+
+        # A. VAT Rounding Verification
+        # 17 trays @ 13.55 AED = 230.35 gross, discount 5.25 = 225.10 taxable
+        # VAT @ 5% = 11.255 -> rounds half-up to 11.26 AED
+        # Total = 225.10 + 11.26 = 236.36 AED
+        gross, disc, taxable, tax, total = calculate_line_amounts(
+            quantity=17,
+            unit_price=Decimal("13.55"),
+            discount=Decimal("5.25"),
+            tax_rate=Decimal("5.00"),
+        )
+        self.assertEqual(gross, Decimal("230.35"))
+        self.assertEqual(disc, Decimal("5.25"))
+        self.assertEqual(taxable, Decimal("225.10"))
+        self.assertEqual(tax, Decimal("11.26"))
+        self.assertEqual(total, Decimal("236.36"))
+
+        # B. Invoices & Partial Payment Allocations
+        inv1 = Invoice.objects.create(
+            invoice_number="INV-AUDIT-001",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("500.00"),
+            taxable_amount=Decimal("500.00"),
+            tax_amount=Decimal("25.00"),
+            total_amount=Decimal("525.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.salesman,
+        )
+        inv2 = Invoice.objects.create(
+            invoice_number="INV-AUDIT-002",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("300.00"),
+            taxable_amount=Decimal("300.00"),
+            tax_amount=Decimal("15.00"),
+            total_amount=Decimal("315.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.salesman,
+        )
+
+        bal_initial = get_customer_account_balance(self.customer)
+        self.assertEqual(bal_initial["total_invoiced"], Decimal("840.00"))
+        self.assertEqual(bal_initial["outstanding_receivables"], Decimal("840.00"))
+
+        # Partial payment with explicit allocation
+        pay = record_payment(
+            customer=self.customer,
+            amount=Decimal("600.00"),
+            payment_method=PaymentMethod.CASH,
+            received_by=self.salesman,
+            invoice_allocations=[
+                {"invoice_id": str(inv1.id), "amount": "525.00"},
+                {"invoice_id": str(inv2.id), "amount": "75.00"},
+            ],
+            idempotency_key="IDEMP-AUDIT-TEST-001",
+        )
+        inv1.refresh_from_db()
+        inv2.refresh_from_db()
+        self.assertEqual(inv1.status, InvoiceStatus.PAID)
+        self.assertEqual(inv1.outstanding_balance, Decimal("0.00"))
+        self.assertEqual(inv2.status, InvoiceStatus.PARTIALLY_PAID)
+        self.assertEqual(inv2.outstanding_balance, Decimal("240.00"))
+
+        bal_after_pay = get_customer_account_balance(self.customer)
+        self.assertEqual(bal_after_pay["outstanding_receivables"], Decimal("240.00"))
+
+        # Over-allocation prevention test
+        with self.assertRaises((DjangoValidationError, DRFValidationError)):
+            allocate_payment(
+                payment=pay,
+                allocations_data=[{"invoice_id": str(inv2.id), "amount": "300.00"}],
+            )
+
+        # C. Cancelled Invoice Treatment
+        inv_cancelled = Invoice.objects.create(
+            invoice_number="INV-AUDIT-CANCELLED",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("1000.00"),
+            taxable_amount=Decimal("1000.00"),
+            tax_amount=Decimal("50.00"),
+            total_amount=Decimal("1050.00"),
+            status=InvoiceStatus.CANCELLED,
+            created_by=self.salesman,
+        )
+        self.assertEqual(inv_cancelled.outstanding_balance, Decimal("0.00"))
+
+        # Customer balance must NOT include the cancelled invoice
+        bal_with_cancelled = get_customer_account_balance(self.customer)
+        self.assertEqual(bal_with_cancelled["outstanding_receivables"], Decimal("240.00"))
+        self.assertEqual(bal_with_cancelled["total_invoiced"], Decimal("840.00"))
+
+        # Attempt to allocate to cancelled invoice must fail
+        pay_fresh = record_payment(
+            customer=self.customer,
+            amount=Decimal("100.00"),
+            payment_method=PaymentMethod.CASH,
+            received_by=self.salesman,
+        )
+        with self.assertRaises((DjangoValidationError, DRFValidationError)):
+            allocate_payment(
+                payment=pay_fresh,
+                allocations_data=[{"invoice_id": str(inv_cancelled.id), "amount": "100.00"}],
+            )
+
+        # D. Idempotency Key Duplicate Prevention
+        dup_pay = record_payment(
+            customer=self.customer,
+            amount=Decimal("600.00"),
+            payment_method=PaymentMethod.CASH,
+            received_by=self.salesman,
+            idempotency_key="IDEMP-AUDIT-TEST-001",
+        )
+        self.assertEqual(dup_pay.id, pay.id)  # Returned existing payment without duplicate

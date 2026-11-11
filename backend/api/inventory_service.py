@@ -233,7 +233,7 @@ def create_return_request(
         quantity=quantity,
         base_quantity=base_quantity,
         reason=reason.strip(),
-        created_by=created_by,
+        created_by=created_by or salesman_user,
         status=ReturnRequestStatus.PENDING,
     )
 

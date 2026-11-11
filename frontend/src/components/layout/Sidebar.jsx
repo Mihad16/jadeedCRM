@@ -27,6 +27,7 @@ import {
   TrendingUp,
   DollarSign,
   FileCheck,
+  User,
 } from 'lucide-react'
 
 // Defined navigation links with required role authorization
@@ -34,46 +35,46 @@ const ALL_NAV_SECTIONS = [
   {
     label: 'Main',
     items: [
-      { to: '/', icon: LayoutDashboard, label: 'Dashboard', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/', icon: LayoutDashboard, label: 'Dashboard', salesmanLabel: 'Salesman Dashboard', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
       { to: '/dashboard/owner', icon: TrendingUp, label: 'Owner Financials', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'People',
     items: [
-      { to: '/customers', icon: Users, label: 'Customers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/customers', icon: Users, label: 'Customers', salesmanLabel: 'My Customers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
       { to: '/suppliers', icon: Truck, label: 'Suppliers', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT', 'WAREHOUSE'] },
     ],
   },
   {
     label: 'Inventory',
     items: [
-      { to: '/inventory', icon: Boxes, label: 'Inventory Overview', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
-      { to: '/products', icon: Egg, label: 'Egg Products', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/inventory', icon: Boxes, label: 'Inventory Overview', roles: ['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/products', icon: Egg, label: 'Egg Products', roles: ['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT'] },
       { to: '/warehouse', icon: Warehouse, label: 'Warehouse Stock', roles: ['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT'] },
-      { to: '/salesman-stock', icon: Package, label: 'Salesman Stock', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
-      { to: '/returns-damage', icon: RotateCcw, label: 'Returns & Damage', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
-      { to: '/movements', icon: Boxes, label: 'Movement Ledger', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
+      { to: '/salesman-stock', icon: Package, label: 'Salesman Stock', salesmanLabel: 'My Van Inventory', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
+      { to: '/returns-damage', icon: RotateCcw, label: 'Returns & Damage', roles: ['OWNER', 'MANAGER', 'WAREHOUSE'] },
+      { to: '/movements', icon: Boxes, label: 'Movement Ledger', roles: ['OWNER', 'MANAGER', 'WAREHOUSE', 'ACCOUNTANT'] },
     ],
   },
   {
     label: 'Sales',
     items: [
-      { to: '/sales', icon: ShoppingCart, label: 'Sales Hub', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
-      { to: '/orders', icon: Package, label: 'Sales Orders', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
-      { to: '/direct-sales', icon: Receipt, label: 'Direct Van Sales', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
-      { to: '/deliveries', icon: Truck, label: 'Deliveries', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
+      { to: '/sales', icon: ShoppingCart, label: 'Sales Hub', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/orders', icon: Package, label: 'Sales Orders', salesmanLabel: 'Sales Orders', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
+      { to: '/direct-sales', icon: Receipt, label: 'Direct Van Sales', salesmanLabel: 'Direct Sales', roles: ['OWNER', 'MANAGER', 'SALESMAN'] },
+      { to: '/deliveries', icon: Truck, label: 'Deliveries', salesmanLabel: 'My Deliveries', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE'] },
     ],
   },
   {
     label: 'Finance',
     items: [
-      { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
-      { to: '/payments', icon: CreditCard, label: 'Payments & Collections', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
-      { to: '/statement', icon: FileText, label: 'Statement of Account', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
-      { to: '/cash-handovers', icon: DollarSign, label: 'Cash Handovers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
-      { to: '/expenses', icon: Receipt, label: 'Expenses', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
-      { to: '/daily-closings', icon: FileCheck, label: 'Daily Closings', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/payments', icon: CreditCard, label: 'Payments & Collections', salesmanLabel: 'My Collections', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/statement', icon: FileText, label: 'Statement of Account', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/cash-handovers', icon: DollarSign, label: 'Cash Handovers', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/expenses', icon: Receipt, label: 'Expenses', salesmanLabel: 'My Expenses', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
+      { to: '/daily-closings', icon: FileCheck, label: 'Daily Closings', salesmanLabel: 'Daily Closing', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
     ],
   },
   {
@@ -83,8 +84,9 @@ const ALL_NAV_SECTIONS = [
     ],
   },
   {
-    label: 'Administration',
+    label: 'Account',
     items: [
+      { to: '/profile', icon: User, label: 'My Profile', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT'] },
       { to: '/users', icon: UserCheck, label: 'Staff Management', roles: ['OWNER', 'MANAGER'] },
     ],
   },
@@ -156,29 +158,32 @@ export default function Sidebar({ isOpen, onClose }) {
                 {section.label}
               </p>
               <ul className="space-y-0.5">
-                {section.items.map(({ to, icon: Icon, label }) => (
-                  <li key={to}>
-                    <NavLink
-                      to={to}
-                      end={to === '/'}
-                      className={({ isActive }) =>
-                        [
-                          'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
-                          isActive
-                            ? 'bg-green-700/30 text-green-400 font-semibold'
-                            : 'text-slate-300 hover:bg-slate-800 hover:text-white',
-                        ].join(' ')
-                      }
-                      onClick={onClose}
-                    >
-                      <Icon size={16} className="shrink-0" />
-                      <span className="flex-1">{label}</span>
-                      {location.pathname === to && (
-                        <ChevronRight size={14} className="text-green-500" />
-                      )}
-                    </NavLink>
-                  </li>
-                ))}
+                {section.items.map(({ to, icon: Icon, label, salesmanLabel }) => {
+                  const displayLabel = user?.role === 'SALESMAN' && salesmanLabel ? salesmanLabel : label
+                  return (
+                    <li key={to}>
+                      <NavLink
+                        to={to}
+                        end={to === '/'}
+                        className={({ isActive }) =>
+                          [
+                            'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+                            isActive
+                              ? 'bg-green-700/30 text-green-400 font-semibold'
+                              : 'text-slate-300 hover:bg-slate-800 hover:text-white',
+                          ].join(' ')
+                        }
+                        onClick={onClose}
+                      >
+                        <Icon size={16} className="shrink-0" />
+                        <span className="flex-1">{displayLabel}</span>
+                        {location.pathname === to && (
+                          <ChevronRight size={14} className="text-green-500" />
+                        )}
+                      </NavLink>
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           ))}

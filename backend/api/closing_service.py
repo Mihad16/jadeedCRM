@@ -247,11 +247,9 @@ def get_daily_payment_reconciliation(salesman: User, closing_date) -> dict:
             "status": h.status,
         })
 
-    # Expected physical cash on hand at closing desk:
+    # Expected physical cash on hand at closing desk before current handover:
     # Confirmed cash collections minus approved cash expenses minus cash previously handed over
     expected_cash = cash_collected - approved_cash_expenses - cash_previously_handed_over
-    if expected_cash < Decimal("0.00"):
-        expected_cash = Decimal("0.00")
 
     return {
         "cash_collected": cash_collected.quantize(Decimal("0.01")),

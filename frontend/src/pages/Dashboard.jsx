@@ -30,6 +30,7 @@ import {
 import { fetchHealth } from '../api/health'
 import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
+import SalesmanDashboard from './SalesmanDashboard'
 
 // ---------------------------------------------------------------------------
 // Sub-components
@@ -126,6 +127,8 @@ export default function Dashboard() {
   const [invSummary, setInvSummary] = useState(null)
 
   useEffect(() => {
+    if (isSalesman) return // SalesmanDashboard handles its own data fetching
+
     fetchHealth()
       .then((res) => setHealth(res.data))
       .catch(() => setHealthError(true))
@@ -134,7 +137,12 @@ export default function Dashboard() {
     inventoryApi.getInventorySummary()
       .then(setInvSummary)
       .catch(() => {})
-  }, [])
+  }, [isSalesman])
+
+  // Dedicated mobile-first dashboard for Salesmen
+  if (isSalesman) {
+    return <SalesmanDashboard />
+  }
 
   const roleName = user?.role_display || user?.role || 'Staff Member'
   const roleBadgeStyle = ROLE_BADGES[user?.role] || 'bg-slate-50 text-slate-800 border-slate-300'
