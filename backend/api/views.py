@@ -10,6 +10,7 @@ Includes:
 """
 
 import datetime
+from decimal import Decimal
 import django
 from django.conf import settings
 from django.db import connection, models
@@ -51,6 +52,9 @@ from .models import (
     PaymentStatus,
     Product,
     ProductPrice,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseOrderStatus,
     ReturnRequestStatus,
     SalesOrder,
     SalesOrderItem,
@@ -78,6 +82,7 @@ from .permissions import (
     IsPaymentPermission,
     IsPriceAdminOrReadOnly,
     IsProductCatalogAdminOrReadOnly,
+    IsPurchaseOrderPermission,
     IsReturnRequestAllowed,
     IsSalesOrderPermission,
     IsStockReceivingAllowed,
@@ -119,6 +124,12 @@ from .serializers import (
     PaymentSerializer,
     ProductPriceSerializer,
     ProductSerializer,
+    PurchaseOrderCancelInputSerializer,
+    PurchaseOrderCreateInputSerializer,
+    PurchaseOrderItemSerializer,
+    PurchaseOrderRejectInputSerializer,
+    PurchaseOrderSerializer,
+    PurchaseOrderUpdateInputSerializer,
     SalesOrderCreateInputSerializer,
     SalesOrderItemSerializer,
     SalesOrderSerializer,
@@ -173,6 +184,14 @@ from .closing_service import (
     reopen_daily_closing,
     review_daily_closing,
     submit_daily_closing,
+)
+from .purchase_service import (
+    approve_purchase_order,
+    cancel_purchase_order,
+    create_purchase_order,
+    reject_purchase_order,
+    submit_purchase_order,
+    update_purchase_order,
 )
 from .inventory_service import (
     adjust_stock,
@@ -2083,6 +2102,181 @@ class DailyClosingViewSet(viewsets.ModelViewSet):
             reason=data["reason"],
         )
         return Response(self.get_serializer(closing).data, status=status.HTTP_200_OK)
+
+
+# ===========================================================================
+# Phase 1: Purchase Order Views
+# ===========================================================================
+class PurchaseOrderViewSet(viewsets.ModelViewSet):
+    """
+    CRUD and approval workflow management for Purchase Orders.
+    Roles:
+      - OWNER: Full access (create, manage drafts, submit, approve, reject, cancel)
+      - MANAGER: Full operational access (create, manage drafts, submit, approve, reject, cancel)
+      - ACCOUNTANT: Create and view purchase orders, manage drafts (cannot approve or reject)
+      - WAREHOUSE: View approved/active orders for depot receipt (cannot create, edit, approve)
+      - SALESMAN: Forbidden (403)
+    """
+
+    serializer_class = PurchaseOrderSerializer
+    permission_classes = [IsPurchaseOrderPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return PurchaseOrder.objects.none()
+
+        qs = (
+            PurchaseOrder.objects.select_related(
+                "supplier",
+                "warehouse",
+                "created_by",
+                "submitted_by",
+                "approved_by",
+                "rejected_by",
+                "cancelled_by",
+            )
+            .prefetch_related("items__product", "items__packaging_unit")
+            .order_by("-purchase_date", "-created_at")
+        )
+
+        # Warehouse staff can only see approved, partially received, or completed orders
+        if user.role == UserRole.WAREHOUSE:
+            qs = qs.filter(
+                status__in=[
+                    PurchaseOrderStatus.APPROVED,
+                    PurchaseOrderStatus.PARTIALLY_RECEIVED,
+                    PurchaseOrderStatus.COMPLETED,
+                ]
+            )
+
+        # Filters
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        supplier_param = self.request.query_params.get("supplier") or self.request.query_params.get("supplier_id")
+        if supplier_param:
+            qs = qs.filter(supplier_id=supplier_param)
+
+        warehouse_param = self.request.query_params.get("warehouse") or self.request.query_params.get("warehouse_id")
+        if warehouse_param:
+            qs = qs.filter(warehouse_id=warehouse_param)
+
+        date_param = self.request.query_params.get("date") or self.request.query_params.get("purchase_date")
+        if date_param:
+            qs = qs.filter(purchase_date=date_param)
+
+        from_date = self.request.query_params.get("from_date")
+        if from_date:
+            qs = qs.filter(purchase_date__gte=from_date)
+
+        to_date = self.request.query_params.get("to_date")
+        if to_date:
+            qs = qs.filter(purchase_date__lte=to_date)
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(po_number__icontains=search)
+                | models.Q(supplier__name__icontains=search)
+                | models.Q(notes__icontains=search)
+            )
+
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = PurchaseOrderCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        po = create_purchase_order(
+            supplier_id=data["supplier_id"],
+            warehouse_id=data["warehouse_id"],
+            items_data=data["items"],
+            created_by=request.user,
+            purchase_date=data.get("purchase_date"),
+            expected_delivery_date=data.get("expected_delivery_date"),
+            discount=data.get("discount", Decimal("0.00")),
+            vat_rate=data.get("vat_rate", Decimal("5.00")),
+            notes=data.get("notes", ""),
+        )
+        return Response(self.get_serializer(po).data, status=status.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        po = self.get_object()
+        serializer = PurchaseOrderUpdateInputSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated_po = update_purchase_order(po, serializer.validated_data, user=request.user)
+        return Response(self.get_serializer(updated_po).data, status=status.HTTP_200_OK)
+
+    def update(self, request, *args, **kwargs):
+        po = self.get_object()
+        serializer = PurchaseOrderUpdateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updated_po = update_purchase_order(po, serializer.validated_data, user=request.user)
+        return Response(self.get_serializer(updated_po).data, status=status.HTTP_200_OK)
+
+    def destroy(self, request, *args, **kwargs):
+        po = self.get_object()
+        if po.status != PurchaseOrderStatus.DRAFT:
+            return Response(
+                {"error": "Cannot delete non-draft purchase orders. Cancel with a reason instead."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        po.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"], url_path="submit")
+    def submit(self, request, pk=None):
+        """Submit a DRAFT purchase order for approval."""
+        po = self.get_object()
+        submitted = submit_purchase_order(po, user=request.user)
+        return Response(self.get_serializer(submitted).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="approve")
+    def approve(self, request, pk=None):
+        """Manager or Owner approves a submitted purchase order."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Managers and Owners can approve purchase orders."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        po = self.get_object()
+        approved = approve_purchase_order(po, user=request.user)
+        return Response(self.get_serializer(approved).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="reject")
+    def reject(self, request, pk=None):
+        """Manager or Owner rejects a submitted purchase order with reason."""
+        if request.user.role not in [UserRole.OWNER, UserRole.MANAGER]:
+            return Response(
+                {"error": "Only Managers and Owners can reject purchase orders."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = PurchaseOrderRejectInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        po = self.get_object()
+        rejected = reject_purchase_order(
+            po,
+            user=request.user,
+            rejection_reason=serializer.validated_data["rejection_reason"],
+        )
+        return Response(self.get_serializer(rejected).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        """Cancels a purchase order with reason."""
+        serializer = PurchaseOrderCancelInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        po = self.get_object()
+        cancelled = cancel_purchase_order(
+            po,
+            user=request.user,
+            cancellation_reason=serializer.validated_data["cancellation_reason"],
+        )
+        return Response(self.get_serializer(cancelled).data, status=status.HTTP_200_OK)
+
 
 
 

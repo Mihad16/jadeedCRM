@@ -56,6 +56,15 @@ from .sales_service import (
     calculate_line_amounts,
     create_direct_sale,
 )
+from .purchase_service import (
+    approve_purchase_order,
+    cancel_purchase_order,
+    create_purchase_order,
+    recalculate_purchase_order_totals,
+    reject_purchase_order,
+    submit_purchase_order,
+    update_purchase_order,
+)
 
 from .models import (
     CashHandover,
@@ -87,6 +96,9 @@ from .models import (
     PaymentStatus,
     Product,
     ProductPrice,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseOrderStatus,
     ReturnRequestStatus,
     SalesOrder,
     SalesOrderItem,
@@ -4001,3 +4013,724 @@ class FinalFinancialAndInventoryIntegrityAuditTests(TestCase):
             idempotency_key="IDEMP-AUDIT-TEST-001",
         )
         self.assertEqual(dup_pay.id, pay.id)  # Returned existing payment without duplicate
+
+
+# ===========================================================================
+# Phase 1: Purchase Order & Approval Workflow Tests
+# ===========================================================================
+class PurchaseOrderWorkflowTests(TestCase):
+    """
+    Comprehensive tests for Purchase Order creation, validation, calculations,
+    status transitions, audit tracking, role permissions, and direct API endpoints.
+    """
+
+    def setUp(self):
+        self.client = Client()
+
+        # Users
+        self.owner = User.objects.create_user(
+            email="owner_po@jadeed.ae",
+            password="Password123!",
+            role=UserRole.OWNER,
+            first_name="Owner",
+            last_name="PO",
+        )
+        self.manager = User.objects.create_user(
+            email="manager_po@jadeed.ae",
+            password="Password123!",
+            role=UserRole.MANAGER,
+            first_name="Manager",
+            last_name="PO",
+        )
+        self.accountant = User.objects.create_user(
+            email="accountant_po@jadeed.ae",
+            password="Password123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Accountant",
+            last_name="PO",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="warehouse_po@jadeed.ae",
+            password="Password123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Warehouse",
+            last_name="PO",
+        )
+        self.salesman = User.objects.create_user(
+            email="salesman_po@jadeed.ae",
+            password="Password123!",
+            role=UserRole.SALESMAN,
+            first_name="Salesman",
+            last_name="PO",
+        )
+
+        # Supplier & Warehouse
+        self.supplier = Supplier.objects.create(
+            supplier_code="SUP-PO-01",
+            name="Al Jazeera Poultry Farm",
+            contact_person="Ahmed Supplier",
+            phone="+971501112233",
+            email="supplier@aljazeera.ae",
+            is_active=True,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name="Central Cold Depot",
+            location="Al Aweer, Dubai",
+            is_active=True,
+        )
+
+        # Products & Packaging Units
+        self.unit_crate, _ = PackagingUnit.objects.get_or_create(
+            name=PackagingUnitType.CRATE,
+            defaults={"eggs_per_unit": 360},
+        )
+        self.unit_tray, _ = PackagingUnit.objects.get_or_create(
+            name=PackagingUnitType.TRAY,
+            defaults={"eggs_per_unit": 30},
+        )
+        self.product_white = Product.objects.create(
+            product_code="EGG-W-L-PO",
+            name="Fresh White Eggs Large",
+            size=EggSize.LARGE,
+            egg_type=EggType.WHITE,
+            is_active=True,
+        )
+        self.product_brown = Product.objects.create(
+            product_code="EGG-B-M-PO",
+            name="Fresh Brown Eggs Medium",
+            size=EggSize.MEDIUM,
+            egg_type=EggType.BROWN,
+            is_active=True,
+        )
+
+    def _auth_headers(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_create_purchase_order_with_multiple_items_and_calculations(self):
+        """Verify PO creation, multi-item line totals, conversions, VAT and grand totals."""
+        payload = {
+            "supplier_id": str(self.supplier.id),
+            "warehouse_id": str(self.warehouse.id),
+            "purchase_date": str(timezone.localdate()),
+            "discount": "20.00",
+            "vat_rate": "15.00",
+            "notes": "Urgent procurement for weekend stock",
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "packaging_unit_id": str(self.unit_crate.id),
+                    "quantity": 10,
+                    "unit_price": "120.00",
+                    "discount": "50.00",
+                    "vat_rate": "15.00",
+                },
+                {
+                    "product_id": str(self.product_brown.id),
+                    "packaging_unit_id": str(self.unit_tray.id),
+                    "quantity": 20,
+                    "unit_price": "15.00",
+                    "discount": "0.00",
+                    "vat_rate": "15.00",
+                },
+            ],
+        }
+
+        resp = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        data = resp.data
+
+        self.assertTrue(data["po_number"].startswith("PO-"))
+        self.assertEqual(data["status"], "DRAFT")
+        self.assertEqual(str(data["supplier"]), str(self.supplier.id))
+        self.assertEqual(str(data["warehouse"]), str(self.warehouse.id))
+
+        # Check line items:
+        # Item 1: 10 * 120 = 1200 - 50 = 1150.00, base_qty = 3600
+        item1 = next(i for i in data["items"] if str(i["product"]) == str(self.product_white.id))
+        self.assertEqual(Decimal(str(item1["subtotal"])), Decimal("1150.00"))
+        self.assertEqual(Decimal(str(item1["vat_amount"])), Decimal("172.50"))
+        self.assertEqual(Decimal(str(item1["total"])), Decimal("1322.50"))
+        self.assertEqual(item1["base_quantity"], 3600)
+
+        # Item 2: 20 * 15 = 300, base_qty = 600
+        item2 = next(i for i in data["items"] if str(i["product"]) == str(self.product_brown.id))
+        self.assertEqual(Decimal(str(item2["subtotal"])), Decimal("300.00"))
+        self.assertEqual(Decimal(str(item2["vat_amount"])), Decimal("45.00"))
+        self.assertEqual(Decimal(str(item2["total"])), Decimal("345.00"))
+        self.assertEqual(item2["base_quantity"], 600)
+
+        # Header totals: Subtotal = 1450.00, Discount = 20.00, Taxable = 1430.00, VAT (15%) = 214.50, Total = 1644.50
+        self.assertEqual(Decimal(str(data["subtotal"])), Decimal("1450.00"))
+        self.assertEqual(Decimal(str(data["discount"])), Decimal("20.00"))
+        self.assertEqual(Decimal(str(data["vat_amount"])), Decimal("214.50"))
+        self.assertEqual(Decimal(str(data["total_amount"])), Decimal("1644.50"))
+
+    def test_unique_po_number_collision_prevention(self):
+        """PO numbers must be unique, prefixed with PO-, and sequentially generated."""
+        po1 = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 5,
+                "unit_price": "100.00",
+            }],
+            created_by=self.owner,
+        )
+        po2 = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 5,
+                "unit_price": "100.00",
+            }],
+            created_by=self.owner,
+        )
+        self.assertNotEqual(po1.po_number, po2.po_number)
+        self.assertTrue(po1.po_number.startswith("PO-"))
+        self.assertTrue(po2.po_number.startswith("PO-"))
+
+    def test_draft_editing_and_recalculation(self):
+        """DRAFT purchase orders can be updated via PATCH and totals recompute."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 10,
+                "unit_price": "100.00",
+            }],
+            created_by=self.manager,
+        )
+        self.assertEqual(po.vat_rate, Decimal("5.00"))
+        self.assertEqual(po.total_amount, Decimal("1050.00"))
+
+        patch_payload = {
+            "notes": "Updated note",
+            "discount": "100.00",
+            "items": [{
+                "product_id": str(self.product_white.id),
+                "quantity": 20,
+                "unit_price": "100.00",
+                "discount": "0.00",
+                "vat_rate": "15.00",
+            }],
+        }
+        resp = self.client.patch(
+            f"/api/v1/purchases/{po.id}/",
+            data=json.dumps(patch_payload),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Gross = 2000, Header discount = 100 -> Taxable = 1900 -> VAT 15% = 285 -> Total = 2185.00
+        self.assertEqual(Decimal(str(resp.data["subtotal"])), Decimal("2000.00"))
+        self.assertEqual(Decimal(str(resp.data["discount"])), Decimal("100.00"))
+        self.assertEqual(Decimal(str(resp.data["vat_amount"])), Decimal("285.00"))
+        self.assertEqual(Decimal(str(resp.data["total_amount"])), Decimal("2185.00"))
+        self.assertEqual(resp.data["notes"], "Updated note")
+
+    def test_submission_and_approval_workflow(self):
+        """Test DRAFT -> SUBMITTED -> APPROVED lifecycle."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 10,
+                "unit_price": "100.00",
+            }],
+            created_by=self.accountant,
+        )
+        self.assertEqual(po.status, PurchaseOrderStatus.DRAFT)
+
+        # 1. Submit
+        resp = self.client.post(
+            f"/api/v1/purchases/{po.id}/submit/",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "SUBMITTED")
+        self.assertEqual(resp.data["submitted_by"], self.accountant.id)
+
+        # 2. Approve by Owner
+        resp = self.client.post(
+            f"/api/v1/purchases/{po.id}/approve/",
+            **self._auth_headers(self.owner),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "APPROVED")
+        self.assertEqual(resp.data["approved_by"], self.owner.id)
+        self.assertIsNotNone(resp.data["approval_date"])
+
+    def test_cannot_edit_approved_purchase_order(self):
+        """Approved purchase orders are locked against modifications."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 10,
+                "unit_price": "100.00",
+            }],
+            created_by=self.manager,
+        )
+        submit_purchase_order(po, self.manager)
+        approve_purchase_order(po, self.owner)
+
+        resp = self.client.patch(
+            f"/api/v1/purchases/{po.id}/",
+            data=json.dumps({"notes": "Attempt hack on approved order"}),
+            content_type="application/json",
+            **self._auth_headers(self.owner),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Only DRAFT purchase orders can be modified", str(resp.data))
+
+    def test_accountant_cannot_approve_or_reject(self):
+        """Accountant role cannot approve or reject purchase orders."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 5,
+                "unit_price": "50.00",
+            }],
+            created_by=self.accountant,
+        )
+        submit_purchase_order(po, self.accountant)
+
+        # Attempt approve
+        resp_approve = self.client.post(
+            f"/api/v1/purchases/{po.id}/approve/",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp_approve.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Attempt reject
+        resp_reject = self.client.post(
+            f"/api/v1/purchases/{po.id}/reject/",
+            data=json.dumps({"rejection_reason": "Price too high"}),
+            content_type="application/json",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp_reject.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_warehouse_role_restrictions(self):
+        """Warehouse cannot create or approve, and can only see approved orders."""
+        # Warehouse attempt create -> 403
+        resp_create = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{"product_id": str(self.product_white.id), "quantity": 1, "unit_price": "10.00"}],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.warehouse_user),
+        )
+        self.assertEqual(resp_create.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Create draft and approved orders
+        draft_po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{"product_id": self.product_white.id, "quantity": 10, "unit_price": "10.00"}],
+            created_by=self.manager,
+        )
+        approved_po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{"product_id": self.product_brown.id, "quantity": 20, "unit_price": "15.00"}],
+            created_by=self.manager,
+        )
+        submit_purchase_order(approved_po, self.manager)
+        approve_purchase_order(approved_po, self.owner)
+
+        # Warehouse lists orders -> should only contain approved_po, NOT draft_po
+        resp_list = self.client.get(
+            "/api/v1/purchases/",
+            **self._auth_headers(self.warehouse_user),
+        )
+        self.assertEqual(resp_list.status_code, status.HTTP_200_OK)
+        results = resp_list.data.get("results") if isinstance(resp_list.data, dict) else resp_list.data
+        returned_ids = [item["id"] for item in results]
+        self.assertIn(str(approved_po.id), returned_ids)
+        self.assertNotIn(str(draft_po.id), returned_ids)
+
+    def test_salesman_completely_forbidden(self):
+        """Salesman has zero access to purchase management APIs."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{"product_id": self.product_white.id, "quantity": 10, "unit_price": "10.00"}],
+            created_by=self.manager,
+        )
+
+        resp_list = self.client.get("/api/v1/purchases/", **self._auth_headers(self.salesman))
+        self.assertEqual(resp_list.status_code, status.HTTP_403_FORBIDDEN)
+
+        resp_create = self.client.post("/api/v1/purchases/", data={}, **self._auth_headers(self.salesman))
+        self.assertEqual(resp_create.status_code, status.HTTP_403_FORBIDDEN)
+
+        resp_get = self.client.get(f"/api/v1/purchases/{po.id}/", **self._auth_headers(self.salesman))
+        self.assertEqual(resp_get.status_code, status.HTTP_403_FORBIDDEN)
+
+        resp_approve = self.client.post(f"/api/v1/purchases/{po.id}/approve/", **self._auth_headers(self.salesman))
+        self.assertEqual(resp_approve.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_rejection_workflow_with_reason(self):
+        """Rejection requires mandatory reason and sets audit trail."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{"product_id": self.product_white.id, "quantity": 10, "unit_price": "10.00"}],
+            created_by=self.manager,
+        )
+        submit_purchase_order(po, self.manager)
+
+        # Missing rejection reason -> 400
+        resp = self.client.post(
+            f"/api/v1/purchases/{po.id}/reject/",
+            data=json.dumps({"rejection_reason": ""}),
+            content_type="application/json",
+            **self._auth_headers(self.owner),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Valid rejection
+        resp = self.client.post(
+            f"/api/v1/purchases/{po.id}/reject/",
+            data=json.dumps({"rejection_reason": "Farm supplier prices higher than benchmark"}),
+            content_type="application/json",
+            **self._auth_headers(self.owner),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "REJECTED")
+        self.assertEqual(resp.data["rejected_by"], self.owner.id)
+        self.assertEqual(resp.data["rejection_reason"], "Farm supplier prices higher than benchmark")
+
+    def test_cancellation_workflow_with_reason(self):
+        """Cancellation requires mandatory reason and records audit trail."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{"product_id": self.product_white.id, "quantity": 10, "unit_price": "10.00"}],
+            created_by=self.manager,
+        )
+
+        resp = self.client.post(
+            f"/api/v1/purchases/{po.id}/cancel/",
+            data=json.dumps({"cancellation_reason": "Order duplicate entered by mistake"}),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "CANCELLED")
+        self.assertEqual(resp.data["cancelled_by"], self.manager.id)
+        self.assertEqual(resp.data["cancellation_reason"], "Order duplicate entered by mistake")
+
+        # Attempt to cancel an already cancelled order
+        resp_again = self.client.post(
+            f"/api/v1/purchases/{po.id}/cancel/",
+            data=json.dumps({"cancellation_reason": "Duplicate cancel"}),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_again.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_default_vat_is_5_percent_uae_and_preserves_historical_rates(self):
+        """New POs default to 5% UAE VAT; existing POs retain their saved VAT rates."""
+        historical_po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            vat_rate=Decimal("15.00"),
+            items_data=[{
+                "product_id": self.product_white.id,
+                "quantity": 10,
+                "unit_price": "100.00",
+            }],
+            created_by=self.owner,
+        )
+        self.assertEqual(historical_po.vat_rate, Decimal("15.00"))
+        self.assertEqual(historical_po.vat_amount, Decimal("150.00"))
+
+        payload = {
+            "supplier_id": str(self.supplier.id),
+            "warehouse_id": str(self.warehouse.id),
+            "items": [{
+                "product_id": str(self.product_white.id),
+                "quantity": 10,
+                "unit_price": "100.00",
+            }],
+        }
+        resp = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(resp.data["vat_rate"])), Decimal("5.00"))
+        self.assertEqual(Decimal(str(resp.data["vat_amount"])), Decimal("50.00"))
+        self.assertEqual(Decimal(str(resp.data["total_amount"])), Decimal("1050.00"))
+
+        # Confirm historical PO was not modified
+        historical_po.refresh_from_db()
+        self.assertEqual(historical_po.vat_rate, Decimal("15.00"))
+        self.assertEqual(historical_po.vat_amount, Decimal("150.00"))
+
+    def test_mixed_vat_rates_with_order_level_discount(self):
+        """Order-level discount is allocated proportionally across items with mixed VAT rates (e.g., 5% and 0%)."""
+        payload = {
+            "supplier_id": str(self.supplier.id),
+            "warehouse_id": str(self.warehouse.id),
+            "discount": "30.00",
+            "vat_rate": "5.00",
+            "items": [
+                {
+                    "product_id": str(self.product_white.id),
+                    "quantity": 2,
+                    "unit_price": "100.00",
+                    "vat_rate": "5.00",
+                },
+                {
+                    "product_id": str(self.product_brown.id),
+                    "quantity": 1,
+                    "unit_price": "100.00",
+                    "vat_rate": "0.00",
+                },
+            ],
+        }
+        resp = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        # Item 1: 200.00 -> proportional discount 20.00 -> taxable 180.00 * 5% = 9.00 VAT
+        # Item 2: 100.00 -> proportional discount 10.00 -> taxable 90.00 * 0% = 0.00 VAT
+        # Total subtotal = 300.00, discount = 30.00, taxable = 270.00, VAT = 9.00, total = 279.00
+        self.assertEqual(Decimal(str(resp.data["subtotal"])), Decimal("300.00"))
+        self.assertEqual(Decimal(str(resp.data["discount"])), Decimal("30.00"))
+        self.assertEqual(Decimal(str(resp.data["vat_amount"])), Decimal("9.00"))
+        self.assertEqual(Decimal(str(resp.data["total_amount"])), Decimal("279.00"))
+
+    def test_half_cent_rounding_round_half_up(self):
+        """Verify ROUND_HALF_UP precision on half-cent boundary (10.10 * 5% = 0.505 -> 0.51)."""
+        payload = {
+            "supplier_id": str(self.supplier.id),
+            "warehouse_id": str(self.warehouse.id),
+            "vat_rate": "5.00",
+            "items": [{
+                "product_id": str(self.product_white.id),
+                "quantity": 1,
+                "unit_price": "10.10",
+                "vat_rate": "5.00",
+            }],
+        }
+        resp = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(resp.data["vat_amount"])), Decimal("0.51"))
+        self.assertEqual(Decimal(str(resp.data["total_amount"])), Decimal("10.61"))
+
+    def test_excessive_order_and_line_discounts_rejected(self):
+        """Discounts exceeding line gross or order subtotal must return 400 Bad Request."""
+        # Line discount > gross
+        resp_line = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{
+                    "product_id": str(self.product_white.id),
+                    "quantity": 2,
+                    "unit_price": "50.00",
+                    "discount": "150.00",
+                }],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_line.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Order discount > subtotal
+        resp_order = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(self.warehouse.id),
+                "discount": "200.00",
+                "items": [{
+                    "product_id": str(self.product_white.id),
+                    "quantity": 2,
+                    "unit_price": "50.00",
+                }],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_order.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_empty_items_and_negative_quantity_or_price_rejected(self):
+        """Empty items list, negative quantity, and negative unit price must be rejected."""
+        resp_empty = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_empty.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp_neg_qty = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{
+                    "product_id": str(self.product_white.id),
+                    "quantity": -3,
+                    "unit_price": "50.00",
+                }],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_neg_qty.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp_neg_price = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{
+                    "product_id": str(self.product_white.id),
+                    "quantity": 3,
+                    "unit_price": "-10.00",
+                }],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_neg_price.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_inactive_supplier_and_warehouse_rejected(self):
+        """PO creation must reject inactive suppliers and inactive warehouses."""
+        inactive_sup = Supplier.objects.create(
+            supplier_code="SUP-INACT",
+            name="Inactive Farm",
+            is_active=False,
+        )
+        inactive_wh = Warehouse.objects.create(
+            name="Closed Depot",
+            location="Sharjah",
+            is_active=False,
+        )
+
+        resp_sup = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(inactive_sup.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [{"product_id": str(self.product_white.id), "quantity": 1, "unit_price": "10.00"}],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_sup.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp_wh = self.client.post(
+            "/api/v1/purchases/",
+            data=json.dumps({
+                "supplier_id": str(self.supplier.id),
+                "warehouse_id": str(inactive_wh.id),
+                "items": [{"product_id": str(self.product_white.id), "quantity": 1, "unit_price": "10.00"}],
+            }),
+            content_type="application/json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(resp_wh.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_patch_cannot_inject_approved_status(self):
+        """Attempting to inject status=APPROVED via PATCH must not transition the order."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[{"product_id": self.product_white.id, "quantity": 5, "unit_price": "10.00"}],
+            created_by=self.accountant,
+        )
+        resp = self.client.patch(
+            f"/api/v1/purchases/{po.id}/",
+            data=json.dumps({"status": "APPROVED", "notes": "Legit note update"}),
+            content_type="application/json",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["status"], "DRAFT")
+        po.refresh_from_db()
+        self.assertEqual(po.status, PurchaseOrderStatus.DRAFT)
+        self.assertIsNone(po.approved_by)
+
+    def test_purchase_list_filtering(self):
+        """Verify filtering by status, supplier, warehouse, date range, and search."""
+        other_sup = Supplier.objects.create(supplier_code="SUP-02", name="Emirates Hatchery", is_active=True)
+        other_wh = Warehouse.objects.create(name="Abu Dhabi Depot", location="Mussafah", is_active=True)
+        today = timezone.localdate()
+        yesterday = today - timedelta(days=1)
+
+        po1 = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            purchase_date=yesterday,
+            items_data=[{"product_id": self.product_white.id, "quantity": 5, "unit_price": "10.00"}],
+            created_by=self.manager,
+        )
+        po2 = create_purchase_order(
+            supplier_id=other_sup.id,
+            warehouse_id=other_wh.id,
+            purchase_date=today,
+            items_data=[{"product_id": self.product_brown.id, "quantity": 5, "unit_price": "20.00"}],
+            created_by=self.manager,
+        )
+        submit_purchase_order(po2, self.manager)
+
+        # Filter by status=SUBMITTED
+        r_status = self.client.get("/api/v1/purchases/?status=SUBMITTED", **self._auth_headers(self.manager))
+        self.assertEqual(r_status.status_code, status.HTTP_200_OK)
+        rows = r_status.data.get("results") if isinstance(r_status.data, dict) else r_status.data
+        self.assertEqual([r["id"] for r in rows], [str(po2.id)])
+
+        # Filter by supplier & warehouse
+        r_sup = self.client.get(f"/api/v1/purchases/?supplier={self.supplier.id}&warehouse={self.warehouse.id}", **self._auth_headers(self.manager))
+        rows_sup = r_sup.data.get("results") if isinstance(r_sup.data, dict) else r_sup.data
+        self.assertEqual([r["id"] for r in rows_sup], [str(po1.id)])
+
+        # Filter by date range (from_date=today)
+        r_date = self.client.get(f"/api/v1/purchases/?from_date={today}", **self._auth_headers(self.manager))
+        rows_date = r_date.data.get("results") if isinstance(r_date.data, dict) else r_date.data
+        self.assertEqual([r["id"] for r in rows_date], [str(po2.id)])
+
+        # Search by supplier name
+        r_search = self.client.get("/api/v1/purchases/?search=Emirates", **self._auth_headers(self.manager))
+        rows_search = r_search.data.get("results") if isinstance(r_search.data, dict) else r_search.data
+        self.assertEqual([r["id"] for r in rows_search], [str(po2.id)])
+
+

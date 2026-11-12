@@ -1662,5 +1662,215 @@ class DailyClosingStockItem(models.Model):
         return f"{self.product.name}: Expected {self.closing_stock}, Actual {self.actual_stock} (Diff: {self.difference})"
 
 
+# ===========================================================================
+# Day 8 / Phase 1: Purchase Orders & Procurement Workflow
+# ===========================================================================
+class PurchaseOrderStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    SUBMITTED = "SUBMITTED", _("Submitted")
+    APPROVED = "APPROVED", _("Approved")
+    PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED", _("Partially Received")
+    COMPLETED = "COMPLETED", _("Completed")
+    REJECTED = "REJECTED", _("Rejected")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class PurchaseOrder(models.Model):
+    """
+    Purchase Order for procurement from egg farms, hatcheries, packaging and feed suppliers.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    po_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders",
+        help_text=_("Supplier or egg farm"),
+    )
+    purchase_date = models.DateField(
+        default=timezone.localdate,
+        help_text=_("Date of PO creation or issuance"),
+    )
+    expected_delivery_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text=_("Target delivery date"),
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders",
+        help_text=_("Destination warehouse depot"),
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=PurchaseOrderStatus.choices,
+        default=PurchaseOrderStatus.DRAFT,
+        db_index=True,
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Sum of line items before tax and PO discount"),
+    )
+    discount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Overall PO discount amount"),
+    )
+    vat_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Configurable PO VAT percentage rate (e.g. 5.00%)"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated VAT total"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Net final PO payable amount"),
+    )
+    notes = models.TextField(blank=True, default="")
+
+    # Audit & Lifecycle Tracking
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_purchase_orders",
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="submitted_purchase_orders",
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_purchase_orders",
+    )
+    approval_date = models.DateTimeField(null=True, blank=True)
+    rejected_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="rejected_purchase_orders",
+    )
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.TextField(blank=True, default="")
+    cancelled_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="cancelled_purchase_orders",
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancellation_reason = models.TextField(blank=True, default="")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-purchase_date", "-created_at"]
+        verbose_name = _("Purchase Order")
+        verbose_name_plural = _("Purchase Orders")
+
+    def __str__(self):
+        return f"{self.po_number or 'PO-DRAFT'} - {self.supplier.name} ({self.get_status_display()})"
+
+
+class PurchaseOrderItem(models.Model):
+    """
+    Line item for a purchase order.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="purchase_order_items",
+    )
+    description = models.CharField(max_length=255, blank=True, default="")
+    quantity = models.PositiveIntegerField(
+        help_text=_("Count in specified packaging unit"),
+    )
+    base_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Total eggs/units converted to base unit"),
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="purchase_order_items",
+    )
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text=_("Purchase price per packaging unit"),
+    )
+    discount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Line discount amount"),
+    )
+    vat_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Applicable input VAT rate"),
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Quantity * unit_price - discount"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated line VAT amount"),
+    )
+    total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Line subtotal + line VAT"),
+    )
+
+    class Meta:
+        ordering = ["purchase_order", "id"]
+        verbose_name = _("Purchase Order Item")
+        verbose_name_plural = _("Purchase Order Items")
+
+    def __str__(self):
+        unit_str = self.packaging_unit.name if self.packaging_unit else "pcs"
+        return f"{self.quantity} {unit_str} of {self.product.name} (PO: {self.purchase_order.po_number})"
+
+
+
 
 

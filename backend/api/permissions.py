@@ -10,7 +10,7 @@ Enforces role boundaries at the API layer. Roles:
 """
 
 from rest_framework.permissions import BasePermission
-from .models import UserRole
+from .models import PurchaseOrderStatus, UserRole
 
 
 class BaseRolePermission(BasePermission):
@@ -552,6 +552,74 @@ class IsDailyClosingPermission(BaseRolePermission):
         if request.user.role == UserRole.SALESMAN:
             return obj.salesman_id == request.user.id
         return False
+
+
+# ===========================================================================
+# Phase 1: Purchase Order Permissions
+# ===========================================================================
+class IsPurchaseOrderPermission(BaseRolePermission):
+    """
+    Role-based permissions for Purchase Orders:
+      - OWNER: Full access.
+      - MANAGER: Full operational access (create, manage drafts, submit, approve, reject, cancel).
+      - ACCOUNTANT: Create and view purchase orders, manage drafts. Cannot approve or reject.
+      - WAREHOUSE: Read-only access to approved/active orders for warehouse intake. Cannot create, edit, or approve.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        # SALESMAN is strictly forbidden from all purchase operations
+        if request.user.role == UserRole.SALESMAN:
+            return False
+
+        # WAREHOUSE staff can only view (read-only)
+        if request.user.role == UserRole.WAREHOUSE:
+            return request.method in ("GET", "HEAD", "OPTIONS")
+
+        # OWNER, MANAGER, ACCOUNTANT can list, view, create
+        if request.method == "POST":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.user.role == UserRole.SALESMAN:
+            return False
+
+        if request.user.role == UserRole.WAREHOUSE:
+            # Warehouse can only view approved, partially received, or completed orders
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                return False
+            return obj.status in [
+                PurchaseOrderStatus.APPROVED,
+                PurchaseOrderStatus.PARTIALLY_RECEIVED,
+                PurchaseOrderStatus.COMPLETED,
+            ]
+
+        if request.user.role == UserRole.ACCOUNTANT:
+            # Accountants can view all; can edit/delete/submit drafts; cannot approve/reject
+            if request.method in ("GET", "HEAD", "OPTIONS"):
+                return True
+            if request.method in ("PUT", "PATCH", "DELETE"):
+                return obj.status == PurchaseOrderStatus.DRAFT
+            if request.method == "POST":
+                action = getattr(view, "action", None)
+                if action in ("submit", "cancel") and obj.status == PurchaseOrderStatus.DRAFT:
+                    return True
+                return False
+            return False
+
+        if request.user.role in (UserRole.OWNER, UserRole.MANAGER):
+            return True
+
+        return False
+
 
 
 

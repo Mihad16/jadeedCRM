@@ -35,6 +35,9 @@ from .models import (
     PaymentStatus,
     Product,
     ProductPrice,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseOrderStatus,
     ReturnRequestStatus,
     SalesOrder,
     SalesOrderItem,
@@ -1297,6 +1300,149 @@ class DailyClosingReviewInputSerializer(serializers.Serializer):
 
 class DailyClosingReopenInputSerializer(serializers.Serializer):
     reason = serializers.CharField(required=True)
+
+
+# ===========================================================================
+# Phase 1: Purchase Order Serializers
+# ===========================================================================
+class PurchaseOrderItemSerializer(serializers.ModelSerializer):
+    """Line item representation for purchase orders."""
+
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    product_code = serializers.CharField(source='product.product_code', read_only=True)
+    packaging_unit_name = serializers.CharField(source='packaging_unit.name', read_only=True)
+    packaging_unit_display = serializers.CharField(source='packaging_unit.get_name_display', read_only=True)
+    eggs_per_unit = serializers.IntegerField(source='packaging_unit.eggs_per_unit', read_only=True)
+
+    class Meta:
+        model = PurchaseOrderItem
+        fields = [
+            'id',
+            'product',
+            'product_name',
+            'product_code',
+            'description',
+            'quantity',
+            'base_quantity',
+            'packaging_unit',
+            'packaging_unit_name',
+            'packaging_unit_display',
+            'eggs_per_unit',
+            'unit_price',
+            'discount',
+            'vat_rate',
+            'subtotal',
+            'vat_amount',
+            'total',
+        ]
+        read_only_fields = fields
+
+
+class PurchaseOrderSerializer(serializers.ModelSerializer):
+    """Full Purchase Order representation with supplier, warehouse, audit, and item details."""
+
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    supplier_code = serializers.CharField(source='supplier.supplier_code', read_only=True)
+    supplier_phone = serializers.CharField(source='supplier.phone', read_only=True)
+    supplier_email = serializers.CharField(source='supplier.email', read_only=True)
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    submitted_by_name = serializers.CharField(source='submitted_by.get_full_name', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
+    rejected_by_name = serializers.CharField(source='rejected_by.get_full_name', read_only=True)
+    cancelled_by_name = serializers.CharField(source='cancelled_by.get_full_name', read_only=True)
+    items = PurchaseOrderItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = PurchaseOrder
+        fields = [
+            'id',
+            'po_number',
+            'supplier',
+            'supplier_name',
+            'supplier_code',
+            'supplier_phone',
+            'supplier_email',
+            'warehouse',
+            'warehouse_name',
+            'purchase_date',
+            'expected_delivery_date',
+            'status',
+            'status_display',
+            'subtotal',
+            'discount',
+            'vat_rate',
+            'vat_amount',
+            'total_amount',
+            'notes',
+            'created_by',
+            'created_by_name',
+            'submitted_by',
+            'submitted_by_name',
+            'submitted_at',
+            'approved_by',
+            'approved_by_name',
+            'approval_date',
+            'rejected_by',
+            'rejected_by_name',
+            'rejected_at',
+            'rejection_reason',
+            'cancelled_by',
+            'cancelled_by_name',
+            'cancelled_at',
+            'cancellation_reason',
+            'items',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+class PurchaseOrderItemInputSerializer(serializers.Serializer):
+    product_id = serializers.UUIDField()
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    description = serializers.CharField(required=False, allow_blank=True, default='')
+    quantity = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.00'))
+    discount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=Decimal('0.00'))
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True)
+
+
+class PurchaseOrderCreateInputSerializer(serializers.Serializer):
+    supplier_id = serializers.UUIDField()
+    warehouse_id = serializers.UUIDField()
+    purchase_date = serializers.DateField(required=False)
+    expected_delivery_date = serializers.DateField(required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=Decimal('0.00'))
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal('5.00'))
+    notes = serializers.CharField(required=False, allow_blank=True, default='')
+    items = PurchaseOrderItemInputSerializer(many=True)
+
+    def validate_items(self, value):
+        if not value or len(value) == 0:
+            raise serializers.ValidationError("At least one purchase item is required.")
+        return value
+
+
+class PurchaseOrderUpdateInputSerializer(serializers.Serializer):
+    supplier_id = serializers.UUIDField(required=False)
+    warehouse_id = serializers.UUIDField(required=False)
+    purchase_date = serializers.DateField(required=False)
+    expected_delivery_date = serializers.DateField(required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = PurchaseOrderItemInputSerializer(many=True, required=False)
+
+
+class PurchaseOrderRejectInputSerializer(serializers.Serializer):
+    rejection_reason = serializers.CharField(min_length=3, max_length=1000)
+
+
+class PurchaseOrderCancelInputSerializer(serializers.Serializer):
+    cancellation_reason = serializers.CharField(min_length=3, max_length=1000)
+
 
 
 

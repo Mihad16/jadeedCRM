@@ -26,6 +26,7 @@ router.register(r"payments", views.PaymentViewSet, basename="payment")
 router.register(r"cash-handovers", views.CashHandoverViewSet, basename="cash-handover")
 router.register(r"expenses", views.ExpenseViewSet, basename="expense")
 router.register(r"daily-closings", views.DailyClosingViewSet, basename="daily-closing")
+router.register(r"purchases", views.PurchaseOrderViewSet, basename="purchase-order")
 
 urlpatterns = [
     # Day 1: Health check

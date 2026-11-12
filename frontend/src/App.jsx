@@ -12,6 +12,8 @@ import Dashboard from './pages/Dashboard'
 import UsersPage from './pages/UsersPage'
 import CustomersPage from './pages/CustomersPage'
 import SuppliersPage from './pages/SuppliersPage'
+import PurchaseOrdersPage from './pages/PurchaseOrdersPage'
+import CreatePurchaseOrderPage from './pages/CreatePurchaseOrderPage'
 import ProductsPage from './pages/ProductsPage'
 import InventoryDashboardPage from './pages/InventoryDashboardPage'
 import WarehouseStockPage from './pages/WarehouseStockPage'
@@ -59,6 +61,12 @@ export default function App() {
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT', 'WAREHOUSE']} />}>
                 <Route path="suppliers" element={<SuppliersPage />} />
+                <Route path="purchases" element={<PurchaseOrdersPage />} />
+              </Route>
+
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
+                <Route path="purchases/new" element={<CreatePurchaseOrderPage />} />
+                <Route path="purchases/:id/edit" element={<CreatePurchaseOrderPage />} />
               </Route>
 
               {/* Day 3: Egg Products Catalog & Pricing (Admin/Operations) */}

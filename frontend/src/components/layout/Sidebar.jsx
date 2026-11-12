@@ -24,6 +24,7 @@ import {
   Shield,
   Boxes,
   RotateCcw,
+  ShoppingBag,
   TrendingUp,
   DollarSign,
   FileCheck,
@@ -44,6 +45,12 @@ const ALL_NAV_SECTIONS = [
     items: [
       { to: '/customers', icon: Users, label: 'Customers', salesmanLabel: 'My Customers', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
       { to: '/suppliers', icon: Truck, label: 'Suppliers', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT', 'WAREHOUSE'] },
+    ],
+  },
+  {
+    label: 'Procurement',
+    items: [
+      { to: '/purchases', icon: ShoppingBag, label: 'Purchase Orders', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT', 'WAREHOUSE'] },
     ],
   },
   {
