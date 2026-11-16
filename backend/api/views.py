@@ -1003,13 +1003,15 @@ class StockAdjustmentView(APIView):
         movement = adjust_stock(
             product=product,
             warehouse=warehouse,
-            quantity=data["quantity"],
+            quantity=data.get("quantity"),
             packaging_unit=packaging_unit,
-            adjustment_type=data["adjustment_type"],
+            adjustment_type=data.get("adjustment_type"),
             reason=data["reason"],
             batch=batch,
             notes=data.get("notes", ""),
             created_by=request.user,
+            actual_quantity=data.get("actual_quantity"),
+            idempotency_key=data.get("idempotency_key"),
         )
 
         return Response(StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED)

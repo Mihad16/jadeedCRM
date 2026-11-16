@@ -357,44 +357,182 @@ def record_damage(
 def adjust_stock(
     product: Product,
     warehouse: Warehouse,
-    quantity: int,
-    packaging_unit: PackagingUnit | None,
-    adjustment_type: str,  # 'INCREASE' or 'DECREASE'
-    reason: str,
+    quantity: int | None = None,
+    packaging_unit: PackagingUnit | None = None,
+    adjustment_type: str | None = None,  # 'INCREASE' or 'DECREASE'
+    reason: str = "",
     batch: StockBatch | None = None,
     notes: str = "",
     created_by: User = None,
+    actual_quantity: int | None = None,
+    idempotency_key: str | None = None,
 ) -> StockMovement:
     """
-    Physical cycle-count audit adjustment.
+    Physical cycle-count audit adjustment & reconciliation.
     Restricted to OWNER and MANAGER roles.
+    Supports two operating modes:
+      1. Physical Count Reconciliation (actual_quantity provided):
+         Calculates current system stock dynamically, locks the location,
+         determines the exact delta, records previous, actual, and difference
+         counts, and prevents duplicate submissions.
+      2. Direct Differential Adjustment (quantity & adjustment_type provided):
+         Classic cycle count increase/decrease.
     """
     if not reason or not reason.strip():
         raise ValidationError({"reason": "Audit justification reason is required for adjustments."})
 
-    base_quantity = calculate_base_quantity(quantity, packaging_unit)
     wh_loc = StockLocation.get_warehouse_location(warehouse)
     external_loc = StockLocation.get_external_location()
 
     with transaction.atomic():
+        # Row-level lock on warehouse location to prevent race conditions during recount
+        locked_loc = StockLocation.objects.select_for_update().get(id=wh_loc.id)
+
+        # Idempotency duplicate check: if key is provided, return recent existing movement
+        if idempotency_key and idempotency_key.strip():
+            key_tag = f"[Key: {idempotency_key.strip()}]"
+            existing = (
+                StockMovement.objects.filter(
+                    destination_location__in=[locked_loc, external_loc],
+                    source_location__in=[locked_loc, external_loc],
+                    product=product,
+                    movement_type=MovementType.ADJUSTMENT,
+                    notes__contains=key_tag,
+                )
+                .order_by("-created_at")
+                .first()
+            )
+            if existing:
+                return existing
+
+        current_balance_eggs = get_location_balance(locked_loc, product=product, batch=batch)
+
+        # -------------------------------------------------------------------
+        # Mode 1: Physical Stock Reconciliation
+        # -------------------------------------------------------------------
+        if actual_quantity is not None:
+            actual_qty_int = int(actual_quantity)
+            if actual_qty_int < 0:
+                raise ValidationError({"actual_quantity": "Actual physical quantity cannot be negative."})
+
+            eggs_per_unit = packaging_unit.eggs_per_unit if packaging_unit else 1
+            unit_display = packaging_unit.get_name_display() if packaging_unit else "Pieces"
+            target_eggs = actual_qty_int * eggs_per_unit
+            diff_eggs = target_eggs - current_balance_eggs
+
+            if diff_eggs == 0:
+                raise ValidationError(
+                    {
+                        "actual_quantity": (
+                            f"Actual physical quantity ({actual_qty_int} {unit_display}) matches current system stock "
+                            f"({current_balance_eggs // eggs_per_unit} {unit_display} / {current_balance_eggs} eggs). "
+                            f"No adjustment needed."
+                        )
+                    }
+                )
+
+            if diff_eggs > 0:
+                calc_adj_type = "INCREASE"
+                src = external_loc
+                dst = locked_loc
+                delta_eggs = diff_eggs
+            else:
+                calc_adj_type = "DECREASE"
+                src = locked_loc
+                dst = external_loc
+                delta_eggs = abs(diff_eggs)
+
+                if current_balance_eggs < delta_eggs:
+                    raise ValidationError(
+                        {
+                            "actual_quantity": (
+                                f"Adjustment would result in negative stock. "
+                                f"Current warehouse stock is {current_balance_eggs} eggs."
+                            )
+                        }
+                    )
+
+            # Determine unit representation for movement record
+            if delta_eggs % eggs_per_unit == 0:
+                adj_unit_qty = delta_eggs // eggs_per_unit
+                adj_packaging_unit = packaging_unit
+            else:
+                adj_unit_qty = delta_eggs
+                adj_packaging_unit = None
+
+            # Structured audit note
+            prev_units = current_balance_eggs // eggs_per_unit
+            prev_rem = current_balance_eggs % eggs_per_unit
+            prev_str = f"{prev_units} {unit_display}" + (f" + {prev_rem} eggs" if prev_rem else "")
+
+            diff_units = diff_eggs // eggs_per_unit
+            diff_rem = abs(diff_eggs) % eggs_per_unit
+            diff_sign = "+" if diff_eggs > 0 else "-"
+            diff_str = f"{diff_sign}{abs(diff_units)} {unit_display}" + (f" {diff_sign}{diff_rem} eggs" if diff_rem else "")
+
+            clean_key = idempotency_key.strip() if idempotency_key else ""
+            ref_num = f"ADJ-{clean_key[:12].upper()}" if clean_key else f"ADJ-{str(uuid.uuid4())[:8].upper()}"
+
+            audit_notes = (
+                f"[Physical Count Reconciliation] "
+                f"System: {prev_str} ({current_balance_eggs} eggs) -> "
+                f"Actual: {actual_qty_int} {unit_display} ({target_eggs} eggs) | "
+                f"Diff: {diff_str} ({diff_eggs:+d} eggs) | "
+                f"Reason: {reason.strip()}."
+            )
+            if notes and notes.strip():
+                audit_notes += f" Notes: {notes.strip()}."
+            if clean_key:
+                audit_notes += f" [Key: {clean_key}]"
+
+            movement = StockMovement.objects.create(
+                product=product,
+                batch=batch,
+                source_location=src,
+                destination_location=dst,
+                movement_type=MovementType.ADJUSTMENT,
+                quantity=adj_unit_qty,
+                packaging_unit=adj_packaging_unit,
+                base_quantity=delta_eggs,
+                reference_number=ref_num,
+                notes=audit_notes,
+                created_by=created_by,
+            )
+            return movement
+
+        # -------------------------------------------------------------------
+        # Mode 2: Direct Differential Adjustment
+        # -------------------------------------------------------------------
+        if quantity is None or quantity <= 0:
+            raise ValidationError({"quantity": "Quantity must be greater than zero for differential adjustments."})
+
+        base_quantity = calculate_base_quantity(quantity, packaging_unit)
+
         if adjustment_type == "INCREASE":
             src = external_loc
-            dst = wh_loc
+            dst = locked_loc
         elif adjustment_type == "DECREASE":
-            src = wh_loc
+            src = locked_loc
             dst = external_loc
-            available = get_available_stock(wh_loc, product=product, batch=batch)
-            if available < base_quantity:
+            if current_balance_eggs < base_quantity:
                 raise ValidationError(
                     {
                         "non_field_errors": [
                             f"Cannot perform negative adjustment exceeding warehouse stock. "
-                            f"Available: {available} eggs, Adjustment: {base_quantity} eggs."
+                            f"Available: {current_balance_eggs} eggs, Adjustment: {base_quantity} eggs."
                         ]
                     }
                 )
         else:
             raise ValidationError({"adjustment_type": "Must be either 'INCREASE' or 'DECREASE'."})
+
+        clean_key = idempotency_key.strip() if idempotency_key else ""
+        ref_num = f"ADJ-{clean_key[:12].upper()}" if clean_key else f"ADJ-{str(uuid.uuid4())[:8].upper()}"
+        audit_notes = f"Stock Audit Adjustment ({adjustment_type}): {reason.strip()}."
+        if notes and notes.strip():
+            audit_notes += f" {notes.strip()}."
+        if clean_key:
+            audit_notes += f" [Key: {clean_key}]"
 
         movement = StockMovement.objects.create(
             product=product,
@@ -405,8 +543,8 @@ def adjust_stock(
             quantity=quantity,
             packaging_unit=packaging_unit,
             base_quantity=base_quantity,
-            reference_number=f"ADJ-{str(uuid.uuid4())[:8]}",
-            notes=f"Stock Audit Adjustment ({adjustment_type}): {reason}. {notes}".strip(),
+            reference_number=ref_num,
+            notes=audit_notes,
             created_by=created_by,
         )
         return movement

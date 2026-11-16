@@ -778,16 +778,29 @@ class DamageRecordInputSerializer(serializers.Serializer):
 
 
 class StockAdjustmentInputSerializer(serializers.Serializer):
-    """Input validation for audit cycle count adjustments."""
+    """Input validation for audit cycle count adjustments and physical count reconciliation."""
 
     warehouse_id = serializers.UUIDField()
     product_id = serializers.UUIDField()
     batch_id = serializers.UUIDField(required=False, allow_null=True)
-    quantity = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    actual_quantity = serializers.IntegerField(min_value=0, required=False, allow_null=True)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
-    adjustment_type = serializers.ChoiceField(choices=['INCREASE', 'DECREASE'])
+    adjustment_type = serializers.ChoiceField(choices=['INCREASE', 'DECREASE'], required=False, allow_null=True)
     reason = serializers.CharField(max_length=255)
     notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if attrs.get("actual_quantity") is None and attrs.get("quantity") is None:
+            raise serializers.ValidationError(
+                "Either 'actual_quantity' (for physical count reconciliation) or 'quantity' (for differential adjustment) is required."
+            )
+        if attrs.get("actual_quantity") is None and not attrs.get("adjustment_type"):
+            raise serializers.ValidationError(
+                {"adjustment_type": "Adjustment type ('INCREASE' or 'DECREASE') is required when entering differential quantity."}
+            )
+        return attrs
 
 
 # ===========================================================================

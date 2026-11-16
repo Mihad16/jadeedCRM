@@ -1790,6 +1790,176 @@ class InventoryAndStockManagementAPITestCase(TestCase):
         data = alert_resp.json()
         self.assertTrue(any(p["product_id"] == str(self.product_white.id) for p in data))
 
+    def test_physical_stock_reconciliation_decrease(self):
+        """14. Physical stock reconciliation: Decrease from 500 trays to 480 trays."""
+        # 1. Initial intake of 500 trays (15,000 eggs)
+        receive_stock(
+            product=self.product_white,
+            warehouse=self.wh_central,
+            batch_number="BATCH-RECON-01",
+            quantity=500,
+            packaging_unit=self.tray,
+            created_by=self.warehouse_user,
+        )
+        wh_loc = StockLocation.get_warehouse_location(self.wh_central)
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 15000)
+
+        # 2. Manager adjusts stock based on physical count of 480 trays
+        resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": 480,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Physical count audit discrepancy (stacking damage found)",
+                "notes": "Verified by inventory auditor",
+                "idempotency_key": "TEST-RECON-KEY-001",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        data = resp.json()
+
+        # 3. Verify movement details
+        self.assertEqual(data["movement_type"], "ADJUSTMENT")
+        self.assertEqual(data["quantity"], 20)  # Difference is 20 trays
+        self.assertEqual(data["base_quantity"], 600)  # 20 * 30 eggs
+        self.assertIn("[Physical Count Reconciliation]", data["notes"])
+        self.assertIn("System: 500 Tray (15000 eggs)", data["notes"])
+        self.assertIn("Actual: 480 Tray (14400 eggs)", data["notes"])
+        self.assertIn("Diff: -20 Tray (-600 eggs)", data["notes"])
+
+        # 4. Verify balance is exactly 480 trays (14,400 eggs)
+        new_balance = get_location_balance(wh_loc, self.product_white)
+        self.assertEqual(new_balance, 14400)
+        self.assertEqual(new_balance // 30, 480)
+
+    def test_physical_stock_reconciliation_increase(self):
+        """15. Physical stock reconciliation: Increase from 480 trays to 510 trays."""
+        wh_loc = StockLocation.get_warehouse_location(self.wh_central)
+        receive_stock(
+            product=self.product_white,
+            warehouse=self.wh_central,
+            batch_number="BATCH-RECON-02",
+            quantity=480,
+            packaging_unit=self.tray,
+            created_by=self.warehouse_user,
+        )
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 14400)
+
+        # Owner reconciles count up to 510 trays (+30 trays / +900 eggs)
+        resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": 510,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Found unrecorded carton stack in back cold room",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.json()["base_quantity"], 900)
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 15300)
+
+    def test_physical_stock_reconciliation_validation_and_idempotency(self):
+        """16. Validation: Zero difference, negative actual, duplicate submission protection."""
+        wh_loc = StockLocation.get_warehouse_location(self.wh_central)
+        receive_stock(
+            product=self.product_white,
+            warehouse=self.wh_central,
+            batch_number="BATCH-VAL-01",
+            quantity=100,
+            packaging_unit=self.tray,
+            created_by=self.warehouse_user,
+        )
+
+        # Attempting zero difference
+        zero_diff_resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": 100,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Checking zero diff",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(zero_diff_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("actual_quantity", zero_diff_resp.json())
+
+        # Attempting negative actual quantity
+        neg_resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": -5,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Invalid negative count",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(neg_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Non-manager (Salesman / Warehouse) forbidden
+        salesman_resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": 90,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Salesman attempt",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
+        )
+        self.assertEqual(salesman_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Idempotency duplicate submission
+        key = "IDEM-TEST-123456"
+        first_resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": 95,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Idempotent recount",
+                "idempotency_key": key,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(first_resp.status_code, status.HTTP_201_CREATED)
+        first_id = first_resp.json()["id"]
+
+        # Duplicate submit with identical key returns existing movement without changing balance
+        second_resp = self.client.post(
+            "/api/v1/inventory/adjust/",
+            data=json.dumps({
+                "warehouse_id": str(self.wh_central.id),
+                "product_id": str(self.product_white.id),
+                "actual_quantity": 95,
+                "packaging_unit_id": str(self.tray.id),
+                "reason": "Idempotent recount duplicate",
+                "idempotency_key": key,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(second_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second_resp.json()["id"], first_id)
+        self.assertEqual(get_location_balance(wh_loc, self.product_white), 95 * 30)
+
 
 class Day5SalesWorkflowTests(TestCase):
     """
