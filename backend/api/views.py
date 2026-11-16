@@ -11,14 +11,17 @@ Includes:
 
 import datetime
 from decimal import Decimal
+import mimetypes
+from pathlib import Path
 import django
 from django.conf import settings
 from django.db import connection, models
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
@@ -196,6 +199,7 @@ from .closing_service import (
 )
 from .finance_service import get_finance_overview_data
 from .bill_service import create_bill, record_bill_payment
+from .pdf_service import generate_bill_pdf, generate_purchase_order_pdf
 from .purchase_service import (
     approve_purchase_order,
     cancel_purchase_order,
@@ -2327,6 +2331,18 @@ class PurchaseOrderViewSet(viewsets.ModelViewSet):
         )
         return Response(self.get_serializer(cancelled).data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=["get"], url_path="pdf")
+    def pdf(self, request, pk=None):
+        """
+        Generate and download a professional A4 Purchase Order PDF with UAE VAT breakdown.
+        """
+        po = self.get_object()
+        pdf_bytes = generate_purchase_order_pdf(po)
+        filename = f"{po.po_number or 'PO'}.pdf"
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
 
 class BillViewSet(viewsets.ModelViewSet):
     """
@@ -2335,6 +2351,7 @@ class BillViewSet(viewsets.ModelViewSet):
 
     serializer_class = BillSerializer
     permission_classes = [IsBillPermission]
+    parser_classes = [JSONParser, FormParser, MultiPartParser]
 
     def get_queryset(self):
         qs = (
@@ -2459,6 +2476,44 @@ class BillViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_200_OK,
         )
+
+    @action(detail=True, methods=["get"], url_path="pdf")
+    def pdf(self, request, pk=None):
+        """
+        Generate and download a professional A4 Vendor Bill PDF.
+        """
+        bill = self.get_object()
+        pdf_bytes = generate_bill_pdf(bill)
+        filename = f"{bill.bill_number}.pdf"
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=True, methods=["get"], url_path="attachment")
+    def attachment(self, request, pk=None):
+        """
+        Download the original physical supplier invoice or receipt attachment.
+        """
+        bill = self.get_object()
+        if not bill.attachment:
+            return Response(
+                {"error": "No physical invoice attachment uploaded for this bill."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            content_type, _ = mimetypes.guess_type(bill.attachment.name)
+            filename = Path(bill.attachment.name).name
+            response = FileResponse(
+                bill.attachment.open("rb"),
+                content_type=content_type or "application/octet-stream",
+            )
+            response["Content-Disposition"] = f'attachment; filename="{filename}"'
+            return response
+        except FileNotFoundError:
+            return Response(
+                {"error": "Attachment file could not be found on storage."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
 
 

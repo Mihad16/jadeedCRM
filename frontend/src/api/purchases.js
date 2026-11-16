@@ -80,4 +80,15 @@ export const purchaseApi = {
     })
     return response.data
   },
+
+  /**
+   * Download Purchase Order PDF.
+   * Returns a Blob for file download.
+   */
+  async downloadPurchasePdf(id) {
+    const response = await api.get(`/purchases/${id}/pdf/`, {
+      responseType: 'blob',
+    })
+    return response.data
+  },
 }

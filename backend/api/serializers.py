@@ -1568,6 +1568,18 @@ class BillCreateInputSerializer(serializers.Serializer):
     goods_receipt_id = serializers.UUIDField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
 
+    def to_internal_value(self, data):
+        # Convert empty strings for optional/nullable fields to None (common in FormData/multipart)
+        if hasattr(data, "copy"):
+            data = data.copy()
+        elif isinstance(data, dict):
+            data = dict(data)
+
+        for field in ["supplier_id", "due_date", "purchase_order_id", "goods_receipt_id", "bill_date"]:
+            if field in data and data[field] == "":
+                data[field] = None
+        return super().to_internal_value(data)
+
 
 
 

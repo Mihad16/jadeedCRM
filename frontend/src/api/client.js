@@ -25,6 +25,11 @@ function getCookie(name) {
 // ---------------------------------------------------------------------------
 api.interceptors.request.use(
   (config) => {
+    // When sending FormData, let the browser/Axios set the multipart boundary automatically
+    if (config.data instanceof FormData) {
+      delete config.headers['Content-Type']
+    }
+
     const token = localStorage.getItem('access_token')
     if (token) {
       config.headers.Authorization = `Bearer ${token}`

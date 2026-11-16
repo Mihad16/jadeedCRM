@@ -36,6 +36,7 @@ import {
   Send,
   Edit,
   ShieldAlert,
+  Download,
 } from 'lucide-react'
 
 const STATUS_CONFIG = {
@@ -101,10 +102,33 @@ export default function PurchaseOrdersPage() {
   const [cancellationReason, setCancellationReason] = useState('')
   const [actionLoading, setActionLoading] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [downloadingPoId, setDownloadingPoId] = useState(null)
+  const [downloadError, setDownloadError] = useState('')
 
   // Salesmen are strictly denied
   const canCreate = isOwner || isManager || isAccountant
   const canApprove = isOwner || isManager
+
+  const handleDownloadPdf = async (poId, poNumber) => {
+    try {
+      setDownloadingPoId(poId)
+      setDownloadError('')
+      const blob = await purchaseApi.downloadPurchasePdf(poId)
+      const url = window.URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${poNumber || 'purchase-order'}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.URL.revokeObjectURL(url)
+    } catch (err) {
+      console.error('Failed to download PO PDF:', err)
+      setDownloadError('Failed to generate or download Purchase Order PDF.')
+    } finally {
+      setDownloadingPoId(null)
+    }
+  }
 
   // Fetch orders
   const loadOrders = useCallback(async () => {
@@ -298,6 +322,16 @@ export default function PurchaseOrdersPage() {
         </div>
       )}
 
+      {downloadError && (
+        <div className="p-4 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-lg flex items-center justify-between text-sm">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={18} />
+            <span>{downloadError}</span>
+          </div>
+          <button onClick={() => setDownloadError('')}><X size={16} /></button>
+        </div>
+      )}
+
       {successMessage && (
         <div className="p-4 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-lg flex items-center justify-between text-sm">
           <div className="flex items-center gap-2">
@@ -473,13 +507,27 @@ export default function PurchaseOrdersPage() {
                         {Number(po.total_amount).toLocaleString('en-US', { minimumFractionDigits: 2 })} AED
                       </td>
                       <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={() => setSelectedOrder(po)}
-                          className="p-1.5 text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700"
-                          title="View Details"
-                        >
-                          <Eye size={18} />
-                        </button>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() => setSelectedOrder(po)}
+                            className="p-1.5 text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                            title="View Details"
+                          >
+                            <Eye size={17} />
+                          </button>
+                          <button
+                            onClick={() => handleDownloadPdf(po.id, po.po_number)}
+                            disabled={downloadingPoId === po.id}
+                            className="p-1.5 text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition disabled:opacity-50"
+                            title="Download PO PDF"
+                          >
+                            {downloadingPoId === po.id ? (
+                              <Loader2 size={17} className="animate-spin text-emerald-600" />
+                            ) : (
+                              <Download size={17} />
+                            )}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
@@ -521,12 +569,27 @@ export default function PurchaseOrdersPage() {
                   </p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedOrder(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg"
-              >
-                <X size={20} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleDownloadPdf(selectedOrder.id, selectedOrder.po_number)}
+                  disabled={downloadingPoId === selectedOrder.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-semibold transition disabled:opacity-50"
+                  title="Download Purchase Order PDF"
+                >
+                  {downloadingPoId === selectedOrder.id ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}
+                  <span>Download PDF</span>
+                </button>
+                <button
+                  onClick={() => setSelectedOrder(null)}
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg"
+                >
+                  <X size={20} />
+                </button>
+              </div>
             </div>
 
             {/* Modal Body */}

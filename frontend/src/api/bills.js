@@ -23,13 +23,19 @@ export const billsApi = {
   },
 
   /**
-   * Create a new vendor bill. Supports FormData for file upload.
+   * Create a new vendor bill. Supports FormData (for attachments) or JSON object.
+   * Does NOT manually override Content-Type so Axios/browser sets boundary automatically.
    */
-  createBill: async (formData) => {
-    const config = formData instanceof FormData
-      ? { headers: { 'Content-Type': 'multipart/form-data' } }
-      : {}
-    const response = await api.post('/bills/', formData, config)
+  createBill: async (data) => {
+    const response = await api.post('/bills/', data)
+    return response.data
+  },
+
+  /**
+   * Update an existing bill. Supports FormData (for attachments) or JSON object.
+   */
+  updateBill: async (id, data) => {
+    const response = await api.patch(`/bills/${id}/`, data)
     return response.data
   },
 
@@ -40,6 +46,28 @@ export const billsApi = {
    */
   payBill: async (id, paymentData) => {
     const response = await api.post(`/bills/${id}/pay/`, paymentData)
+    return response.data
+  },
+
+  /**
+   * Download Vendor Bill PDF.
+   * Returns a Blob for file download.
+   */
+  downloadBillPdf: async (id) => {
+    const response = await api.get(`/bills/${id}/pdf/`, {
+      responseType: 'blob',
+    })
+    return response.data
+  },
+
+  /**
+   * Download the original physical supplier invoice or receipt attachment.
+   * Returns a Blob for file download.
+   */
+  downloadAttachment: async (id) => {
+    const response = await api.get(`/bills/${id}/attachment/`, {
+      responseType: 'blob',
+    })
     return response.data
   },
 

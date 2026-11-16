@@ -42,6 +42,8 @@ import {
   ChevronUp,
   X,
   ExternalLink,
+  Download,
+  Paperclip,
 } from 'lucide-react'
 
 const BILL_CATEGORIES = [
@@ -99,6 +101,58 @@ export default function BillsPage() {
   const [selectedBillForPay, setSelectedBillForPay] = useState(null)
   const [expandedBillId, setExpandedBillId] = useState(null)
   const [submitting, setSubmitting] = useState(false)
+  const [downloadingBillId, setDownloadingBillId] = useState(null)
+  const [downloadingAttId, setDownloadingAttId] = useState(null)
+  const [downloadError, setDownloadError] = useState('')
+
+  const handleDownloadPdf = async (billId, billNumber) => {
+    try {
+      setDownloadingBillId(billId)
+      setDownloadError('')
+      const blob = await billsApi.downloadBillPdf(billId)
+      const url = window.URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${billNumber || 'vendor-bill'}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.URL.revokeObjectURL(url)
+    } catch (err) {
+      console.error('Failed to download Bill PDF:', err)
+      setDownloadError('Failed to generate or download Vendor Bill PDF.')
+    } finally {
+      setDownloadingBillId(null)
+    }
+  }
+
+  const handleDownloadAttachment = async (billId, billNumber, attachmentUrl) => {
+    try {
+      setDownloadingAttId(billId)
+      setDownloadError('')
+      const blob = await billsApi.downloadAttachment(billId)
+      let ext = 'pdf'
+      if (attachmentUrl) {
+        const parts = attachmentUrl.split('.')
+        if (parts.length > 1) {
+          ext = parts.pop().split('?')[0].split('#')[0] || 'pdf'
+        }
+      }
+      const url = window.URL.createObjectURL(new Blob([blob]))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${billNumber}_invoice.${ext}`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.URL.revokeObjectURL(url)
+    } catch (err) {
+      console.error('Failed to download invoice attachment:', err)
+      setDownloadError('Failed to download original supplier invoice attachment.')
+    } finally {
+      setDownloadingAttId(null)
+    }
+  }
 
   // Create Bill Form State
   const [newBill, setNewBill] = useState({
@@ -218,21 +272,39 @@ export default function BillsPage() {
       setSubmitting(true)
       setErrorMessage('')
       
-      const formData = new FormData()
-      formData.append('category', newBill.category)
-      formData.append('vendor_name', newBill.vendor_name.trim())
-      if (newBill.supplier_id) formData.append('supplier_id', newBill.supplier_id)
-      if (newBill.vendor_trn.trim()) formData.append('vendor_trn', newBill.vendor_trn.trim())
-      formData.append('bill_date', newBill.bill_date)
-      if (newBill.due_date) formData.append('due_date', newBill.due_date)
-      if (newBill.description.trim()) formData.append('description', newBill.description.trim())
-      formData.append('amount_before_vat', newBill.amount_before_vat)
-      formData.append('vat_rate', newBill.vat_rate || '5.00')
-      if (newBill.purchase_order_id) formData.append('purchase_order_id', newBill.purchase_order_id)
-      if (newBill.notes.trim()) formData.append('notes', newBill.notes.trim())
-      if (newBill.attachment) formData.append('attachment', newBill.attachment)
+      let payload
+      if (newBill.attachment) {
+        const formData = new FormData()
+        formData.append('category', newBill.category)
+        formData.append('vendor_name', newBill.vendor_name.trim())
+        if (newBill.supplier_id) formData.append('supplier_id', newBill.supplier_id)
+        if (newBill.vendor_trn.trim()) formData.append('vendor_trn', newBill.vendor_trn.trim())
+        formData.append('bill_date', newBill.bill_date)
+        if (newBill.due_date) formData.append('due_date', newBill.due_date)
+        if (newBill.description.trim()) formData.append('description', newBill.description.trim())
+        formData.append('amount_before_vat', newBill.amount_before_vat)
+        formData.append('vat_rate', newBill.vat_rate || '5.00')
+        if (newBill.purchase_order_id) formData.append('purchase_order_id', newBill.purchase_order_id)
+        if (newBill.notes.trim()) formData.append('notes', newBill.notes.trim())
+        formData.append('attachment', newBill.attachment)
+        payload = formData
+      } else {
+        payload = {
+          category: newBill.category,
+          vendor_name: newBill.vendor_name.trim(),
+          ...(newBill.supplier_id ? { supplier_id: newBill.supplier_id } : {}),
+          vendor_trn: newBill.vendor_trn.trim(),
+          bill_date: newBill.bill_date,
+          ...(newBill.due_date ? { due_date: newBill.due_date } : {}),
+          description: newBill.description.trim(),
+          amount_before_vat: newBill.amount_before_vat,
+          vat_rate: newBill.vat_rate || '5.00',
+          ...(newBill.purchase_order_id ? { purchase_order_id: newBill.purchase_order_id } : {}),
+          notes: newBill.notes.trim(),
+        }
+      }
 
-      await billsApi.createBill(formData)
+      await billsApi.createBill(payload)
       setSuccessMessage('Bill recorded successfully!')
       setIsCreateModalOpen(false)
       // Reset form
@@ -364,6 +436,21 @@ export default function BillsPage() {
             </div>
           </div>
           <button onClick={() => setErrorMessage('')} className="text-red-500 hover:text-red-700">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {downloadError && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 flex items-start justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Download Error</p>
+              <p>{downloadError}</p>
+            </div>
+          </div>
+          <button onClick={() => setDownloadError('')} className="text-red-500 hover:text-red-700">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -690,6 +777,36 @@ export default function BillsPage() {
                             </button>
                           )}
 
+                          {/* Download Bill PDF */}
+                          <button
+                            onClick={() => handleDownloadPdf(bill.id, bill.bill_number)}
+                            disabled={downloadingBillId === bill.id}
+                            className="p-1 text-slate-400 hover:text-indigo-600 border border-slate-200 rounded hover:bg-slate-50 transition disabled:opacity-50"
+                            title="Download Bill PDF"
+                          >
+                            {downloadingBillId === bill.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+
+                          {/* Download Original Attachment if available */}
+                          {bill.attachment && (
+                            <button
+                              onClick={() => handleDownloadAttachment(bill.id, bill.bill_number, bill.attachment)}
+                              disabled={downloadingAttId === bill.id}
+                              className="p-1 text-slate-400 hover:text-amber-600 border border-slate-200 rounded hover:bg-slate-50 transition disabled:opacity-50"
+                              title="Download Original Supplier Tax Invoice Attachment"
+                            >
+                              {downloadingAttId === bill.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                              ) : (
+                                <Paperclip className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+
                           {/* Expand details / payments */}
                           <button
                             onClick={() => setExpandedBillId(isExpanded ? null : bill.id)}
@@ -717,19 +834,49 @@ export default function BillsPage() {
 
         return (
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <div className="flex flex-wrap items-center justify-between border-b border-slate-200 pb-3 gap-2">
               <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-indigo-600" />
+                <FileText className="w-5 h-5 text-indigo-600 shrink-0" />
                 <h3 className="font-bold text-slate-800 text-sm">
                   Payment History & Details for Bill {expandedBill.bill_number} ({expandedBill.vendor_name})
                 </h3>
               </div>
-              <button
-                onClick={() => setExpandedBillId(null)}
-                className="text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleDownloadPdf(expandedBill.id, expandedBill.bill_number)}
+                  disabled={downloadingBillId === expandedBill.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition disabled:opacity-50"
+                  title="Download Generated Bill PDF"
+                >
+                  {downloadingBillId === expandedBill.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>Download Bill PDF</span>
+                </button>
+                {expandedBill.attachment && (
+                  <button
+                    onClick={() => handleDownloadAttachment(expandedBill.id, expandedBill.bill_number, expandedBill.attachment)}
+                    disabled={downloadingAttId === expandedBill.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-lg text-xs font-semibold transition disabled:opacity-50"
+                    title="Download Original Physical Supplier Tax Invoice File"
+                  >
+                    {downloadingAttId === expandedBill.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5" />
+                    )}
+                    <span>Original Invoice File</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => setExpandedBillId(null)}
+                  className="text-slate-400 hover:text-slate-600 p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs text-slate-600">

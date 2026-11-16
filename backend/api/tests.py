@@ -5794,3 +5794,313 @@ class BasicERPBillsAndFinanceAccuracyTests(TestCase):
         self.assertIn("total_outstanding", resp.data)
         self.assertIn("overdue_count", resp.data)
 
+    def test_11_create_bill_multipart_without_attachment(self):
+        """Creating a bill using multipart/form-data without an attachment succeeds with 201 Created."""
+        url_bills = "/api/v1/bills/"
+        data = {
+            "vendor_name": "Al Quoz Fleet Maintenance",
+            "category": "MAINTENANCE",
+            "amount_before_vat": "800.00",
+            "vat_rate": "5.00",
+            "supplier_id": "",
+            "due_date": "",
+            "description": "Oil change for delivery van 3",
+            "notes": "Regular service",
+        }
+        resp = self.client.post(
+            url_bills,
+            data,
+            format="multipart",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["vendor_name"], "Al Quoz Fleet Maintenance")
+        self.assertEqual(Decimal(str(resp.data["amount_before_vat"])), Decimal("800.00"))
+        self.assertEqual(Decimal(str(resp.data["vat_amount"])), Decimal("40.00"))
+        self.assertEqual(Decimal(str(resp.data["total_amount"])), Decimal("840.00"))
+        self.assertIsNone(resp.data["attachment"])
+
+    def test_12_create_bill_multipart_with_pdf_attachment(self):
+        """Creating a bill with a PDF attachment via multipart/form-data parses correctly and saves file."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        url_bills = "/api/v1/bills/"
+        pdf_file = SimpleUploadedFile(
+            "supplier_tax_invoice.pdf",
+            b"%PDF-1.4 test invoice content for audit",
+            content_type="application/pdf",
+        )
+        data = {
+            "vendor_name": "Emirates Gas",
+            "category": "UTILITIES",
+            "amount_before_vat": "1200.00",
+            "vat_rate": "5.00",
+            "vendor_trn": "100234567800003",
+            "description": "Forklift LPG refilling",
+            "attachment": pdf_file,
+        }
+        resp = self.client.post(
+            url_bills,
+            data,
+            format="multipart",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["vendor_name"], "Emirates Gas")
+        self.assertEqual(Decimal(str(resp.data["total_amount"])), Decimal("1260.00"))
+        self.assertIsNotNone(resp.data["attachment"])
+        self.assertIn("supplier_tax_invoice", resp.data["attachment"])
+
+        # Clean up uploaded file from storage
+        bill = Bill.objects.get(id=resp.data["id"])
+        if bill.attachment:
+            bill.attachment.delete(save=False)
+
+    def test_13_create_bill_multipart_with_image_attachment(self):
+        """Creating a bill with an image attachment (PNG/JPEG) via multipart/form-data succeeds."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        url_bills = "/api/v1/bills/"
+        png_file = SimpleUploadedFile(
+            "receipt_scan.png",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR dummy image bytes",
+            content_type="image/png",
+        )
+        data = {
+            "vendor_name": "Super Fast Printing Press",
+            "category": "PACKAGING",
+            "amount_before_vat": "450.00",
+            "vat_rate": "5.00",
+            "description": "Branded egg carton labels",
+            "attachment": png_file,
+        }
+        resp = self.client.post(
+            url_bills,
+            data,
+            format="multipart",
+            **self._auth_headers(self.owner),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["vendor_name"], "Super Fast Printing Press")
+        self.assertIsNotNone(resp.data["attachment"])
+        self.assertIn("receipt_scan", resp.data["attachment"])
+
+        # Clean up uploaded file from storage
+        bill = Bill.objects.get(id=resp.data["id"])
+        if bill.attachment:
+            bill.attachment.delete(save=False)
+
+    def test_14_update_bill_patch(self):
+        """Updating an existing bill via PATCH supports both JSON and multipart updates."""
+        bill = create_bill(
+            vendor_name="Al Quoz Real Estate",
+            category=BillCategory.RENT,
+            amount_before_vat=Decimal("5000.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+        )
+        url = f"/api/v1/bills/{bill.id}/"
+
+        # 1. JSON PATCH update
+        resp_json = self.client.patch(
+            url,
+            {"notes": "Annual lease contract updated", "description": "Warehouse rent block B"},
+            format="json",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp_json.status_code, status.HTTP_200_OK)
+        bill.refresh_from_db()
+        self.assertEqual(bill.notes, "Annual lease contract updated")
+        self.assertEqual(bill.description, "Warehouse rent block B")
+
+        # 2. Multipart PATCH update (e.g. adding attachment later)
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        doc_file = SimpleUploadedFile(
+            "lease_agreement.pdf",
+            b"%PDF-1.4 lease agreement copy",
+            content_type="application/pdf",
+        )
+        resp_mp = self.client.patch(
+            url,
+            {"attachment": doc_file, "vendor_trn": "100987654300003"},
+            format="multipart",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(resp_mp.status_code, status.HTTP_200_OK)
+        bill.refresh_from_db()
+        self.assertEqual(bill.vendor_trn, "100987654300003")
+        self.assertIsNotNone(bill.attachment)
+        if bill.attachment:
+            bill.attachment.delete(save=False)
+
+    def test_15_create_bill_validation_errors(self):
+        """Validation errors on invalid amount, empty vendor, or invalid category are properly reported."""
+        url_bills = "/api/v1/bills/"
+
+        # 1. Negative amount
+        r1 = self.client.post(
+            url_bills,
+            {"vendor_name": "Test", "category": "FUEL", "amount_before_vat": "-50.00"},
+            format="multipart",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(r1.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2. Empty vendor and no supplier
+        r2 = self.client.post(
+            url_bills,
+            {"vendor_name": "   ", "category": "FUEL", "amount_before_vat": "100.00"},
+            format="multipart",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(r2.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_16_purchase_order_pdf_download(self):
+        """Purchase Order PDF endpoint generates valid A4 PDF with Content-Disposition attachment."""
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=[
+                {
+                    "product_id": str(self.product.id),
+                    "packaging_unit_id": str(self.packaging_unit.id),
+                    "quantity": 100,
+                    "unit_price": "12.00",
+                    "discount": "50.00",
+                    "vat_rate": "5.00",
+                }
+            ],
+            created_by=self.accountant,
+            discount=Decimal("20.00"),
+            vat_rate=Decimal("5.00"),
+            notes="Please maintain cold-chain storage at 15-18 C during transit.",
+        )
+
+        url = f"/api/v1/purchases/{po.id}/pdf/"
+        resp = self.client.get(url, **self._auth_headers(self.accountant))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp["Content-Type"], "application/pdf")
+        self.assertIn("attachment", resp["Content-Disposition"])
+        self.assertIn(f"{po.po_number}.pdf", resp["Content-Disposition"])
+        self.assertTrue(resp.content.startswith(b"%PDF-"))
+        self.assertGreater(len(resp.content), 2000)
+
+    def test_17_purchase_order_pdf_multi_item_and_permissions(self):
+        """Large multi-item Purchase Orders paginate correctly; Salesmen are blocked (403)."""
+        # Create a large order with 15 items to test table continuation and multi-page pagination
+        p2 = Product.objects.create(
+            name="Fresh Brown Eggs Large",
+            product_code="PRD-TEST-BROWN-01",
+            egg_type=EggType.BROWN,
+            size=EggSize.LARGE,
+            brand="Jadeed Al Jazeera",
+        )
+        items_data = []
+        for i in range(15):
+            prod = self.product if i % 2 == 0 else p2
+            items_data.append({
+                "product_id": str(prod.id),
+                "packaging_unit_id": str(self.packaging_unit.id),
+                "quantity": 20 + i,
+                "unit_price": "14.50",
+                "discount": "0.00",
+                "vat_rate": "5.00",
+            })
+
+        large_po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            items_data=items_data,
+            created_by=self.accountant,
+            notes="Multi-item large egg shipment contract.",
+        )
+
+        url = f"/api/v1/purchases/{large_po.id}/pdf/"
+
+        # 1. Owner can download large PO PDF
+        resp_owner = self.client.get(url, **self._auth_headers(self.owner))
+        self.assertEqual(resp_owner.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp_owner.content.startswith(b"%PDF-"))
+        self.assertGreater(len(resp_owner.content), 5000)
+
+        # 2. Salesman is strictly forbidden (403)
+        resp_salesman = self.client.get(url, **self._auth_headers(self.salesman))
+        self.assertEqual(resp_salesman.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_18_bill_pdf_download_and_permissions(self):
+        """Supplier/Vendor Bill PDF generates valid A4 document with payment history; permissions enforced."""
+        bill = create_bill(
+            vendor_name="Al Jazira Poultry Farm",
+            category=BillCategory.SUPPLIER_PURCHASE,
+            supplier_id=self.supplier.id,
+            vendor_trn="100999888777003",
+            amount_before_vat=Decimal("4000.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+            description="500 egg cartons delivery payment",
+            notes="Payment schedule as per contract.",
+        )
+
+        # Record a partial payment
+        record_bill_payment(
+            bill=bill,
+            amount=Decimal("1500.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            paid_by=self.accountant,
+            reference_number="WT-987654",
+        )
+
+        url = f"/api/v1/bills/{bill.id}/pdf/"
+
+        # 1. Accountant can download bill PDF
+        resp_acc = self.client.get(url, **self._auth_headers(self.accountant))
+        self.assertEqual(resp_acc.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_acc["Content-Type"], "application/pdf")
+        self.assertIn("attachment", resp_acc["Content-Disposition"])
+        self.assertIn(f"{bill.bill_number}.pdf", resp_acc["Content-Disposition"])
+        self.assertTrue(resp_acc.content.startswith(b"%PDF-"))
+        self.assertGreater(len(resp_acc.content), 2000)
+
+        # 2. Salesman receives 403 Forbidden
+        resp_sm = self.client.get(url, **self._auth_headers(self.salesman))
+        self.assertEqual(resp_sm.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_19_bill_attachment_download(self):
+        """Original physical supplier tax invoice attachment download endpoint functions correctly."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        pdf_file = SimpleUploadedFile(
+            "original_invoice_scan.pdf",
+            b"%PDF-1.4 raw scan bytes for verification",
+            content_type="application/pdf",
+        )
+        bill = create_bill(
+            vendor_name="DEWA Electricity & Water",
+            category=BillCategory.UTILITIES,
+            amount_before_vat=Decimal("600.00"),
+            created_by=self.accountant,
+            attachment=pdf_file,
+        )
+
+        url = f"/api/v1/bills/{bill.id}/attachment/"
+
+        # 1. Download existing attachment
+        resp = self.client.get(url, **self._auth_headers(self.accountant))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("attachment", resp["Content-Disposition"])
+        self.assertIn("original_invoice_scan", resp["Content-Disposition"])
+        self.assertEqual(resp.getvalue(), b"%PDF-1.4 raw scan bytes for verification")
+
+        # Clean up storage
+        if bill.attachment:
+            bill.attachment.delete(save=False)
+
+        # 2. Bill without attachment returns 404
+        bill_no_att = create_bill(
+            vendor_name="Adnoc",
+            category=BillCategory.FUEL,
+            amount_before_vat=Decimal("200.00"),
+            created_by=self.accountant,
+        )
+        r_404 = self.client.get(f"/api/v1/bills/{bill_no_att.id}/attachment/", **self._auth_headers(self.accountant))
+        self.assertEqual(r_404.status_code, status.HTTP_404_NOT_FOUND)
+
+
+
