@@ -17,6 +17,7 @@ import { billsApi } from '../api/bills'
 import { supplierApi } from '../api/suppliers'
 import { purchaseApi } from '../api/purchases'
 import { useAuth } from '../context/AuthContext'
+import { usePWA } from '../context/PWAContext'
 import {
   Receipt,
   Search,
@@ -72,6 +73,7 @@ function formatAED(amount) {
 
 export default function BillsPage() {
   const { user } = useAuth()
+  const { isOnline } = usePWA()
   const canManageBills = ['OWNER', 'ACCOUNTANT'].includes(user?.role)
 
   // State
@@ -1033,7 +1035,7 @@ export default function BillsPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || !isOnline}
                   className="inline-flex items-center gap-2 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold shadow-sm transition disabled:opacity-50"
                 >
                   {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
@@ -1177,7 +1179,7 @@ export default function BillsPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || !isOnline}
                   className="inline-flex items-center gap-2 px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold shadow-sm transition disabled:opacity-50"
                 >
                   {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUpRight className="w-4 h-4" />}

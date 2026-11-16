@@ -13,6 +13,7 @@ import { customerApi } from '../api/customers'
 import { productApi } from '../api/products'
 import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
+import { usePWA } from '../context/PWAContext'
 import {
   Zap,
   Plus,
@@ -29,6 +30,7 @@ import {
 
 export default function DirectSalesPage() {
   const { user } = useAuth()
+  const { isOnline } = usePWA()
 
   // Master data
   const [customers, setCustomers] = useState([])
@@ -619,7 +621,7 @@ export default function DirectSalesPage() {
         <div className="flex justify-end gap-3">
           <button
             type="submit"
-            disabled={submitting || anyStockInsufficient}
+            disabled={submitting || anyStockInsufficient || !isOnline}
             className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 transition shadow-sm disabled:opacity-50"
           >
             {submitting ? (

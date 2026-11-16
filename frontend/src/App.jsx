@@ -5,6 +5,10 @@
  */
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
+import { PWAProvider } from './context/PWAContext'
+import OfflineBanner from './components/pwa/OfflineBanner'
+import UpdatePrompt from './components/pwa/UpdatePrompt'
+import PWAInstallModal from './components/pwa/PWAInstallModal'
 import ProtectedRoute from './components/auth/ProtectedRoute'
 import AppShell from './components/layout/AppShell'
 import Login from './pages/Login'
@@ -40,9 +44,13 @@ import PlaceholderPage from './pages/PlaceholderPage'
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
+    <PWAProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <OfflineBanner />
+          <UpdatePrompt />
+          <PWAInstallModal />
+          <Routes>
           {/* Public login route */}
           <Route path="/login" element={<Login />} />
 
@@ -148,5 +156,6 @@ export default function App() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+  </PWAProvider>
   )
 }

@@ -16,6 +16,7 @@ import { supplierApi } from '../api/suppliers'
 import { inventoryApi } from '../api/inventory'
 import { productApi } from '../api/products'
 import { useAuth } from '../context/AuthContext'
+import { usePWA } from '../context/PWAContext'
 import {
   ShoppingBag,
   Plus,
@@ -62,6 +63,7 @@ export default function CreatePurchaseOrderPage() {
   const { id } = useParams()
   const isEditing = Boolean(id)
   const { isSalesman } = useAuth()
+  const { isOnline } = usePWA()
 
   // Master Data
   const [suppliers, setSuppliers] = useState([])
@@ -808,9 +810,9 @@ export default function CreatePurchaseOrderPage() {
             <div className="space-y-3 pt-2">
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !isOnline}
                 onClick={() => handleSave(false)}
-                className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium rounded-xl text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium rounded-xl text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-50"
               >
                 {submitting ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
                 {isEditing ? 'Save Changes' : 'Save as Draft'}
@@ -818,9 +820,9 @@ export default function CreatePurchaseOrderPage() {
 
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !isOnline}
                 onClick={() => handleSave(true)}
-                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-xl text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-xl text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-50"
               >
                 {submitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                 Save & Submit for Approval

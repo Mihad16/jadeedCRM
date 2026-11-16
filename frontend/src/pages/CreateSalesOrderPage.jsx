@@ -15,6 +15,7 @@ import { salesApi } from '../api/sales'
 import { customerApi } from '../api/customers'
 import { productApi } from '../api/products'
 import { useAuth } from '../context/AuthContext'
+import { usePWA } from '../context/PWAContext'
 import {
   ShoppingCart,
   Plus,
@@ -31,6 +32,7 @@ import {
 export default function CreateSalesOrderPage() {
   const navigate = useNavigate()
   const { user, isSalesman } = useAuth()
+  const { isOnline } = usePWA()
 
   // Master data
   const [customers, setCustomers] = useState([])
@@ -582,7 +584,7 @@ export default function CreateSalesOrderPage() {
           </Link>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !isOnline}
             className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition shadow-sm disabled:opacity-50"
           >
             {submitting ? (

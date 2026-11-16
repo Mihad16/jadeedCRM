@@ -29,7 +29,9 @@ import {
   DollarSign,
   FileCheck,
   User,
+  Download,
 } from 'lucide-react'
+import { usePWA } from '../../context/PWAContext'
 
 // Defined navigation links with required role authorization
 const ALL_NAV_SECTIONS = [
@@ -105,6 +107,7 @@ export default function Sidebar({ isOpen, onClose }) {
   const location = useLocation()
   const navigate = useNavigate()
   const { user, logout } = useAuth()
+  const { installApp, isInstalled } = usePWA()
 
   const handleLogout = async () => {
     await logout()
@@ -200,6 +203,18 @@ export default function Sidebar({ isOpen, onClose }) {
 
         {/* User Status & Logout Footer */}
         <div className="p-3 border-t border-slate-800 bg-slate-950/40">
+          {!isInstalled && (
+            <button
+              onClick={() => {
+                onClose?.()
+                installApp()
+              }}
+              className="w-full mb-2 flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition cursor-pointer"
+            >
+              <Download size={14} className="text-emerald-400" />
+              <span>Install Jadeed App</span>
+            </button>
+          )}
           {user && (
             <div className="flex items-center justify-between p-2 rounded-lg bg-slate-900 border border-slate-800 mb-2">
               <div className="min-w-0 pr-2">

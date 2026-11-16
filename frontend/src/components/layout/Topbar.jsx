@@ -10,8 +10,9 @@
  */
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Menu, Bell, User, Clock, LogOut, Shield } from 'lucide-react'
+import { Menu, Bell, User, Clock, LogOut, Shield, Download } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { usePWA } from '../../context/PWAContext'
 
 /** Format a Date to UAE local time (Asia/Dubai = UTC+4). */
 function formatUAETime(date) {
@@ -44,6 +45,7 @@ const ROLE_BADGES = {
 
 export default function Topbar({ onMenuClick, title = 'Dashboard' }) {
   const { user, logout } = useAuth()
+  const { installApp, isInstalled } = usePWA()
   const navigate = useNavigate()
   const [now, setNow] = useState(new Date())
   const [showUserMenu, setShowUserMenu] = useState(false)
@@ -95,6 +97,28 @@ export default function Topbar({ onMenuClick, title = 'Dashboard' }) {
           <Bell size={18} />
           <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-green-500" />
         </button>
+
+        {/* Install PWA Button (when not installed) */}
+        {!isInstalled && (
+          <>
+            <button
+              onClick={installApp}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition shadow-2xs"
+              title="Install Jadeed CRM app"
+            >
+              <Download size={13} className="text-emerald-700" />
+              <span>Install App</span>
+            </button>
+            <button
+              onClick={installApp}
+              className="sm:hidden p-1.5 rounded-md text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200"
+              title="Install Jadeed CRM app"
+              aria-label="Install App"
+            >
+              <Download size={16} />
+            </button>
+          </>
+        )}
 
         {/* User profile dropdown / pill */}
         <div className="relative">

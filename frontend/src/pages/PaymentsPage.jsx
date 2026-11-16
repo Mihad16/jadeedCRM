@@ -14,6 +14,7 @@ import { paymentsApi } from '../api/payments'
 import { customersApi } from '../api/customers'
 import { salesApi } from '../api/sales'
 import { useAuth } from '../context/AuthContext'
+import { usePWA } from '../context/PWAContext'
 import {
   CreditCard,
   Search,
@@ -33,6 +34,7 @@ import {
 
 export default function PaymentsPage() {
   const { user } = useAuth()
+  const { isOnline } = usePWA()
   const isManagerOrOwner = ['OWNER', 'MANAGER', 'ACCOUNTANT'].includes(user?.role)
 
   const [payments, setPayments] = useState([])
@@ -676,7 +678,7 @@ export default function PaymentsPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || !isOnline}
                   className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 shadow-sm"
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
