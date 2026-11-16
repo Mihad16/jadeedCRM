@@ -86,7 +86,7 @@ def record_payment(
 
     # Salesman scoping
     if received_by.role == UserRole.SALESMAN:
-        if customer.assigned_salesman_id != received_by.id:
+        if customer.assigned_salesman_id and customer.assigned_salesman_id != received_by.id:
             raise ValidationError({"customer": "Salesmen can only collect payments from their assigned customers."})
 
     pay_amount = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

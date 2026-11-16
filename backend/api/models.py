@@ -9,6 +9,7 @@ Defines:
 
 import uuid
 from decimal import Decimal
+from django.core.exceptions import ValidationError
 from django.contrib.auth.models import (
     AbstractBaseUser,
     BaseUserManager,
@@ -35,6 +36,20 @@ class UserManager(BaseUserManager):
     Custom user manager where email is the unique identifier for auth
     instead of usernames.
     """
+
+    def normalize_email(self, email):
+        """
+        Normalize the email address by lowercasing the entire email (local-part and domain)
+        and stripping whitespace.
+        """
+        email = email or ""
+        return email.strip().lower()
+
+    def get_by_natural_key(self, username):
+        if not username:
+            raise self.model.DoesNotExist
+        normalized = username.strip().lower()
+        return self.get(email__iexact=normalized)
 
     def create_user(self, email, password=None, **extra_fields):
         if not email:
@@ -108,6 +123,21 @@ class User(AbstractBaseUser, PermissionsMixin):
         verbose_name = _("user")
         verbose_name_plural = _("users")
         ordering = ["-date_joined"]
+
+    def clean(self):
+        super().clean()
+        if self.email:
+            self.email = self.email.strip().lower()
+            qs = User.objects.filter(email__iexact=self.email)
+            if self.pk:
+                qs = qs.exclude(pk=self.pk)
+            if qs.exists():
+                raise ValidationError({"email": _("A user with this email address already exists.")})
+
+    def save(self, *args, **kwargs):
+        if self.email:
+            self.email = self.email.strip().lower()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.email} ({self.get_role_display()})"

@@ -133,23 +133,19 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 {"detail": "Both email and password are required."}
             )
 
-        # Case-insensitive email lookup
+        # Authenticate using Django's authentication system (case-insensitive email lookup)
         user = authenticate(
             request=self.context.get("request"),
             username=email,
             password=password,
         )
 
-        if not user:
+        if not user or not user.is_active:
             raise serializers.ValidationError(
                 {"detail": "No active account found with the given credentials."}
             )
 
-        if not user.is_active:
-            raise serializers.ValidationError(
-                {"detail": "This user account is inactive. Please contact your manager."}
-            )
-
+        self.user = user
         refresh = self.get_token(user)
 
         data = {
@@ -256,6 +252,16 @@ class UserAdminUpdateSerializer(serializers.ModelSerializer):
             "date_joined",
         ]
         read_only_fields = ["id", "full_name", "role_display", "date_joined"]
+
+    def validate_email(self, value):
+        normalized = value.strip().lower()
+        instance = getattr(self, "instance", None)
+        qs = User.objects.filter(email__iexact=normalized)
+        if instance:
+            qs = qs.exclude(pk=instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("A user with this email already exists.")
+        return normalized
 
     def validate_password(self, value):
         if value:

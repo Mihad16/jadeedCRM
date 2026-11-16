@@ -15,6 +15,8 @@ import {
   AlertCircle,
   Loader2,
   X,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 
 const ROLE_BADGES = {
@@ -39,11 +41,15 @@ export default function UsersPage() {
   const [formData, setFormData] = useState({
     email: '',
     password: '',
+    confirm_password: '',
     first_name: '',
     last_name: '',
     role: 'SALESMAN',
     phone_number: '',
   })
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [formErrors, setFormErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
 
   const fetchUsers = useCallback(async () => {
@@ -66,11 +72,15 @@ export default function UsersPage() {
     setFormData({
       email: '',
       password: '',
+      confirm_password: '',
       first_name: '',
       last_name: '',
       role: 'SALESMAN',
       phone_number: '',
     })
+    setShowPassword(false)
+    setShowConfirmPassword(false)
+    setFormErrors({})
     setIsModalOpen(true)
     setErrorMessage('')
     setSuccessMessage('')
@@ -78,12 +88,36 @@ export default function UsersPage() {
 
   const handleCreateUser = async (e) => {
     e.preventDefault()
-    setSubmitting(true)
     setErrorMessage('')
+    const errors = {}
+
+    if (formData.password !== formData.confirm_password) {
+      errors.confirm_password = 'Passwords do not match.'
+    }
+    if (formData.password.length < 8) {
+      errors.password = 'Password must be at least 8 characters long.'
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors)
+      setErrorMessage('Please fix the errors below.')
+      return
+    }
+
+    setSubmitting(true)
+    setFormErrors({})
 
     try {
-      await authApi.createUser(formData)
-      setSuccessMessage(`User ${formData.email} created successfully!`)
+      const payload = {
+        email: formData.email.trim().toLowerCase(),
+        password: formData.password, // Do NOT trim or modify password
+        first_name: formData.first_name.trim(),
+        last_name: formData.last_name.trim(),
+        role: formData.role,
+        phone_number: formData.phone_number.trim(),
+      }
+      await authApi.createUser(payload)
+      setSuccessMessage(`User ${payload.email} created successfully!`)
       setIsModalOpen(false)
       fetchUsers()
     } catch (err) {
@@ -92,9 +126,9 @@ export default function UsersPage() {
       if (errData) {
         if (typeof errData === 'string') msg = errData
         else if (errData.detail) msg = errData.detail
-        else if (errData.role) msg = errData.role[0] || errData.role
-        else if (errData.email) msg = errData.email[0] || errData.email
-        else if (errData.password) msg = errData.password[0] || errData.password
+        else if (errData.role) msg = Array.isArray(errData.role) ? errData.role[0] : errData.role
+        else if (errData.email) msg = Array.isArray(errData.email) ? errData.email[0] : errData.email
+        else if (errData.password) msg = Array.isArray(errData.password) ? errData.password[0] : errData.password
       }
       setErrorMessage(msg)
     } finally {
@@ -296,7 +330,14 @@ export default function UsersPage() {
               Add a new staff member with operational access credentials.
             </p>
 
-            <form onSubmit={handleCreateUser} className="space-y-4">
+            <form onSubmit={handleCreateUser} className="space-y-4" autoComplete="off">
+              {errorMessage && (
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 flex items-start gap-2.5 text-xs animate-in fade-in">
+                  <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -340,18 +381,72 @@ export default function UsersPage() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Initial Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={formData.password}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  placeholder="At least 8 characters"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Initial Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      value={formData.password}
+                      onChange={(e) => {
+                        setFormData({ ...formData, password: e.target.value })
+                        if (formErrors.password) setFormErrors({ ...formErrors, password: null })
+                      }}
+                      placeholder="At least 8 characters"
+                      className={`w-full pl-3 pr-10 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${
+                        formErrors.password ? 'border-red-400 focus:ring-red-400' : 'border-slate-300 focus:ring-green-500'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 focus:outline-none cursor-pointer"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                  {formErrors.password && (
+                    <p className="text-xs text-red-500 mt-1">{formErrors.password}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Confirm Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      value={formData.confirm_password}
+                      onChange={(e) => {
+                        setFormData({ ...formData, confirm_password: e.target.value })
+                        if (formErrors.confirm_password) setFormErrors({ ...formErrors, confirm_password: null })
+                      }}
+                      placeholder="Re-type password"
+                      className={`w-full pl-3 pr-10 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 ${
+                        formErrors.confirm_password ? 'border-red-400 focus:ring-red-400' : 'border-slate-300 focus:ring-green-500'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 focus:outline-none cursor-pointer"
+                      aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                  {formErrors.confirm_password && (
+                    <p className="text-xs text-red-500 mt-1">{formErrors.confirm_password}</p>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
