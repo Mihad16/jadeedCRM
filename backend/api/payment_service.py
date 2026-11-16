@@ -21,6 +21,8 @@ from .models import (
     CashHandover,
     CashHandoverStatus,
     Customer,
+    DailyClosing,
+    DailyClosingStatus,
     Expense,
     ExpenseCategory,
     ExpenseStatus,
@@ -84,7 +86,7 @@ def record_payment(
 
     # Salesman scoping
     if received_by.role == UserRole.SALESMAN:
-        if customer.assigned_salesman_id and customer.assigned_salesman_id != received_by.id:
+        if customer.assigned_salesman_id != received_by.id:
             raise ValidationError({"customer": "Salesmen can only collect payments from their assigned customers."})
 
     pay_amount = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -100,13 +102,21 @@ def record_payment(
     if payment_method not in PaymentMethod.values:
         raise ValidationError({"payment_method": f"Invalid payment method '{payment_method}'."})
 
+    tx_payment_date = payment_date or timezone.localdate()
+    if received_by.role == UserRole.SALESMAN and DailyClosing.objects.filter(
+        salesman=received_by, closing_date=tx_payment_date, status=DailyClosingStatus.APPROVED
+    ).exists():
+        raise ValidationError(
+            {"non_field_errors": [f"Cannot record payments for {tx_payment_date} because Daily Closing for salesman {received_by.get_full_name() or received_by.email} is already APPROVED. Authorized reopening is required."]}
+        )
+
     with transaction.atomic():
         payment_number = generate_financial_code("PAY", Payment, "payment_number")
         payment = Payment.objects.create(
             payment_number=payment_number,
             customer=customer,
             received_by=received_by,
-            payment_date=payment_date or timezone.localdate(),
+            payment_date=tx_payment_date,
             amount=pay_amount,
             payment_method=payment_method,
             reference_number=reference_number or "",
@@ -498,16 +508,26 @@ def create_cash_handover(
 
 def confirm_cash_handover(handover: CashHandover, received_by: User, notes: str = "") -> CashHandover:
     """
-    Manager or Cashier confirms receipt of cash handover.
+    Manager or Owner confirms receipt of cash handover.
+    Preserves CashHandoverStatus.DISCREPANCY if actual physical cash != expected cash.
     """
     if received_by.role not in [UserRole.OWNER, UserRole.MANAGER]:
         raise ValidationError({"received_by": "Only Managers or Owners can confirm cash handovers."})
+
+    if handover.received_by is not None:
+        raise ValidationError({"handover": "This cash handover has already been confirmed."})
 
     with transaction.atomic():
         handover.received_by = received_by
         if notes:
             handover.notes = f"{handover.notes}\n[Confirmed by {received_by.get_full_name()}: {notes}]".strip()
-        handover.status = CashHandoverStatus.CONFIRMED
+
+        # If a shortage or excess exists, preserve DISCREPANCY status rather than wiping it
+        if handover.difference != Decimal("0.00"):
+            handover.status = CashHandoverStatus.DISCREPANCY
+        else:
+            handover.status = CashHandoverStatus.CONFIRMED
+
         handover.save(update_fields=["received_by", "status", "notes", "updated_at"])
 
     return handover

@@ -20,6 +20,8 @@ from rest_framework.exceptions import ValidationError
 
 from .models import (
     Customer,
+    DailyClosing,
+    DailyClosingStatus,
     Delivery,
     DeliveryItem,
     DeliveryStatus,
@@ -171,12 +173,18 @@ def create_sales_order(
 
     # Salesman scoping check: Salesmen can only create orders for their assigned customers
     if created_by and created_by.role == UserRole.SALESMAN:
-        if customer.assigned_salesman_id and customer.assigned_salesman_id != created_by.id:
+        if customer.assigned_salesman_id != created_by.id:
             raise ValidationError({"customer": "Salesmen can only place orders for their assigned accounts."})
         salesman = created_by
 
     if not items_data or len(items_data) == 0:
         raise ValidationError({"items": "At least one product line item is required."})
+
+    today_date = timezone.localdate()
+    if salesman and DailyClosing.objects.filter(salesman=salesman, closing_date=today_date, status=DailyClosingStatus.APPROVED).exists():
+        raise ValidationError(
+            {"non_field_errors": [f"Cannot create orders for {today_date} because Daily Closing for salesman {salesman.get_full_name() or salesman.email} is already APPROVED. Authorized reopening is required."]}
+        )
 
     with transaction.atomic():
         order_number = generate_business_code("SO", SalesOrder, "order_number")
@@ -555,12 +563,18 @@ def create_direct_sale(
 
     # Salesman scoping
     if created_by and created_by.role == UserRole.SALESMAN:
-        if customer.assigned_salesman_id and customer.assigned_salesman_id != created_by.id:
+        if customer.assigned_salesman_id != created_by.id:
             raise ValidationError({"customer": "Salesmen can only sell to their assigned accounts."})
         salesman = created_by
 
     if not items_data:
         raise ValidationError({"items": "At least one item is required for direct sale."})
+
+    today_date = timezone.localdate()
+    if salesman and DailyClosing.objects.filter(salesman=salesman, closing_date=today_date, status=DailyClosingStatus.APPROVED).exists():
+        raise ValidationError(
+            {"non_field_errors": [f"Cannot execute direct sales for {today_date} because Daily Closing for salesman {salesman.get_full_name() or salesman.email} is already APPROVED. Authorized reopening is required."]}
+        )
 
     with transaction.atomic():
         salesman_loc = StockLocation.get_salesman_location(salesman)

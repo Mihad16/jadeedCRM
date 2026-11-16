@@ -1841,13 +1841,22 @@ class CustomerAccountBalanceView(APIView):
         return (JSONRenderer(), "application/json")
 
     def get(self, request, customer_id):
+        if request.user.role == UserRole.WAREHOUSE:
+            return Response(
+                {"error": "Warehouse staff are not permitted to access customer financial records."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         customer = Customer.objects.filter(id=customer_id).first()
         if not customer:
             return Response({"error": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
 
         if request.user.role == UserRole.SALESMAN:
-            if customer.assigned_salesman_id and customer.assigned_salesman_id != request.user.id:
-                return Response({"error": "You can only view balances for your assigned customers."}, status=status.HTTP_403_FORBIDDEN)
+            if customer.assigned_salesman_id != request.user.id:
+                return Response(
+                    {"error": "You can only view balances for your assigned customers."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         balance_data = get_customer_account_balance(customer)
         return Response(balance_data, status=status.HTTP_200_OK)
@@ -1866,13 +1875,22 @@ class CustomerStatementView(APIView):
         return (JSONRenderer(), "application/json")
 
     def get(self, request, customer_id):
+        if request.user.role == UserRole.WAREHOUSE:
+            return Response(
+                {"error": "Warehouse staff are not permitted to access customer financial records."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         customer = Customer.objects.filter(id=customer_id).first()
         if not customer:
             return Response({"error": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
 
         if request.user.role == UserRole.SALESMAN:
-            if customer.assigned_salesman_id and customer.assigned_salesman_id != request.user.id:
-                return Response({"error": "You can only view statements for your assigned customers."}, status=status.HTTP_403_FORBIDDEN)
+            if customer.assigned_salesman_id != request.user.id:
+                return Response(
+                    {"error": "You can only view statements for your assigned customers."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         start_date = request.query_params.get("start_date")
         end_date = request.query_params.get("end_date")
