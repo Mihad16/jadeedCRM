@@ -24,6 +24,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.test import Client, TestCase
+from rest_framework.test import APIClient
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -65,6 +66,7 @@ from .purchase_service import (
     submit_purchase_order,
     update_purchase_order,
 )
+from .bill_service import create_bill, record_bill_payment
 
 from .models import (
     CashHandover,
@@ -109,9 +111,17 @@ from .models import (
     StockMovement,
     StockReturnRequest,
     Supplier,
+    GoodsReceiptNote,
+    GoodsReceiptItem,
+    GoodsReceiptStatus,
+    Bill,
+    BillCategory,
+    BillPayment,
+    BillStatus,
     UserRole,
     Warehouse,
 )
+from .finance_service import get_finance_overview_data
 
 User = get_user_model()
 
@@ -4733,4 +4743,1054 @@ class PurchaseOrderWorkflowTests(TestCase):
         rows_search = r_search.data.get("results") if isinstance(r_search.data, dict) else r_search.data
         self.assertEqual([r["id"] for r in rows_search], [str(po2.id)])
 
+
+
+
+# ===========================================================================
+# Finance Overview Dashboard & Financial Auditing Tests
+# ===========================================================================
+class FinanceOverviewWorkflowTests(TestCase):
+    """
+    Tests for the complete Finance Overview dashboard for Accountant and Owner:
+      - RBAC permissions (Owner, Accountant, Manager allowed; Salesman, Warehouse forbidden)
+      - Period date filters (Today, This week, This month, Previous month, This year, Custom)
+      - Accrual sales revenue vs gross invoiced vs discounts
+      - Cost of Goods Sold (COGS) and Gross Profit calculations
+      - Approved operating expenses and Net Profit calculations
+      - Output VAT, Eligible Input VAT, and Estimated Net VAT Payable
+      - Customer collections by payment method (Cash, Card, Bank Wire)
+      - Customer Accounts Receivable & Unallocated advance credit balances
+      - Cash and Bank operating balances
+      - Supplier payments and supplier balances explicitly flagged as unavailable
+      - Exact Decimal precision and zero double-counting
+    """
+
+    def setUp(self):
+        self.client = Client()
+
+        # Users for RBAC testing
+        self.owner = User.objects.create_user(
+            email="owner_fin@jadeed.ae",
+            password="Password123!",
+            role=UserRole.OWNER,
+            first_name="Owner",
+            last_name="Fin",
+        )
+        self.accountant = User.objects.create_user(
+            email="accountant_fin@jadeed.ae",
+            password="Password123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Accountant",
+            last_name="Fin",
+        )
+        self.manager = User.objects.create_user(
+            email="manager_fin@jadeed.ae",
+            password="Password123!",
+            role=UserRole.MANAGER,
+            first_name="Manager",
+            last_name="Fin",
+        )
+        self.salesman = User.objects.create_user(
+            email="salesman_fin@jadeed.ae",
+            password="Password123!",
+            role=UserRole.SALESMAN,
+            first_name="Salesman",
+            last_name="Fin",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="warehouse_fin@jadeed.ae",
+            password="Password123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Warehouse",
+            last_name="Fin",
+        )
+
+        # Base CRM entities
+        self.packaging_unit = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+            is_active=True,
+        )
+        self.product = Product.objects.create(
+            product_code="PRD-FIN-01",
+            name="Grade A White Eggs",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+            is_active=True,
+        )
+        # Cost price: 15.00 AED per tray, Selling price: 20.00 AED per tray
+        self.product_price = ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.packaging_unit,
+            selling_price=Decimal("20.00"),
+            purchase_price=Decimal("15.00"),
+            effective_from=timezone.localdate(),
+            is_active=True,
+        )
+        self.customer = Customer.objects.create(
+            customer_code="CUST-FIN-01",
+            name="Al Safeer Supermarket",
+            contact_person="Rami",
+            phone="+971501234567",
+            area="Deira, Dubai",
+            customer_type=CustomerType.SUPERMARKET,
+            credit_limit=Decimal("50000.00"),
+            is_active=True,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name="Fin Central Depot",
+            location="Dubai",
+            is_active=True,
+        )
+        self.supplier = Supplier.objects.create(
+            supplier_code="SUP-FIN-01",
+            name="Emirates Poultry Farm",
+            contact_person="Khaled",
+            phone="+971509988776",
+            is_active=True,
+        )
+
+    def _auth_headers(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_01_rbac_permissions(self):
+        """Owner, Accountant, and Manager can access overview; Salesman and Warehouse are blocked (403)."""
+        url = "/api/v1/finance/overview/"
+
+        # Anonymous -> 401
+        r_anon = self.client.get(url)
+        self.assertEqual(r_anon.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Salesman -> 403
+        r_sales = self.client.get(url, **self._auth_headers(self.salesman))
+        self.assertEqual(r_sales.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Warehouse -> 403
+        r_wh = self.client.get(url, **self._auth_headers(self.warehouse_user))
+        self.assertEqual(r_wh.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Accountant -> 200
+        r_acc = self.client.get(url, **self._auth_headers(self.accountant))
+        self.assertEqual(r_acc.status_code, status.HTTP_200_OK)
+        self.assertIn("sales", r_acc.data)
+        self.assertIn("profitability", r_acc.data)
+
+        # Owner -> 200
+        r_owner = self.client.get(url, **self._auth_headers(self.owner))
+        self.assertEqual(r_owner.status_code, status.HTTP_200_OK)
+
+        # Manager -> 200
+        r_mgr = self.client.get(url, **self._auth_headers(self.manager))
+        self.assertEqual(r_mgr.status_code, status.HTTP_200_OK)
+
+    def test_02_period_filters(self):
+        """All required period filters resolve correctly without errors."""
+        url = "/api/v1/finance/overview/"
+        headers = self._auth_headers(self.accountant)
+
+        for p in ["today", "this_week", "this_month", "previous_month", "this_year"]:
+            resp = self.client.get(f"{url}?period={p}", **headers)
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.assertEqual(resp.data["period"]["name"], p)
+
+        # Valid custom period
+        today = timezone.localdate()
+        week_ago = today - timedelta(days=7)
+        resp_custom = self.client.get(f"{url}?period=custom&start_date={week_ago}&end_date={today}", **headers)
+        self.assertEqual(resp_custom.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_custom.data["period"]["start_date"], str(week_ago))
+        self.assertEqual(resp_custom.data["period"]["end_date"], str(today))
+
+        # Invalid custom period (start > end)
+        resp_invalid = self.client.get(f"{url}?period=custom&start_date={today}&end_date={week_ago}", **headers)
+        self.assertEqual(resp_invalid.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_03_accrual_sales_and_vat_calculations(self):
+        """Accrual sales revenue is strictly net of VAT; Output VAT is tracked separately; Draft/Cancelled are excluded."""
+        today = timezone.localdate()
+
+        # Valid Issued Invoice: Subtotal 1000, Discount 100 -> Taxable 900, VAT 5% (45), Total 945
+        inv_issued = Invoice.objects.create(
+            invoice_number="INV-FIN-001",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("1000.00"),
+            discount_amount=Decimal("100.00"),
+            taxable_amount=Decimal("900.00"),
+            tax_amount=Decimal("45.00"),
+            total_amount=Decimal("945.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+        InvoiceItem.objects.create(
+            invoice=inv_issued,
+            product=self.product,
+            product_name=self.product.name,
+            product_code=self.product.product_code,
+            packaging_unit=self.packaging_unit,
+            packaging_unit_name=self.packaging_unit.name,
+            quantity=50,
+            base_quantity=1500,
+            unit_price=Decimal("20.00"),
+            discount=Decimal("100.00"),
+            taxable_amount=Decimal("900.00"),
+            tax_rate=Decimal("5.00"),
+            tax_amount=Decimal("45.00"),
+            line_total=Decimal("945.00"),
+        )
+
+        # Draft Invoice (Must be excluded)
+        Invoice.objects.create(
+            invoice_number="INV-FIN-DRAFT",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("500.00"),
+            discount_amount=Decimal("0.00"),
+            taxable_amount=Decimal("500.00"),
+            tax_amount=Decimal("25.00"),
+            total_amount=Decimal("525.00"),
+            status=InvoiceStatus.DRAFT,
+            created_by=self.accountant,
+        )
+
+        # Cancelled Invoice (Must be excluded)
+        Invoice.objects.create(
+            invoice_number="INV-FIN-CANCELLED",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("800.00"),
+            discount_amount=Decimal("0.00"),
+            taxable_amount=Decimal("800.00"),
+            tax_amount=Decimal("40.00"),
+            total_amount=Decimal("840.00"),
+            status=InvoiceStatus.CANCELLED,
+            created_by=self.accountant,
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+        sales = resp.data["sales"]
+        self.assertEqual(sales["gross_sales"], 1000.00)
+        self.assertEqual(sales["discount_amount"], 100.00)
+        self.assertEqual(sales["net_sales"], 900.00)  # Revenue excluding VAT
+        self.assertEqual(sales["output_vat"], 45.00)
+        self.assertEqual(sales["total_invoiced"], 945.00)
+        self.assertEqual(sales["invoices_count"], 1)
+
+    def test_04_cogs_gross_profit_and_net_profit(self):
+        """Profit calculations use actual Cost of Goods Sold (COGS), not simply total purchases."""
+        today = timezone.localdate()
+
+        # Invoice: 50 trays sold. Unit cost in ProductPrice is 15.00 AED.
+        # Net Sales = 900.00 AED.
+        # COGS = 50 trays * 15.00 AED = 750.00 AED.
+        # Gross Profit = 900.00 - 750.00 = 150.00 AED.
+        # Margin = 150 / 900 = 16.67%.
+        inv = Invoice.objects.create(
+            invoice_number="INV-FIN-002",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("1000.00"),
+            discount_amount=Decimal("100.00"),
+            taxable_amount=Decimal("900.00"),
+            tax_amount=Decimal("45.00"),
+            total_amount=Decimal("945.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+        InvoiceItem.objects.create(
+            invoice=inv,
+            product=self.product,
+            product_name=self.product.name,
+            product_code=self.product.product_code,
+            packaging_unit=self.packaging_unit,
+            packaging_unit_name=self.packaging_unit.name,
+            quantity=50,
+            base_quantity=1500,
+            unit_price=Decimal("20.00"),
+            taxable_amount=Decimal("900.00"),
+            tax_amount=Decimal("45.00"),
+            line_total=Decimal("945.00"),
+        )
+
+        # Approved Operating Expense: 50.00 AED (Transport)
+        exp = record_expense(
+            category=ExpenseCategory.TRANSPORT,
+            description="Delivery fuel",
+            amount=Decimal("50.00"),
+            payment_method=PaymentMethod.CASH,
+            recorded_by=self.accountant,
+            expense_date=today,
+        )
+        approve_expense(exp, self.manager)
+
+        # Pending Expense: 100.00 AED (Must be excluded)
+        record_expense(
+            category=ExpenseCategory.SALARY,
+            description="Pending bonus",
+            amount=Decimal("100.00"),
+            payment_method=PaymentMethod.CASH,
+            recorded_by=self.accountant,
+            expense_date=today,
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+        profit = resp.data["profitability"]
+        self.assertEqual(profit["cogs"], 750.00)
+        self.assertEqual(profit["eggs_sold_count"], 1500)
+        self.assertEqual(profit["gross_profit"], 150.00)
+        self.assertEqual(profit["gross_profit_margin_pct"], 16.67)
+
+        # Net Profit = Gross Profit (150.00) - Operating Expenses (50.00) = 100.00 AED
+        self.assertEqual(profit["net_profit"], 100.00)
+        self.assertEqual(profit["net_profit_margin_pct"], 11.11)
+
+        # Operating expenses
+        expenses = resp.data["operating_expenses"]
+        self.assertEqual(expenses["total"], 50.00)
+
+    def test_05_actual_purchase_costs_from_posted_grn(self):
+        """Purchase Orders are NOT treated as expenses; only accepted stock from posted GRNs counts as actual purchases."""
+        today = timezone.localdate()
+
+        # Create PO
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            purchase_date=today,
+            items_data=[{
+                "product_id": self.product.id,
+                "quantity": 100,
+                "unit_price": "14.00",
+                "vat_rate": "5.00",
+                "packaging_unit_id": self.packaging_unit.id,
+            }],
+            created_by=self.accountant,
+        )
+        submit_purchase_order(po, self.accountant)
+        approve_purchase_order(po, self.manager)
+
+        # Without posted GRN: actual received purchase cost is 0
+        resp_before_grn = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        self.assertEqual(resp_before_grn.data["purchase_costs"]["actual_received_cost"], 0.00)
+        self.assertEqual(resp_before_grn.data["purchase_costs"]["eligible_input_vat"], 0.00)
+
+        # Post GRN: 60 trays accepted into warehouse stock (at 14.00 AED = 840.00 AED, 5% VAT = 42.00 AED)
+        grn = GoodsReceiptNote.objects.create(
+            grn_number="GRN-FIN-001",
+            purchase_order=po,
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            received_date=today,
+            received_by=self.warehouse_user,
+            delivery_note_number="DN-9901",
+            status=GoodsReceiptStatus.POSTED,
+        )
+        po_item = po.items.first()
+        GoodsReceiptItem.objects.create(
+            goods_receipt=grn,
+            purchase_order_item=po_item,
+            product=self.product,
+            packaging_unit=self.packaging_unit,
+            ordered_quantity=100,
+            current_delivery_quantity=60,
+            accepted_quantity=60,
+            damaged_quantity=0,
+            rejected_quantity=0,
+            base_quantity=1800,
+            batch_number="BATCH-FIN-01",
+        )
+
+        resp_after_grn = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        self.assertEqual(resp_after_grn.data["purchase_costs"]["actual_received_cost"], 840.00)
+        self.assertEqual(resp_after_grn.data["purchase_costs"]["eligible_input_vat"], 42.00)
+        self.assertEqual(resp_after_grn.data["purchase_costs"]["total_eggs_received"], 1800)
+
+    def test_06_net_vat_payable_calculation(self):
+        """Net VAT Payable = Output VAT (sales) - Eligible Input VAT (received purchases)."""
+        today = timezone.localdate()
+
+        # Sales Invoice: Output VAT = 100.00 AED
+        Invoice.objects.create(
+            invoice_number="INV-VAT-01",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("2000.00"),
+            discount_amount=Decimal("0.00"),
+            taxable_amount=Decimal("2000.00"),
+            tax_amount=Decimal("100.00"),
+            total_amount=Decimal("2100.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+
+        # Posted GRN: Input VAT = 40.00 AED
+        po = create_purchase_order(
+            supplier_id=self.supplier.id,
+            warehouse_id=self.warehouse.id,
+            purchase_date=today,
+            items_data=[{
+                "product_id": self.product.id,
+                "quantity": 100,
+                "unit_price": "8.00",
+                "vat_rate": "5.00",
+                "packaging_unit_id": self.packaging_unit.id,
+            }],
+            created_by=self.accountant,
+        )
+        submit_purchase_order(po, self.accountant)
+        approve_purchase_order(po, self.manager)
+
+        grn = GoodsReceiptNote.objects.create(
+            grn_number="GRN-VAT-01",
+            purchase_order=po,
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            received_date=today,
+            received_by=self.warehouse_user,
+            status=GoodsReceiptStatus.POSTED,
+        )
+        GoodsReceiptItem.objects.create(
+            goods_receipt=grn,
+            purchase_order_item=po.items.first(),
+            product=self.product,
+            packaging_unit=self.packaging_unit,
+            ordered_quantity=100,
+            current_delivery_quantity=100,
+            accepted_quantity=100,  # 100 * 8.00 = 800.00, 5% VAT = 40.00
+            base_quantity=3000,
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        vat = resp.data["vat"]
+        self.assertEqual(vat["output_vat"], 100.00)
+        self.assertEqual(vat["eligible_input_vat"], 40.00)
+        self.assertEqual(vat["net_vat_payable"], 60.00)  # 100.00 - 40.00
+        self.assertEqual(vat["vat_status"], "PAYABLE")
+
+    def test_07_customer_collections_and_receivables(self):
+        """Collections track cash, card, and bank transfers; Receivables reflect unpaid invoices minus unallocated credits."""
+        today = timezone.localdate()
+
+        # Invoiced: 5000.00 AED
+        inv = Invoice.objects.create(
+            invoice_number="INV-COLL-01",
+            customer=self.customer,
+            invoice_date=today,
+            subtotal=Decimal("5000.00"),
+            taxable_amount=Decimal("5000.00"),
+            tax_amount=Decimal("0.00"),
+            total_amount=Decimal("5000.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+
+        # Confirmed Payments: 2000 Cash, 1000 Card, 1000 Bank Wire = 4000 total
+        p_cash = record_payment(
+            customer=self.customer,
+            amount=Decimal("2000.00"),
+            payment_method=PaymentMethod.CASH,
+            received_by=self.accountant,
+            payment_date=today,
+            invoice_allocations=[{"invoice_id": str(inv.id), "amount": "2000.00"}],
+        )
+        p_card = record_payment(
+            customer=self.customer,
+            amount=Decimal("1000.00"),
+            payment_method=PaymentMethod.CARD,
+            received_by=self.accountant,
+            payment_date=today,
+            invoice_allocations=[{"invoice_id": str(inv.id), "amount": "1000.00"}],
+        )
+        p_bank = record_payment(
+            customer=self.customer,
+            amount=Decimal("1000.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            received_by=self.accountant,
+            payment_date=today,
+            invoice_allocations=[],  # Unallocated advance credit
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        coll = resp.data["collections"]
+        self.assertEqual(coll["total"], 4000.00)
+        self.assertEqual(coll["cash"], 2000.00)
+        self.assertEqual(coll["card"], 1000.00)
+        self.assertEqual(coll["bank_transfer"], 1000.00)
+
+        recv = resp.data["receivables"]
+        # Invoiced 5000 - Allocated 3000 = Unpaid 2000
+        self.assertEqual(recv["total_unpaid_invoices"], 2000.00)
+        # Unallocated advance payments = 1000
+        self.assertEqual(recv["unallocated_customer_credits"], 1000.00)
+        # Net Receivables = 2000 - 1000 = 1000
+        self.assertEqual(recv["net_receivables"], 1000.00)
+
+    def test_08_cash_and_bank_operating_balances(self):
+        """Cash and Bank balances compute operating custody from confirmed collections and approved expenses."""
+        today = timezone.localdate()
+
+        # Cash: 3000 collected, 500 approved cash expense -> Cash balance = 2500
+        record_payment(
+            customer=self.customer,
+            amount=Decimal("3000.00"),
+            payment_method=PaymentMethod.CASH,
+            received_by=self.salesman,
+            payment_date=today,
+        )
+        exp_cash = record_expense(
+            category=ExpenseCategory.MAINTENANCE,
+            description="Van tire repair",
+            amount=Decimal("500.00"),
+            payment_method=PaymentMethod.CASH,
+            recorded_by=self.accountant,
+            expense_date=today,
+        )
+        approve_expense(exp_cash, self.manager)
+
+        # Bank: 4000 wire collected, 1200 approved bank expense -> Bank balance = 2800
+        record_payment(
+            customer=self.customer,
+            amount=Decimal("4000.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            received_by=self.accountant,
+            payment_date=today,
+        )
+        exp_bank = record_expense(
+            category=ExpenseCategory.SALARY,
+            description="Staff salary transfer",
+            amount=Decimal("1200.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            recorded_by=self.accountant,
+            expense_date=today,
+        )
+        approve_expense(exp_bank, self.manager)
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        cash = resp.data["cash_balance"]
+        self.assertEqual(cash["operating_cash_balance"], 2500.00)
+        self.assertEqual(cash["route_cash_in_transit"], 3000.00)  # Salesman cash not yet handed over
+
+        bank = resp.data["bank_balance"]
+        self.assertEqual(bank["operating_bank_balance"], 2800.00)
+
+    def test_09_supplier_payments_and_payables_marked_unavailable(self):
+        """Supplier Payments and Accounts Payable are strictly marked as unavailable per implementation rules."""
+        resp = self.client.get("/api/v1/finance/overview/?period=this_month", **self._auth_headers(self.accountant))
+        self.assertFalse(resp.data["supplier_payments"]["available"])
+        self.assertIsNone(resp.data["supplier_payments"]["value"])
+        self.assertEqual(resp.data["supplier_payments"]["status_label"], "Not Implemented")
+
+        self.assertFalse(resp.data["supplier_outstanding"]["available"])
+        self.assertIsNone(resp.data["supplier_outstanding"]["value"])
+        self.assertEqual(resp.data["supplier_outstanding"]["status_label"], "Not Implemented")
+
+    def test_10_monthly_trend_and_explanations(self):
+        """Monthly trend returns 12 months in chronological order; clear explanations exist for all metrics."""
+        resp = self.client.get("/api/v1/finance/overview/?period=this_year", **self._auth_headers(self.accountant))
+        trend = resp.data["monthly_trend"]
+        self.assertEqual(len(trend), 12)
+        for m in trend:
+            self.assertIn("month_key", m)
+            self.assertIn("sales_revenue", m)
+            self.assertIn("cogs", m)
+            self.assertIn("gross_profit", m)
+            self.assertIn("operating_expenses", m)
+            self.assertIn("net_profit", m)
+            self.assertIn("collections", m)
+
+        explanations = resp.data["explanations"]
+        self.assertIn("sales", explanations)
+        self.assertIn("gross_profit", explanations)
+        self.assertIn("net_profit", explanations)
+        self.assertIn("vat", explanations)
+        self.assertIn("cash_balance", explanations)
+        self.assertIn("bank_balance", explanations)
+
+
+# ===========================================================================
+# Basic ERP Finance & Bills Module & 4 Mandatory Corrections Tests
+# ===========================================================================
+class BasicERPBillsAndFinanceAccuracyTests(TestCase):
+    """
+    Comprehensive verification for:
+      1. Vendor Bills (AP) Creation, Auto-calculated VAT & Total.
+      2. Partial and Full Bill Payments with strict concurrency and status transitions.
+      3. Overpayment prevention.
+      4. Mandatory Correction 1: Supplier Purchase Bills NOT counted as operating expenses;
+         no duplicate counting across PO, GRN, and Finance reports.
+      5. Mandatory Correction 2: Customer receivables strictly calculated customer-by-customer;
+         Customer B's advance never offsets Customer A's debt.
+      6. Mandatory Correction 3: Settled bank transfers separated from POS card collections;
+         POS card clearing balance reported separately.
+      7. Mandatory Correction 4: Verified supplier tax invoice VAT separated from estimated unbilled GRN VAT.
+      8. Egg damage/breakage write-off deduction from operating profit.
+      9. Role-based permissions: OWNER & ACCOUNTANT full access; MANAGER operational view;
+         SALESMAN & WAREHOUSE 403 Forbidden.
+      10. Bills summary API KPIs.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(
+            email="owner_erp@jadeed.ae",
+            password="ownerpassword123",
+            role=UserRole.OWNER,
+            first_name="Owner",
+            last_name="ERP",
+        )
+        self.accountant = User.objects.create_user(
+            email="accountant_erp@jadeed.ae",
+            password="accpassword123",
+            role=UserRole.ACCOUNTANT,
+            first_name="Accountant",
+            last_name="ERP",
+        )
+        self.manager = User.objects.create_user(
+            email="manager_erp@jadeed.ae",
+            password="mgrpassword123",
+            role=UserRole.MANAGER,
+            first_name="Manager",
+            last_name="ERP",
+        )
+        self.salesman = User.objects.create_user(
+            email="salesman_erp@jadeed.ae",
+            password="smpassword123",
+            role=UserRole.SALESMAN,
+            first_name="Salesman",
+            last_name="ERP",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="wh_erp@jadeed.ae",
+            password="whpassword123",
+            role=UserRole.WAREHOUSE,
+            first_name="Warehouse",
+            last_name="ERP",
+        )
+
+        self.warehouse = Warehouse.objects.create(name="Central Warehouse ERP", location="Al Aweer, Dubai")
+        self.supplier = Supplier.objects.create(
+            supplier_code="SUP-ERP-01",
+            name="Al Jazira Poultry Farm",
+            contact_person="Dr. Tariq",
+            phone="+971501239999",
+        )
+        self.customer_a = Customer.objects.create(
+            customer_code="CUST-ERP-A",
+            name="Supermarket Al Madina",
+            customer_type=CustomerType.SUPERMARKET,
+            phone="+971509998881",
+            credit_limit=Decimal("15000.00"),
+            area="Deira, Dubai",
+        )
+        self.customer_b = Customer.objects.create(
+            customer_code="CUST-ERP-B",
+            name="Baqala Al Baraha",
+            customer_type=CustomerType.SHOP,
+            phone="+971509998882",
+            credit_limit=Decimal("5000.00"),
+            area="Baraha, Dubai",
+        )
+        self.product = Product.objects.create(
+            name="Fresh White Eggs Medium",
+            egg_type=EggType.WHITE,
+            size=EggSize.MEDIUM,
+            brand="Jadeed Al Jazeera",
+        )
+        self.packaging_unit = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+        )
+        ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.packaging_unit,
+            selling_price=Decimal("18.00"),
+            purchase_price=Decimal("12.00"),
+        )
+
+    def _auth_headers(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_01_bill_creation_and_automatic_vat_calculation(self):
+        """Creating a vendor bill automatically computes 5% VAT and total amount with unique BIL code."""
+        today = timezone.localdate()
+        bill = create_bill(
+            vendor_name="DEWA Electricity & Water",
+            category=BillCategory.UTILITIES,
+            amount_before_vat=Decimal("1000.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+            bill_date=today,
+            description="Warehouse monthly electricity",
+        )
+        self.assertTrue(bill.bill_number.startswith("BIL-"))
+        self.assertEqual(bill.amount_before_vat, Decimal("1000.00"))
+        self.assertEqual(bill.vat_rate, Decimal("5.00"))
+        self.assertEqual(bill.vat_amount, Decimal("50.00"))
+        self.assertEqual(bill.total_amount, Decimal("1050.00"))
+        self.assertEqual(bill.paid_amount, Decimal("0.00"))
+        self.assertEqual(bill.outstanding_amount, Decimal("1050.00"))
+        self.assertEqual(bill.status, BillStatus.UNPAID)
+
+    def test_02_bill_partial_and_full_payment_transitions(self):
+        """Bill records partial and full payments, accurately updating status and outstanding balance."""
+        bill = create_bill(
+            vendor_name="Etisalat Telecom",
+            category=BillCategory.INTERNET_PHONE,
+            amount_before_vat=Decimal("500.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+        )
+        # Total = 500 + 25 = 525.00
+        self.assertEqual(bill.total_amount, Decimal("525.00"))
+
+        # 1. Partial Payment of 200.00
+        p1 = record_bill_payment(
+            bill=bill,
+            amount=Decimal("200.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            paid_by=self.accountant,
+            reference_number="WIRE-001",
+        )
+        self.assertTrue(p1.payment_number.startswith("BPAY-"))
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, BillStatus.PARTIALLY_PAID)
+        self.assertEqual(bill.paid_amount, Decimal("200.00"))
+        self.assertEqual(bill.outstanding_amount, Decimal("325.00"))
+
+        # 2. Final Payment of 325.00
+        p2 = record_bill_payment(
+            bill=bill,
+            amount=Decimal("325.00"),
+            payment_method=PaymentMethod.CASH,
+            paid_by=self.accountant,
+            reference_number="CASH-RECEIPT-01",
+        )
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, BillStatus.PAID)
+        self.assertEqual(bill.paid_amount, Decimal("525.00"))
+        self.assertEqual(bill.outstanding_amount, Decimal("0.00"))
+
+    def test_03_overpayment_prevention(self):
+        """Attempting to disburse more than the remaining outstanding balance raises a ValidationError."""
+        bill = create_bill(
+            vendor_name="Warehouse Landlord",
+            category=BillCategory.RENT,
+            amount_before_vat=Decimal("2000.00"),
+            vat_rate=Decimal("0.00"),
+            created_by=self.accountant,
+        )
+        # Outstanding is 2000.00. Attempt 2500.00
+        from rest_framework.exceptions import ValidationError
+        with self.assertRaises(ValidationError):
+            record_bill_payment(
+                bill=bill,
+                amount=Decimal("2500.00"),
+                payment_method=PaymentMethod.BANK_TRANSFER,
+                paid_by=self.accountant,
+            )
+
+    def test_04_mandatory_correction_1_supplier_bills_not_operating_expenses(self):
+        """
+        Mandatory Correction 1:
+        Supplier purchase bills linked to inventory purchases must NOT be counted as operating expenses.
+        No duplicate counting across PO, GRN, and Finance reports.
+        """
+        today = timezone.localdate()
+
+        # 1. Supplier Purchase Bill (Inventory): 10,000 AED pre-VAT (500 VAT)
+        sup_bill = create_bill(
+            vendor_name="Al Jazira Poultry Farm",
+            category=BillCategory.SUPPLIER_PURCHASE,
+            supplier_id=self.supplier.id,
+            amount_before_vat=Decimal("10000.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+            bill_date=today,
+        )
+
+        # 2. Operating Rent Bill (Expense): 1,500 AED pre-VAT
+        rent_bill = create_bill(
+            vendor_name="Al Quoz Real Estate",
+            category=BillCategory.RENT,
+            amount_before_vat=Decimal("1500.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+            bill_date=today,
+        )
+
+        # 3. Petty Operating Expense: 120.00 AED
+        exp = record_expense(
+            category=ExpenseCategory.FUEL,
+            description="Fleet diesel",
+            amount=Decimal("120.00"),
+            payment_method=PaymentMethod.CASH,
+            recorded_by=self.accountant,
+            expense_date=today,
+        )
+        approve_expense(exp, self.manager)
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+        # Operating expenses must be exactly: 1500 (rent) + 120 (petty fuel) = 1620.00 AED
+        # Strictly EXCLUDES the 10,000.00 AED supplier purchase bill!
+        self.assertEqual(resp.data["operating_expenses"]["total"], 1620.00)
+
+        # Total Purchases reflects the 10,000.00 AED inventory purchase
+        self.assertEqual(resp.data["purchases"]["verified_bills_cost"], 10000.00)
+        self.assertEqual(resp.data["purchases"]["total_purchase_costs"], 10000.00)
+
+    def test_05_mandatory_correction_2_isolated_customer_receivables(self):
+        """
+        Mandatory Correction 2:
+        Customer receivables must be calculated customer by customer.
+        Never offset Customer B's advance against Customer A's outstanding balance.
+        """
+        today = timezone.localdate()
+
+        # Customer A has an unpaid invoice of 3,000 AED
+        inv_a = Invoice.objects.create(
+            invoice_number="INV-CUST-A-01",
+            customer=self.customer_a,
+            invoice_date=today,
+            subtotal=Decimal("3000.00"),
+            taxable_amount=Decimal("3000.00"),
+            tax_amount=Decimal("0.00"),
+            total_amount=Decimal("3000.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+
+        # Customer B pays an unallocated advance of 2,000 AED
+        record_payment(
+            customer=self.customer_b,
+            amount=Decimal("2000.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            received_by=self.accountant,
+            payment_date=today,
+            invoice_allocations=[],  # unallocated advance
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        recv = resp.data["receivables"]
+
+        # Gross AR is strictly Customer A's 3,000 AED (never reduced by Customer B's 2,000 AED advance)
+        self.assertEqual(recv["gross_accounts_receivable"], 3000.00)
+        # Advance liabilities is strictly Customer B's 2,000 AED
+        self.assertEqual(recv["customer_advance_liabilities"], 2000.00)
+        self.assertEqual(recv["debtors_count"], 1)
+        self.assertEqual(recv["advances_count"], 1)
+
+    def test_06_mandatory_correction_3_settled_bank_vs_pos_card_clearing(self):
+        """
+        Mandatory Correction 3:
+        Separate settled bank transfers from POS card collections.
+        Report unsettled POS card clearing separately.
+        """
+        today = timezone.localdate()
+
+        # Settled Wire Transfer: 4,000 AED
+        record_payment(
+            customer=self.customer_a,
+            amount=Decimal("4000.00"),
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            received_by=self.accountant,
+            payment_date=today,
+        )
+
+        # POS Card Collection: 2,500 AED
+        record_payment(
+            customer=self.customer_b,
+            amount=Decimal("2500.00"),
+            payment_method=PaymentMethod.CARD,
+            received_by=self.accountant,
+            payment_date=today,
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        custody = resp.data["custody"]
+
+        # Bank balance includes only settled bank transfers
+        self.assertEqual(custody["settled_bank_balance"], 4000.00)
+        # Card clearing tracks POS merchant clearing balance separately
+        self.assertEqual(custody["pos_card_clearing"], 2500.00)
+
+    def test_07_mandatory_correction_4_verified_vat_vs_unbilled_grn_vat(self):
+        """
+        Mandatory Correction 4:
+        Separate verified supplier tax invoice VAT from estimated VAT on unbilled GRNs.
+        Explicitly disclaim official FTA VAT return.
+        """
+        today = timezone.localdate()
+
+        # Sales Output VAT = 50.00 AED
+        Invoice.objects.create(
+            invoice_number="INV-VAT-TEST",
+            customer=self.customer_a,
+            invoice_date=today,
+            subtotal=Decimal("1000.00"),
+            taxable_amount=Decimal("1000.00"),
+            tax_amount=Decimal("50.00"),
+            total_amount=Decimal("1050.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+
+        # Verified Supplier Tax Invoice: 600.00 AED net, 30.00 AED VAT
+        create_bill(
+            vendor_name="Al Jazira Poultry",
+            category=BillCategory.SUPPLIER_PURCHASE,
+            supplier_id=self.supplier.id,
+            amount_before_vat=Decimal("600.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+            bill_date=today,
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        vat = resp.data["vat"]
+
+        self.assertEqual(vat["output_vat"], 50.00)
+        self.assertEqual(vat["verified_supplier_input_vat"], 30.00)
+        self.assertEqual(vat["verified_net_vat_payable"], 20.00)  # 50 - 30
+        self.assertIn("Operational Tax Estimate", vat["disclaimer"])
+        self.assertIn("Not an official FTA VAT return", vat["disclaimer"])
+
+    def test_08_damaged_stock_write_off(self):
+        """Egg breakage and damage quarantined during the period is deducted from operating profit."""
+        today = timezone.localdate()
+
+        # Direct sale of 50 trays (1500 eggs) at 20.00 AED = 1000.00 AED (cost 12.00 = 600.00)
+        inv = Invoice.objects.create(
+            invoice_number="INV-DMG-01",
+            customer=self.customer_a,
+            invoice_date=today,
+            subtotal=Decimal("1000.00"),
+            taxable_amount=Decimal("1000.00"),
+            tax_amount=Decimal("0.00"),
+            total_amount=Decimal("1000.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.accountant,
+        )
+        InvoiceItem.objects.create(
+            invoice=inv,
+            product=self.product,
+            product_name=self.product.name,
+            product_code=self.product.product_code,
+            packaging_unit=self.packaging_unit,
+            packaging_unit_name=self.packaging_unit.name,
+            quantity=50,
+            base_quantity=1500,
+            unit_price=Decimal("20.00"),
+            cost_price=Decimal("12.00"),
+            taxable_amount=Decimal("1000.00"),
+            tax_rate=Decimal("0.00"),
+            tax_amount=Decimal("0.00"),
+            line_total=Decimal("1000.00"),
+        )
+        # Revenue 1000, COGS 600 -> Gross Profit = 400.00
+
+        # Record egg breakage: 100 eggs damaged in warehouse
+        loc = StockLocation.objects.filter(warehouse=self.warehouse).first()
+        if not loc:
+            loc = StockLocation.objects.create(
+                name="Central Storage Floor",
+                warehouse=self.warehouse,
+                location_type=StockLocationType.WAREHOUSE,
+            )
+        DamageRecord.objects.create(
+            product=self.product,
+            location=loc,
+            packaging_unit=self.packaging_unit,
+            quantity=100,
+            base_quantity=3000,
+            reason="Cracked during sorting",
+            reported_by=self.warehouse_user,
+        )
+
+        resp = self.client.get("/api/v1/finance/overview/?period=today", **self._auth_headers(self.accountant))
+        profit = resp.data["profitability"]
+
+        self.assertEqual(profit["gross_profit"], 400.00)
+        self.assertGreater(profit["damaged_stock_write_off"], 0.0)
+        self.assertEqual(profit["eggs_damaged_count"], 3000)
+        # Operating profit = Gross profit (400) - damage write-off
+        expected_operating_profit = round(400.00 - profit["damaged_stock_write_off"], 2)
+        self.assertEqual(profit["estimated_operating_profit"], expected_operating_profit)
+
+    def test_09_rbac_permissions_bills_and_finance(self):
+        """
+        RBAC:
+          - OWNER & ACCOUNTANT have full management of bills & executive financial access.
+          - MANAGER has read-only access to bills, and gets operational tier (confidential profit/bank stripped).
+          - SALESMAN & WAREHOUSE receive 403 Forbidden on bills and finance overview.
+        """
+        url_bills = "/api/v1/bills/"
+        url_finance = "/api/v1/finance/overview/"
+
+        # 1. Salesman & Warehouse blocked (403)
+        r_sm_bills = self.client.get(url_bills, **self._auth_headers(self.salesman))
+        self.assertEqual(r_sm_bills.status_code, status.HTTP_403_FORBIDDEN)
+        r_wh_bills = self.client.get(url_bills, **self._auth_headers(self.warehouse_user))
+        self.assertEqual(r_wh_bills.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Manager has GET (200), but POST is blocked (403)
+        r_mgr_get = self.client.get(url_bills, **self._auth_headers(self.manager))
+        self.assertEqual(r_mgr_get.status_code, status.HTTP_200_OK)
+        r_mgr_post = self.client.post(
+            url_bills,
+            {"vendor_name": "Test", "category": "FUEL", "amount_before_vat": "100.00"},
+            format="json",
+            **self._auth_headers(self.manager),
+        )
+        self.assertEqual(r_mgr_post.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 3. Manager finance overview is OPERATIONAL tier (bank & profit stripped)
+        r_mgr_fin = self.client.get(url_finance, **self._auth_headers(self.manager))
+        self.assertEqual(r_mgr_fin.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_mgr_fin.data["role_tier"], "OPERATIONAL")
+        self.assertIsNone(r_mgr_fin.data["bank_balance"]["operating_bank_balance"])
+        self.assertIn("notice", r_mgr_fin.data["profitability"])
+
+        # 4. Accountant has full access: POST bill and GET summary
+        r_acc_post = self.client.post(
+            url_bills,
+            {"vendor_name": "ADNOC Fuel", "category": "FUEL", "amount_before_vat": "300.00"},
+            format="json",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(r_acc_post.status_code, status.HTTP_201_CREATED)
+        bill_id = r_acc_post.data["id"]
+
+        # Pay action
+        r_pay = self.client.post(
+            f"/api/v1/bills/{bill_id}/pay/",
+            {"amount": "315.00", "payment_method": "BANK_TRANSFER"},
+            format="json",
+            **self._auth_headers(self.accountant),
+        )
+        self.assertEqual(r_pay.status_code, status.HTTP_201_CREATED)
+
+    def test_10_bills_summary_api(self):
+        """Bills summary endpoint returns correct aggregate counts and amounts."""
+        create_bill(
+            vendor_name="ADNOC",
+            category=BillCategory.FUEL,
+            amount_before_vat=Decimal("200.00"),
+            vat_rate=Decimal("5.00"),
+            created_by=self.accountant,
+        )
+        resp = self.client.get("/api/v1/bills/summary/", **self._auth_headers(self.accountant))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("total_count", resp.data)
+        self.assertIn("total_amount", resp.data)
+        self.assertIn("total_paid", resp.data)
+        self.assertIn("total_outstanding", resp.data)
+        self.assertIn("overdue_count", resp.data)
 

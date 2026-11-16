@@ -84,6 +84,36 @@ def calculate_line_amounts(
     return gross, disc, taxable, tax, total
 
 
+def resolve_current_unit_cost(product, packaging_unit, transaction_date=None):
+    """
+    Finds procurement unit cost active at transaction_date to freeze historical COGS on invoice line.
+    """
+    t_date = transaction_date or timezone.localdate()
+    if product and packaging_unit:
+        price = ProductPrice.objects.filter(
+            product=product,
+            packaging_unit=packaging_unit,
+            is_active=True,
+            effective_from__lte=t_date,
+            purchase_price__isnull=False,
+            purchase_price__gt=0,
+        ).order_by("-effective_from").first()
+        if price and price.purchase_price:
+            return price.purchase_price, False
+
+    from .models import PurchaseOrderItem, GoodsReceiptStatus
+    po_item = PurchaseOrderItem.objects.filter(
+        product=product,
+        packaging_unit=packaging_unit,
+        purchase_order__purchase_date__lte=t_date,
+        purchase_order__goods_receipts__status=GoodsReceiptStatus.POSTED,
+    ).order_by("-purchase_order__purchase_date").first()
+    if po_item and po_item.unit_price > 0:
+        return po_item.unit_price, False
+
+    return None, True
+
+
 def get_current_unit_price(product: Product, packaging_unit: PackagingUnit | None) -> Decimal:
     """
     Retrieves current active selling price for product & packaging unit.
@@ -439,6 +469,7 @@ def generate_invoice_for_delivery(
         )
 
         pkg_name = order_item.packaging_unit.get_name_display() if order_item.packaging_unit else "Pieces"
+        cost_price, is_est = resolve_current_unit_cost(order_item.product, order_item.packaging_unit, invoice.invoice_date)
 
         InvoiceItem.objects.create(
             invoice=invoice,
@@ -455,6 +486,8 @@ def generate_invoice_for_delivery(
             tax_rate=order_item.tax_rate,
             tax_amount=tax,
             line_total=line_total,
+            cost_price=cost_price,
+            is_cost_estimated=is_est,
         )
 
         subtotal += gross
@@ -685,6 +718,8 @@ def create_direct_sale(
             )
 
             pkg_name = line["packaging_unit"].get_name_display() if line["packaging_unit"] else "Pieces"
+            cost_price, is_est = resolve_current_unit_cost(line["product"], line["packaging_unit"], invoice.invoice_date)
+
             InvoiceItem.objects.create(
                 invoice=invoice,
                 product=line["product"],
@@ -700,6 +735,8 @@ def create_direct_sale(
                 tax_rate=line["tax_rate"],
                 tax_amount=line["tax_amount"],
                 line_total=line["line_total"],
+                cost_price=cost_price,
+                is_cost_estimated=is_est,
             )
 
         return order, delivery, invoice

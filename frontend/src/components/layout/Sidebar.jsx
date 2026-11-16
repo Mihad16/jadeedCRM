@@ -76,6 +76,8 @@ const ALL_NAV_SECTIONS = [
   {
     label: 'Finance',
     items: [
+      { to: '/finance', icon: LayoutDashboard, label: 'Finance Overview', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
+      { to: '/bills', icon: Receipt, label: 'Bills (AP)', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
       { to: '/invoices', icon: FileText, label: 'Invoices', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
       { to: '/payments', icon: CreditCard, label: 'Payments & Collections', salesmanLabel: 'My Collections', roles: ['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT'] },
       { to: '/statement', icon: FileText, label: 'Statement of Account', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },

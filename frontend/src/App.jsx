@@ -30,7 +30,9 @@ import PaymentsPage from './pages/PaymentsPage'
 import CustomerStatementPage from './pages/CustomerStatementPage'
 import CashHandoverPage from './pages/CashHandoverPage'
 import ExpensesPage from './pages/ExpensesPage'
+import BillsPage from './pages/BillsPage'
 import OwnerDashboardPage from './pages/OwnerDashboardPage'
+import FinanceOverviewPage from './pages/FinanceOverviewPage'
 import ReportsPage from './pages/ReportsPage'
 import DailyClosingsPage from './pages/DailyClosingsPage'
 import ProfilePage from './pages/ProfilePage'
@@ -105,6 +107,9 @@ export default function App() {
               </Route>
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
+                <Route path="finance" element={<FinanceOverviewPage />} />
+                <Route path="finance/overview" element={<FinanceOverviewPage />} />
+                <Route path="bills" element={<BillsPage />} />
                 <Route path="invoices" element={<InvoiceManagementPage />} />
                 <Route path="statement" element={<CustomerStatementPage />} />
                 <Route path="cash-handovers" element={<CashHandoverPage />} />

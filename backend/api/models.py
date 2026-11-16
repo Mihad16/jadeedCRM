@@ -1185,6 +1185,17 @@ class InvoiceItem(models.Model):
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("5.00"))
     tax_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
     line_total = models.DecimalField(max_digits=12, decimal_places=2)
+    cost_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text=_("Locked procurement unit cost at time of sale for immutable historical COGS"),
+    )
+    is_cost_estimated = models.BooleanField(
+        default=False,
+        help_text=_("True if unit cost was estimated/fallback rather than direct batch intake pricing"),
+    )
 
     class Meta:
         verbose_name = _("Invoice Item")
@@ -1793,6 +1804,24 @@ class PurchaseOrder(models.Model):
     def __str__(self):
         return f"{self.po_number or 'PO-DRAFT'} - {self.supplier.name} ({self.get_status_display()})"
 
+    @property
+    def total_grns_count(self):
+        """Total count of Goods Receipt Notes created for this PO."""
+        return self.goods_receipts.count()
+
+    @property
+    def posted_grns_count(self):
+        """Count of posted Goods Receipt Notes for this PO."""
+        return self.goods_receipts.filter(status="POSTED").count()
+
+    @property
+    def is_fully_received(self):
+        """Returns True if every line item on this PO has zero remaining quantity."""
+        items = list(self.items.all())
+        if not items:
+            return False
+        return all(item.remaining_quantity == 0 for item in items)
+
 
 class PurchaseOrderItem(models.Model):
     """
@@ -1869,6 +1898,433 @@ class PurchaseOrderItem(models.Model):
     def __str__(self):
         unit_str = self.packaging_unit.name if self.packaging_unit else "pcs"
         return f"{self.quantity} {unit_str} of {self.product.name} (PO: {self.purchase_order.po_number})"
+
+    @property
+    def total_delivered_quantity(self):
+        """Sum of delivery quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("current_delivery_quantity"))["total"]
+        return val or 0
+
+    @property
+    def total_accepted_quantity(self):
+        """Sum of accepted quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("accepted_quantity"))["total"]
+        return val or 0
+
+    @property
+    def total_damaged_quantity(self):
+        """Sum of damaged quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("damaged_quantity"))["total"]
+        return val or 0
+
+    @property
+    def total_rejected_quantity(self):
+        """Sum of rejected quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("rejected_quantity"))["total"]
+        return val or 0
+
+    @property
+    def remaining_quantity(self):
+        """Remaining undelivered quantity on this PO line item."""
+        return max(0, self.quantity - self.total_delivered_quantity)
+
+
+# ===========================================================================
+# Phase 2: Goods Receipt Note (GRN) & PO Receiving Workflow
+# ===========================================================================
+class GoodsReceiptStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    POSTED = "POSTED", _("Posted / Received")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class GoodsReceiptNote(models.Model):
+    """
+    Goods Receipt Note (GRN) for stock delivery from egg suppliers/farms
+    against an approved Purchase Order.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    grn_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.PROTECT,
+        related_name="goods_receipts",
+        help_text=_("Associated approved purchase order"),
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        related_name="goods_receipts",
+        help_text=_("Supplier fulfilling the order"),
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="goods_receipts",
+        help_text=_("Receiving warehouse depot"),
+    )
+    received_date = models.DateField(
+        default=timezone.localdate,
+        help_text=_("Physical receipt date"),
+    )
+    received_at = models.DateTimeField(
+        default=timezone.now,
+        help_text=_("Timestamp when goods receipt was confirmed"),
+    )
+    received_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="received_grns",
+        help_text=_("Warehouse user who verified and received the delivery"),
+    )
+    delivery_note_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Supplier's physical delivery challan / waybill / note reference"),
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=GoodsReceiptStatus.choices,
+        default=GoodsReceiptStatus.POSTED,
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        db_index=True,
+        help_text=_("Client idempotency key to prevent duplicate receipt submissions"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-received_date", "-created_at"]
+        verbose_name = _("Goods Receipt Note")
+        verbose_name_plural = _("Goods Receipt Notes")
+
+    def __str__(self):
+        return f"{self.grn_number or 'GRN-DRAFT'} - PO: {self.purchase_order.po_number} ({self.get_status_display()})"
+
+
+class GoodsReceiptItem(models.Model):
+    """
+    Line item for a Goods Receipt Note.
+    Records delivered, accepted, damaged, rejected, and missing counts.
+    Links accepted inventory directly to its StockMovement ledger entry.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    goods_receipt = models.ForeignKey(
+        GoodsReceiptNote,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    purchase_order_item = models.ForeignKey(
+        PurchaseOrderItem,
+        on_delete=models.PROTECT,
+        related_name="receipt_items",
+        help_text=_("Origin purchase order line item"),
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="goods_receipt_items",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="goods_receipt_items",
+    )
+    ordered_quantity = models.PositiveIntegerField(
+        help_text=_("Snapshot of total quantity ordered on PO item"),
+    )
+    previously_accepted_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Quantity accepted across prior GRNs at time of receipt"),
+    )
+    current_delivery_quantity = models.PositiveIntegerField(
+        help_text=_("Total physical count delivered in this shipment"),
+    )
+    accepted_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Good condition quantity accepted into warehouse stock"),
+    )
+    damaged_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Damaged/broken count excluded from available warehouse stock"),
+    )
+    rejected_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Rejected count (quality failure, spoiled) excluded from stock"),
+    )
+    missing_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Shortage between delivery count and accepted+damaged+rejected"),
+    )
+    base_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Converted base egg count for accepted quantity"),
+    )
+    batch_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Intake batch identifier for egg traceability"),
+    )
+    expiry_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text=_("Batch expiry date for perishable stock"),
+    )
+    stock_movement = models.ForeignKey(
+        StockMovement,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="grn_items",
+        help_text=_("StockMovement ledger record crediting warehouse stock"),
+    )
+    notes = models.TextField(blank=True, default="")
+    rejection_reason = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["goods_receipt", "id"]
+        verbose_name = _("Goods Receipt Item")
+        verbose_name_plural = _("Goods Receipt Items")
+
+    def __str__(self):
+        unit_str = self.packaging_unit.name if self.packaging_unit else "pcs"
+        return f"{self.accepted_quantity}/{self.current_delivery_quantity} {unit_str} of {self.product.name} (GRN: {self.goods_receipt.grn_number})"
+
+
+# ===========================================================================
+# Basic ERP Finance: Bills Management & Supplier Accounts Payable
+# ===========================================================================
+class BillCategory(models.TextChoices):
+    SUPPLIER_PURCHASE = "SUPPLIER_PURCHASE", _("Supplier Purchase Bill")
+    RENT = "RENT", _("Warehouse Rent")
+    UTILITIES = "UTILITIES", _("Electricity & Water")
+    INTERNET_PHONE = "INTERNET_PHONE", _("Internet & Telephone")
+    FUEL = "FUEL", _("Fuel")
+    MAINTENANCE = "MAINTENANCE", _("Vehicle Maintenance")
+    SALARY = "SALARY", _("Staff Salary")
+    PACKAGING = "PACKAGING", _("Packaging Materials")
+    OTHER = "OTHER", _("Other Expenses")
+
+
+class BillStatus(models.TextChoices):
+    UNPAID = "UNPAID", _("Unpaid")
+    PARTIALLY_PAID = "PARTIALLY_PAID", _("Partially Paid")
+    PAID = "PAID", _("Paid")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class Bill(models.Model):
+    """
+    Vendor or supplier invoice payable by the company.
+    Supports supplier purchase bills (linked to PO/GRN) and operational expenditure bills.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    bill_number = models.CharField(max_length=50, unique=True, db_index=True)
+    supplier = models.ForeignKey(
+        Supplier,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="bills",
+        help_text=_("Associated egg supplier/farm (for supplier purchase bills)"),
+    )
+    vendor_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=_("Vendor/payee name (e.g. DEWA, Du, Landlord, Fuel Station)"),
+    )
+    vendor_trn = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=_("Supplier or Vendor Tax Registration Number (TRN) for UAE VAT"),
+    )
+    category = models.CharField(
+        max_length=30,
+        choices=BillCategory.choices,
+        default=BillCategory.OTHER,
+        db_index=True,
+    )
+    bill_date = models.DateField(default=timezone.localdate)
+    due_date = models.DateField(null=True, blank=True)
+    description = models.TextField(blank=True, default="")
+
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="bills",
+        help_text=_("Optional link to Purchase Order"),
+    )
+    goods_receipt = models.ForeignKey(
+        GoodsReceiptNote,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="bills",
+        help_text=_("Optional link to Goods Receipt Note"),
+    )
+
+    amount_before_vat = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Net bill amount before VAT"),
+    )
+    vat_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Applicable input VAT rate (default 5.00%)"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated input VAT amount"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total payable bill amount in AED"),
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=BillStatus.choices,
+        default=BillStatus.UNPAID,
+        db_index=True,
+    )
+    attachment = models.FileField(
+        upload_to="bills/",
+        null=True,
+        blank=True,
+        help_text=_("Upload of physical supplier tax invoice or bill receipt"),
+    )
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_bills",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-bill_date", "-created_at"]
+        verbose_name = _("Bill")
+        verbose_name_plural = _("Bills")
+
+    def __str__(self):
+        vendor = self.supplier.name if self.supplier else self.vendor_name
+        return f"{self.bill_number} - {vendor}: {self.total_amount} AED ({self.get_status_display()})"
+
+    @property
+    def paid_amount(self) -> Decimal:
+        """Total confirmed payments made against this bill."""
+        val = self.payments.filter(
+            status=PaymentStatus.CONFIRMED
+        ).aggregate(total=models.Sum("amount"))["total"]
+        return val or Decimal("0.00")
+
+    @property
+    def outstanding_amount(self) -> Decimal:
+        """Remaining unpaid balance on this bill."""
+        if self.status == BillStatus.CANCELLED:
+            return Decimal("0.00")
+        return max(Decimal("0.00"), self.total_amount - self.paid_amount)
+
+    @property
+    def is_overdue(self) -> bool:
+        """Returns True if bill is unpaid/partially paid and past due date."""
+        if self.status in [BillStatus.PAID, BillStatus.CANCELLED]:
+            return False
+        if self.due_date and self.due_date < timezone.localdate():
+            return True
+        return False
+
+
+class BillPayment(models.Model):
+    """
+    Payment made against a vendor bill (full or partial payment).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment_number = models.CharField(max_length=50, unique=True, db_index=True)
+    bill = models.ForeignKey(
+        Bill,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text=_("Amount paid in AED"),
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.BANK_TRANSFER,
+    )
+    reference_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Cheque number, bank transfer reference, or transaction slip"),
+    )
+    notes = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.CONFIRMED,
+        db_index=True,
+    )
+    paid_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="bill_payments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-payment_date", "-created_at"]
+        verbose_name = _("Bill Payment")
+        verbose_name_plural = _("Bill Payments")
+
+    def __str__(self):
+        return f"{self.payment_number} -> {self.bill.bill_number}: {self.amount} AED ({self.get_payment_method_display()})"
+
+
 
 
 

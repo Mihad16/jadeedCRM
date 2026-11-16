@@ -514,7 +514,7 @@ class IsExpensePermission(BaseRolePermission):
 class IsFinancialDashboardPermission(BaseRolePermission):
     """
     Financial reports & executive dashboard:
-      - OWNER, MANAGER, ACCOUNTANT: Full access.
+      - OWNER, MANAGER, ACCOUNTANT: Full access (Manager scoped in service).
       - SALESMAN, WAREHOUSE: Forbidden.
     """
 
@@ -522,6 +522,33 @@ class IsFinancialDashboardPermission(BaseRolePermission):
         if not super().has_permission(request, view):
             return False
         return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+
+
+class IsBillPermission(BaseRolePermission):
+    """
+    Vendor Bills & AP permissions:
+      - OWNER, ACCOUNTANT: Full management and payment recording.
+      - MANAGER: Read-only access to bills.
+      - SALESMAN, WAREHOUSE: Forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.SALESMAN, UserRole.WAREHOUSE):
+            return False
+        if request.method in ["GET", "HEAD", "OPTIONS"]:
+            return request.user.role in (UserRole.OWNER, UserRole.ACCOUNTANT, UserRole.MANAGER)
+        return request.user.role in (UserRole.OWNER, UserRole.ACCOUNTANT)
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role in (UserRole.SALESMAN, UserRole.WAREHOUSE):
+            return False
+        if request.method in ["GET", "HEAD", "OPTIONS"]:
+            return request.user.role in (UserRole.OWNER, UserRole.ACCOUNTANT, UserRole.MANAGER)
+        return request.user.role in (UserRole.OWNER, UserRole.ACCOUNTANT)
 
 
 class IsDailyClosingPermission(BaseRolePermission):

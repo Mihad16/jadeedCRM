@@ -66,16 +66,26 @@ export default function ReportsPage() {
   return (
     <div className="space-y-6">
       {/* Top Header */}
-      <div>
-        <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-bold text-gray-900">Financial Reports & Exports</h1>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
-            Day 6 Exports
-          </span>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold text-gray-900">Financial Reports & Exports</h1>
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+              Audit & Compliance
+            </span>
+          </div>
+          <p className="text-sm text-gray-500 mt-1">
+            Export verified CSV and PDF financial statements, daily collections ledgers, and accounts receivable summaries.
+          </p>
         </div>
-        <p className="text-sm text-gray-500 mt-1">
-          Export verified CSV and PDF financial statements, daily collections ledgers, and accounts receivable summaries.
-        </p>
+
+        <Link
+          to="/finance"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-emerald-300 rounded-lg text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 shadow-sm transition-colors shrink-0"
+        >
+          <TrendingUp className="w-4 h-4 text-emerald-700" />
+          Finance Overview
+        </Link>
       </div>
 
       {/* Notifications */}

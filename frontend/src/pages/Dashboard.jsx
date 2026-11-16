@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import { fetchHealth } from '../api/health'
 import { inventoryApi } from '../api/inventory'
+import { financeApi } from '../api/finance'
 import { useAuth } from '../context/AuthContext'
 import SalesmanDashboard from './SalesmanDashboard'
 
@@ -125,6 +126,7 @@ export default function Dashboard() {
   const [healthLoading, setHealthLoading] = useState(true)
   const [healthError, setHealthError] = useState(false)
   const [invSummary, setInvSummary] = useState(null)
+  const [finOverview, setFinOverview] = useState(null)
 
   useEffect(() => {
     if (isSalesman) return // SalesmanDashboard handles its own data fetching
@@ -137,7 +139,13 @@ export default function Dashboard() {
     inventoryApi.getInventorySummary()
       .then(setInvSummary)
       .catch(() => {})
-  }, [isSalesman])
+
+    if (isOwner || isManager || isAccountant) {
+      financeApi.getFinanceOverview({ period: 'this_month' })
+        .then(setFinOverview)
+        .catch(() => {})
+    }
+  }, [isSalesman, isOwner, isManager, isAccountant])
 
   // Dedicated mobile-first dashboard for Salesmen
   if (isSalesman) {
@@ -202,9 +210,9 @@ export default function Dashboard() {
             <StatCard
               icon={TrendingUp}
               label="Revenue This Month"
-              value="AED —"
-              sub="Awaiting sales & finance"
-              accent="slate"
+              value={finOverview ? `AED ${Number(finOverview.sales?.net_sales || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}` : '—'}
+              sub="Net revenue excluding VAT"
+              accent="green"
             />
           </>
         )}
@@ -278,32 +286,32 @@ export default function Dashboard() {
         {isAccountant && (
           <>
             <StatCard
-              icon={CreditCard}
-              label="Pending Invoices"
-              value="—"
-              sub="Awaiting settlement"
-              accent="teal"
+              icon={TrendingUp}
+              label="Revenue (This Month)"
+              value={finOverview ? `AED ${Number(finOverview.sales?.net_sales || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}` : '—'}
+              sub={`${finOverview?.sales?.invoices_count || 0} commercial invoices`}
+              accent="green"
             />
             <StatCard
               icon={Receipt}
-              label="Expenses This Week"
-              value="AED —"
-              sub="Cash vouchers"
+              label="Operating Expenses"
+              value={finOverview ? `AED ${Number(finOverview.operating_expenses?.total || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}` : '—'}
+              sub="Approved this month"
               accent="amber"
             />
             <StatCard
               icon={Users}
               label="Customer Receivables"
-              value="AED —"
-              sub="Outstanding credit"
+              value={finOverview ? `AED ${Number(finOverview.receivables?.net_receivables || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}` : '—'}
+              sub="Net outstanding balance"
               accent="blue"
             />
             <StatCard
-              icon={TrendingUp}
-              label="Daily Closing Summary"
-              value="Ready"
-              sub="Reconciliation pending"
-              accent="green"
+              icon={CreditCard}
+              label="Cash Custody"
+              value={finOverview ? `AED ${Number(finOverview.cash_balance?.operating_cash_balance || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}` : '—'}
+              sub={`Transit: AED ${Number(finOverview?.cash_balance?.route_cash_in_transit || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}`}
+              accent="teal"
             />
           </>
         )}
@@ -416,6 +424,12 @@ export default function Dashboard() {
 
           {isAccountant && (
             <>
+              <QuickAction
+                icon={TrendingUp}
+                label="Finance Overview"
+                description="Live financial dashboard & KPIs"
+                to="/finance"
+              />
               <QuickAction
                 icon={CreditCard}
                 label="Customer Invoices"

@@ -95,6 +95,14 @@ export default function OwnerDashboardPage() {
           </button>
 
           <Link
+            to="/finance"
+            className="inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-300 rounded-lg text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 shadow-sm"
+          >
+            <TrendingUp className="w-4 h-4 text-emerald-700" />
+            Finance Overview
+          </Link>
+
+          <Link
             to="/reports"
             className="inline-flex items-center gap-1.5 px-3 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 shadow-sm"
           >

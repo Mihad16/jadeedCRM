@@ -27,6 +27,7 @@ router.register(r"cash-handovers", views.CashHandoverViewSet, basename="cash-han
 router.register(r"expenses", views.ExpenseViewSet, basename="expense")
 router.register(r"daily-closings", views.DailyClosingViewSet, basename="daily-closing")
 router.register(r"purchases", views.PurchaseOrderViewSet, basename="purchase-order")
+router.register(r"bills", views.BillViewSet, basename="bill")
 
 urlpatterns = [
     # Day 1: Health check
@@ -52,6 +53,7 @@ urlpatterns = [
     path("customers/<uuid:customer_id>/balance/", views.CustomerAccountBalanceView.as_view(), name="customer-balance"),
     path("customers/<uuid:customer_id>/statement/", views.CustomerStatementView.as_view(), name="customer-statement"),
     path("dashboard/owner/", views.OwnerDashboardFinancialView.as_view(), name="dashboard-owner"),
+    path("finance/overview/", views.FinanceOverviewView.as_view(), name="finance-overview"),
     path("reports/<str:report_type>/", views.ReportsExportView.as_view(), name="reports-export"),
     # Router endpoints
     path("", include(router.urls)),

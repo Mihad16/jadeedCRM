@@ -65,12 +65,17 @@ from .models import (
     StockMovement,
     StockReturnRequest,
     Supplier,
+    Bill,
+    BillCategory,
+    BillPayment,
+    BillStatus,
     User,
     UserRole,
     Warehouse,
 )
 from .permissions import (
     IsAdjustmentAdmin,
+    IsBillPermission,
     IsCashHandoverPermission,
     IsCustomerPermission,
     IsDailyClosingPermission,
@@ -93,6 +98,10 @@ from .permissions import (
 )
 from .throttling import LoginRateThrottle
 from .serializers import (
+    BillCreateInputSerializer,
+    BillPaymentInputSerializer,
+    BillPaymentSerializer,
+    BillSerializer,
     CashHandoverConfirmInputSerializer,
     CashHandoverCreateInputSerializer,
     CashHandoverSerializer,
@@ -185,6 +194,8 @@ from .closing_service import (
     review_daily_closing,
     submit_daily_closing,
 )
+from .finance_service import get_finance_overview_data
+from .bill_service import create_bill, record_bill_payment
 from .purchase_service import (
     approve_purchase_order,
     cancel_purchase_order,
@@ -1912,6 +1923,45 @@ class OwnerDashboardFinancialView(APIView):
         return Response(metrics, status=status.HTTP_200_OK)
 
 
+class FinanceOverviewView(APIView):
+    """
+    GET /api/v1/finance/overview/
+    Comprehensive, audited Finance Overview dashboard for Accountant, Owner, and Manager.
+    Provides all 14 financial metrics:
+      - Total Sales (Gross, Discounts, Net Sales Revenue excluding VAT, Output VAT)
+      - Actual Purchase Costs (Accepted stock intake from posted GRNs)
+      - Total Operating Expenses (Categorized approved expenditures)
+      - Gross Profit & Margin % (Net Sales - COGS)
+      - Net Profit & Margin % (Gross Profit - Operating Expenses)
+      - Output VAT (5% UAE VAT on sales)
+      - Eligible Input VAT (5% UAE VAT on received stock)
+      - Estimated Net VAT Payable to UAE FTA
+      - Total Customer Collections (Cash, Card, Bank Transfer)
+      - Total Supplier Payments (unavailable status)
+      - Customer Outstanding Balances (Accounts Receivable & Unallocated Credits)
+      - Supplier Outstanding Balances (unavailable status)
+      - Operating Cash Balance (inflows minus outflows, route cash in-transit)
+      - Operating Bank Balance (inflows minus outflows)
+      - Monthly trends for the current year
+      - Clear accounting explanations for every metric
+    """
+
+    permission_classes = [IsFinancialDashboardPermission]
+
+    def get(self, request):
+        period = request.query_params.get("period", "this_month").lower()
+        start_date_str = request.query_params.get("start_date")
+        end_date_str = request.query_params.get("end_date")
+
+        data = get_finance_overview_data(
+            period=period,
+            start_date_str=start_date_str,
+            end_date_str=end_date_str,
+            requesting_user=request.user,
+        )
+        return Response(data, status=status.HTTP_200_OK)
+
+
 class ReportsExportView(APIView):
     """
     CSV and PDF financial reports export endpoint.
@@ -2276,6 +2326,140 @@ class PurchaseOrderViewSet(viewsets.ModelViewSet):
             cancellation_reason=serializer.validated_data["cancellation_reason"],
         )
         return Response(self.get_serializer(cancelled).data, status=status.HTTP_200_OK)
+
+
+class BillViewSet(viewsets.ModelViewSet):
+    """
+    Vendor & Supplier Bills (Accounts Payable) Management.
+    """
+
+    serializer_class = BillSerializer
+    permission_classes = [IsBillPermission]
+
+    def get_queryset(self):
+        qs = (
+            Bill.objects.select_related("supplier", "purchase_order", "goods_receipt", "created_by")
+            .prefetch_related("payments", "payments__paid_by")
+            .order_by("-bill_date", "-created_at")
+        )
+
+        category = self.request.query_params.get("category")
+        if category:
+            qs = qs.filter(category=category.upper())
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        supplier_id = self.request.query_params.get("supplier")
+        if supplier_id:
+            qs = qs.filter(supplier_id=supplier_id)
+
+        from_date = self.request.query_params.get("from_date")
+        if from_date:
+            qs = qs.filter(bill_date__gte=from_date)
+
+        to_date = self.request.query_params.get("to_date")
+        if to_date:
+            qs = qs.filter(bill_date__lte=to_date)
+
+        overdue = self.request.query_params.get("overdue")
+        if overdue in ["true", "1", "True"]:
+            today = timezone.localdate()
+            qs = qs.filter(due_date__lt=today).exclude(status__in=[BillStatus.PAID, BillStatus.CANCELLED])
+
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                models.Q(bill_number__icontains=search)
+                | models.Q(vendor_name__icontains=search)
+                | models.Q(description__icontains=search)
+                | models.Q(vendor_trn__icontains=search)
+            )
+
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = BillCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        attachment = request.FILES.get("attachment")
+
+        bill = create_bill(
+            vendor_name=data.get("vendor_name", ""),
+            category=data["category"],
+            amount_before_vat=data["amount_before_vat"],
+            created_by=request.user,
+            supplier_id=data.get("supplier_id"),
+            vendor_trn=data.get("vendor_trn", ""),
+            bill_date=data.get("bill_date"),
+            due_date=data.get("due_date"),
+            description=data.get("description", ""),
+            vat_rate=data.get("vat_rate", Decimal("5.00")),
+            purchase_order_id=data.get("purchase_order_id"),
+            goods_receipt_id=data.get("goods_receipt_id"),
+            attachment=attachment,
+            notes=data.get("notes", ""),
+        )
+        return Response(self.get_serializer(bill).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="pay")
+    def pay(self, request, pk=None):
+        """Record a partial or full payment against the bill."""
+        if request.user.role not in [UserRole.OWNER, UserRole.ACCOUNTANT]:
+            return Response(
+                {"error": "Only Owners and Accountants can record bill payments."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = BillPaymentInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        bill = self.get_object()
+
+        payment = record_bill_payment(
+            bill=bill,
+            amount=data["amount"],
+            payment_method=data["payment_method"],
+            paid_by=request.user,
+            payment_date=data.get("payment_date"),
+            reference_number=data.get("reference_number", ""),
+            notes=data.get("notes", ""),
+        )
+        return Response(BillPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["get"], url_path="summary")
+    def summary(self, request):
+        """Aggregate summary KPIs for bills dashboard."""
+        bills = self.get_queryset()
+
+        total_count = bills.count()
+        total_amount = sum((b.total_amount for b in bills), Decimal("0.00"))
+        total_paid = sum((b.paid_amount for b in bills), Decimal("0.00"))
+        total_outstanding = sum((b.outstanding_amount for b in bills), Decimal("0.00"))
+
+        overdue_bills = [b for b in bills if b.is_overdue]
+        overdue_count = len(overdue_bills)
+        overdue_amount = sum((b.outstanding_amount for b in overdue_bills), Decimal("0.00"))
+
+        unpaid_count = bills.filter(status=BillStatus.UNPAID).count()
+        partially_paid_count = bills.filter(status=BillStatus.PARTIALLY_PAID).count()
+        paid_count = bills.filter(status=BillStatus.PAID).count()
+
+        return Response(
+            {
+                "total_count": total_count,
+                "total_amount": str(total_amount),
+                "total_paid": str(total_paid),
+                "total_outstanding": str(total_outstanding),
+                "overdue_count": overdue_count,
+                "overdue_amount": str(overdue_amount),
+                "unpaid_count": unpaid_count,
+                "partially_paid_count": partially_paid_count,
+                "paid_count": paid_count,
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 
 

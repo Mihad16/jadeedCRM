@@ -48,6 +48,10 @@ from .models import (
     StockMovement,
     StockReturnRequest,
     Supplier,
+    Bill,
+    BillCategory,
+    BillPayment,
+    BillStatus,
     User,
     UserRole,
     Warehouse,
@@ -1442,6 +1446,128 @@ class PurchaseOrderRejectInputSerializer(serializers.Serializer):
 
 class PurchaseOrderCancelInputSerializer(serializers.Serializer):
     cancellation_reason = serializers.CharField(min_length=3, max_length=1000)
+
+
+# ===========================================================================
+# Basic ERP Finance: Bill and Bill Payment Serializers
+# ===========================================================================
+class BillPaymentSerializer(serializers.ModelSerializer):
+    paid_by_name = serializers.SerializerMethodField()
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+
+    class Meta:
+        model = BillPayment
+        fields = [
+            "id",
+            "payment_number",
+            "bill",
+            "payment_date",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "reference_number",
+            "notes",
+            "status",
+            "paid_by",
+            "paid_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "payment_number", "created_at"]
+
+    def get_paid_by_name(self, obj) -> str:
+        if obj.paid_by:
+            return obj.paid_by.get_full_name() or obj.paid_by.email
+        return ""
+
+
+class BillPaymentInputSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices, default=PaymentMethod.BANK_TRANSFER)
+    payment_date = serializers.DateField(required=False)
+    reference_number = serializers.CharField(required=False, allow_blank=True, max_length=100)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class BillSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True, default="")
+    category_display = serializers.CharField(source="get_category_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    purchase_order_number = serializers.CharField(source="purchase_order.po_number", read_only=True, default="")
+    goods_receipt_number = serializers.CharField(source="goods_receipt.grn_number", read_only=True, default="")
+    created_by_name = serializers.SerializerMethodField()
+    paid_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    outstanding_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    is_overdue = serializers.BooleanField(read_only=True)
+    payments = BillPaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Bill
+        fields = [
+            "id",
+            "bill_number",
+            "supplier",
+            "supplier_name",
+            "vendor_name",
+            "vendor_trn",
+            "category",
+            "category_display",
+            "bill_date",
+            "due_date",
+            "description",
+            "purchase_order",
+            "purchase_order_number",
+            "goods_receipt",
+            "goods_receipt_number",
+            "amount_before_vat",
+            "vat_rate",
+            "vat_amount",
+            "total_amount",
+            "paid_amount",
+            "outstanding_amount",
+            "status",
+            "status_display",
+            "is_overdue",
+            "attachment",
+            "notes",
+            "created_by",
+            "created_by_name",
+            "payments",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "bill_number",
+            "vat_amount",
+            "total_amount",
+            "paid_amount",
+            "outstanding_amount",
+            "status",
+            "is_overdue",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ""
+
+
+class BillCreateInputSerializer(serializers.Serializer):
+    vendor_name = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    supplier_id = serializers.UUIDField(required=False, allow_null=True)
+    vendor_trn = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    category = serializers.ChoiceField(choices=BillCategory.choices, default=BillCategory.OTHER)
+    bill_date = serializers.DateField(required=False)
+    due_date = serializers.DateField(required=False, allow_null=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+    amount_before_vat = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"))
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal("5.00"))
+    purchase_order_id = serializers.UUIDField(required=False, allow_null=True)
+    goods_receipt_id = serializers.UUIDField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
 
 
 
