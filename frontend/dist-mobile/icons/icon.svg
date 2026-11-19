@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#047857" />
+      <stop offset="50%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    
+    <!-- Egg Outer Glow Gradient -->
+    <linearGradient id="eggGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="70%" stop-color="#f8fafc" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
+
+    <!-- Golden Yolk / Growth Accent Gradient -->
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="60%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+
+    <!-- Drop Shadow -->
+    <filter id="shadow" x="-10%" y="-10%" width="125%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.35" />
+    </filter>
+  </defs>
+
+  <!-- Background Squircle / Shield -->
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+
+  <!-- Inner Subtle Ring -->
+  <rect x="20" y="20" width="472" height="472" rx="96" fill="none" stroke="#34d399" stroke-width="3" stroke-opacity="0.3" />
+
+  <!-- Center Egg Emblem with Shadow -->
+  <g filter="url(#shadow)">
+    <!-- Stylized Egg Silhouette: centered at (256, 260), width ~210, height ~280 -->
+    <!-- Egg path: narrower top, wider bottom -->
+    <path d="M 256 120
+             C 325 120 375 220 375 295
+             C 375 375 320 425 256 425
+             C 192 425 137 375 137 295
+             C 137 220 187 120 256 120 Z"
+          fill="url(#eggGrad)" />
+
+    <!-- Golden Commercial Rising Curve / Yolk Motif inside Egg -->
+    <circle cx="256" cy="305" r="68" fill="url(#goldGrad)" />
+    
+    <!-- Stylized "J" for Jadeed in Emerald inside the yolk -->
+    <path d="M 268 268
+             L 268 318
+             C 268 335 256 345 240 345
+             C 228 345 220 339 216 331
+             L 230 321
+             C 232 325 235 328 240 328
+             C 247 328 251 324 251 316
+             L 251 268 Z"
+          fill="#065f46" />
+
+    <!-- Small Star / Crown Accent at top of egg -->
+    <path d="M 256 142 L 260 152 L 271 153 L 262 160 L 265 170 L 256 164 L 247 170 L 250 160 L 241 153 L 252 152 Z"
+          fill="#f59e0b" />
+  </g>
+</svg>

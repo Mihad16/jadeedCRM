@@ -498,6 +498,15 @@ class ProductPriceSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Purchase price cannot be negative.")
         return value
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request and hasattr(request, "user") and request.user.is_authenticated:
+            if getattr(request.user, "role", None) == UserRole.SALESMAN:
+                data.pop("purchase_price", None)
+                data.pop("default_purchase_price", None)
+        return data
+
 
 class ProductSerializer(serializers.ModelSerializer):
     """Serializer for Egg Products with nested active price matrix."""
@@ -530,6 +539,20 @@ class ProductSerializer(serializers.ModelSerializer):
         if not attrs.get("product_code") and not self.instance:
             attrs["product_code"] = generate_code("PRD", Product, "product_code")
         return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request and hasattr(request, "user") and request.user.is_authenticated:
+            if getattr(request.user, "role", None) == UserRole.SALESMAN:
+                data.pop("purchase_price", None)
+                data.pop("default_purchase_price", None)
+                if "prices" in data and isinstance(data["prices"], list):
+                    for p in data["prices"]:
+                        if isinstance(p, dict):
+                            p.pop("purchase_price", None)
+                            p.pop("default_purchase_price", None)
+        return data
 
 
 # ===========================================================================
@@ -878,6 +901,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             'approved_by',
             'approved_by_name',
             'approved_at',
+            'idempotency_key',
             'items',
             'created_at',
             'updated_at',
@@ -1028,6 +1052,7 @@ class SalesOrderCreateInputSerializer(serializers.Serializer):
     customer_id = serializers.UUIDField()
     salesman_id = serializers.IntegerField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
     items = OrderLineInputSerializer(many=True)
 
 
@@ -1046,6 +1071,7 @@ class DirectSaleInputSerializer(serializers.Serializer):
     customer_id = serializers.UUIDField()
     salesman_id = serializers.IntegerField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
     items = OrderLineInputSerializer(many=True)
 
 

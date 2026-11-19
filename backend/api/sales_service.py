@@ -14,7 +14,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import io
 import uuid
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -42,7 +42,7 @@ from .models import (
     UserRole,
     Warehouse,
 )
-from .inventory_service import calculate_base_quantity, get_available_stock
+from .inventory_service import calculate_base_quantity, get_available_stock, get_location_balance
 
 # Default UAE VAT rate
 DEFAULT_VAT_RATE = Decimal(getattr(settings, "DEFAULT_TAX_RATE", "5.00"))
@@ -146,6 +146,7 @@ def create_sales_order(
     status: str = OrderStatus.PENDING,
     notes: str = "",
     created_by: User = None,
+    idempotency_key: str | None = None,
     **kwargs,
 ) -> SalesOrder:
     """
@@ -156,6 +157,14 @@ def create_sales_order(
         customer = kwargs["customer_id"]
     if "salesman_id" in kwargs and salesman is None:
         salesman = kwargs["salesman_id"]
+    if not idempotency_key and "idempotency_key" in kwargs:
+        idempotency_key = kwargs["idempotency_key"]
+
+    clean_key = idempotency_key.strip() if idempotency_key and isinstance(idempotency_key, str) else None
+    if clean_key:
+        existing = SalesOrder.objects.filter(idempotency_key=clean_key).first()
+        if existing:
+            return existing
 
     if not isinstance(customer, Customer):
         customer = Customer.objects.filter(id=customer).first()
@@ -186,91 +195,99 @@ def create_sales_order(
             {"non_field_errors": [f"Cannot create orders for {today_date} because Daily Closing for salesman {salesman.get_full_name() or salesman.email} is already APPROVED. Authorized reopening is required."]}
         )
 
-    with transaction.atomic():
-        order_number = generate_business_code("SO", SalesOrder, "order_number")
+    try:
+        with transaction.atomic():
+            order_number = generate_business_code("SO", SalesOrder, "order_number")
 
-        order = SalesOrder.objects.create(
-            order_number=order_number,
-            customer=customer,
-            salesman=salesman,
-            sales_type=sales_type,
-            status=status,
-            order_date=timezone.localdate(),
-            notes=notes.strip(),
-            created_by=created_by or salesman,
-        )
-
-        subtotal = Decimal("0.00")
-        total_discount = Decimal("0.00")
-        total_tax = Decimal("0.00")
-        final_total = Decimal("0.00")
-
-        for item_data in items_data:
-            product = Product.objects.get(id=item_data["product_id"])
-            if not product.is_active:
-                raise ValidationError({"items": f"Product '{product.name}' is inactive."})
-
-            packaging_unit = None
-            if item_data.get("packaging_unit_id"):
-                packaging_unit = PackagingUnit.objects.get(id=item_data["packaging_unit_id"])
-
-            quantity = int(item_data["quantity"])
-            if quantity <= 0:
-                raise ValidationError({"items": "Item quantity must be greater than zero."})
-
-            base_quantity = calculate_base_quantity(quantity, packaging_unit)
-
-            # Determine unit price (from payload if authorized or from current catalog price)
-            unit_price_val = item_data.get("unit_price")
-            if unit_price_val is not None:
-                unit_price = Decimal(str(unit_price_val)).quantize(Decimal("0.01"))
-            else:
-                unit_price = get_current_unit_price(product, packaging_unit)
-                if unit_price <= Decimal("0.00"):
-                    raise ValidationError(
-                        {"items": f"No active price configured for {product.name} ({packaging_unit.name if packaging_unit else 'pieces'})."}
-                    )
-
-            discount_val = Decimal(str(item_data.get("discount", "0.00"))).quantize(Decimal("0.01"))
-            # Enforce discount boundary for salesman role (max 10% line discount)
-            if created_by and created_by.role == UserRole.SALESMAN:
-                gross_line = Decimal(quantity) * unit_price
-                max_allowed_disc = (gross_line * Decimal("0.10")).quantize(Decimal("0.01"))
-                if discount_val > max_allowed_disc:
-                    raise ValidationError(
-                        {"items": f"Discount exceeds salesman threshold (max 10% = {max_allowed_disc} AED)."}
-                    )
-
-            tax_rate_val = Decimal(str(item_data.get("tax_rate", str(DEFAULT_VAT_RATE))))
-            gross, disc, taxable, tax, total = calculate_line_amounts(
-                quantity, unit_price, discount_val, tax_rate_val
+            order = SalesOrder.objects.create(
+                order_number=order_number,
+                customer=customer,
+                salesman=salesman,
+                sales_type=sales_type,
+                status=status,
+                order_date=timezone.localdate(),
+                notes=notes.strip(),
+                created_by=created_by or salesman,
+                idempotency_key=clean_key,
             )
 
-            SalesOrderItem.objects.create(
-                order=order,
-                product=product,
-                packaging_unit=packaging_unit,
-                quantity=quantity,
-                base_quantity=base_quantity,
-                unit_price=unit_price,
-                discount=disc,
-                tax_rate=tax_rate_val,
-                tax_amount=tax,
-                line_total=total,
-            )
+            subtotal = Decimal("0.00")
+            total_discount = Decimal("0.00")
+            total_tax = Decimal("0.00")
+            final_total = Decimal("0.00")
 
-            subtotal += gross
-            total_discount += disc
-            total_tax += tax
-            final_total += total
+            for item_data in items_data:
+                product = Product.objects.get(id=item_data["product_id"])
+                if not product.is_active:
+                    raise ValidationError({"items": f"Product '{product.name}' is inactive."})
 
-        order.subtotal = subtotal
-        order.discount_amount = total_discount
-        order.tax_amount = total_tax
-        order.total_amount = final_total
-        order.save(update_fields=["subtotal", "discount_amount", "tax_amount", "total_amount"])
+                packaging_unit = None
+                if item_data.get("packaging_unit_id"):
+                    packaging_unit = PackagingUnit.objects.get(id=item_data["packaging_unit_id"])
 
-        return order
+                quantity = int(item_data["quantity"])
+                if quantity <= 0:
+                    raise ValidationError({"items": "Item quantity must be greater than zero."})
+
+                base_quantity = calculate_base_quantity(quantity, packaging_unit)
+
+                # Determine unit price (from payload if authorized or from current catalog price)
+                unit_price_val = item_data.get("unit_price")
+                if unit_price_val is not None:
+                    unit_price = Decimal(str(unit_price_val)).quantize(Decimal("0.01"))
+                else:
+                    unit_price = get_current_unit_price(product, packaging_unit)
+                    if unit_price <= Decimal("0.00"):
+                        raise ValidationError(
+                            {"items": f"No active price configured for {product.name} ({packaging_unit.name if packaging_unit else 'pieces'})."}
+                        )
+
+                discount_val = Decimal(str(item_data.get("discount", "0.00"))).quantize(Decimal("0.01"))
+                # Enforce discount boundary for salesman role (max 10% line discount)
+                if created_by and created_by.role == UserRole.SALESMAN:
+                    gross_line = Decimal(quantity) * unit_price
+                    max_allowed_disc = (gross_line * Decimal("0.10")).quantize(Decimal("0.01"))
+                    if discount_val > max_allowed_disc:
+                        raise ValidationError(
+                            {"items": f"Discount exceeds salesman threshold (max 10% = {max_allowed_disc} AED)."}
+                        )
+
+                tax_rate_val = Decimal(str(item_data.get("tax_rate", str(DEFAULT_VAT_RATE))))
+                gross, disc, taxable, tax, total = calculate_line_amounts(
+                    quantity, unit_price, discount_val, tax_rate_val
+                )
+
+                SalesOrderItem.objects.create(
+                    order=order,
+                    product=product,
+                    packaging_unit=packaging_unit,
+                    quantity=quantity,
+                    base_quantity=base_quantity,
+                    unit_price=unit_price,
+                    discount=disc,
+                    tax_rate=tax_rate_val,
+                    tax_amount=tax,
+                    line_total=total,
+                )
+
+                subtotal += gross
+                total_discount += disc
+                total_tax += tax
+                final_total += total
+
+            order.subtotal = subtotal
+            order.discount_amount = total_discount
+            order.tax_amount = total_tax
+            order.total_amount = final_total
+            order.save(update_fields=["subtotal", "discount_amount", "tax_amount", "total_amount"])
+
+            return order
+    except IntegrityError:
+        if clean_key:
+            existing = SalesOrder.objects.filter(idempotency_key=clean_key).first()
+            if existing:
+                return existing
+        raise
 
 
 def approve_sales_order(order: SalesOrder, approved_by: User) -> SalesOrder:
@@ -343,6 +360,8 @@ def create_delivery(
         else:
             source_loc = StockLocation.get_salesman_location(order.salesman)
 
+        # Lock source location row to serialize concurrent delivery deductions
+        StockLocation.objects.select_for_update().get(id=source_loc.id)
         customer_loc = StockLocation.get_customer_location(order.customer)
         delivery_number = generate_business_code("DEL", Delivery, "delivery_number")
 
@@ -531,6 +550,7 @@ def create_direct_sale(
     items_data: list = None,
     notes: str = "",
     created_by: User = None,
+    idempotency_key: str | None = None,
     **kwargs,
 ) -> tuple[SalesOrder, Delivery, Invoice]:
     """
@@ -546,6 +566,16 @@ def create_direct_sale(
         customer = kwargs["customer_id"]
     if "salesman_id" in kwargs and salesman is None:
         salesman = kwargs["salesman_id"]
+    if not idempotency_key and "idempotency_key" in kwargs:
+        idempotency_key = kwargs["idempotency_key"]
+
+    clean_key = idempotency_key.strip() if idempotency_key and isinstance(idempotency_key, str) else None
+    if clean_key:
+        existing_order = SalesOrder.objects.filter(idempotency_key=clean_key).first()
+        if existing_order:
+            delivery = Delivery.objects.filter(order=existing_order).first()
+            invoice = Invoice.objects.filter(sales_order=existing_order).first()
+            return existing_order, delivery, invoice
 
     if not isinstance(customer, Customer):
         customer = Customer.objects.filter(id=customer).first()
@@ -576,184 +606,204 @@ def create_direct_sale(
             {"non_field_errors": [f"Cannot execute direct sales for {today_date} because Daily Closing for salesman {salesman.get_full_name() or salesman.email} is already APPROVED. Authorized reopening is required."]}
         )
 
-    with transaction.atomic():
-        salesman_loc = StockLocation.get_salesman_location(salesman)
-        customer_loc = StockLocation.get_customer_location(customer)
+    try:
+        with transaction.atomic():
+            salesman_loc = StockLocation.get_salesman_location(salesman)
+            # PostgreSQL row locking on salesman location to serialize concurrent sales
+            StockLocation.objects.select_for_update().get(id=salesman_loc.id)
+            customer_loc = StockLocation.get_customer_location(customer)
 
-        # 1. First Pass: Validate and calculate stock sufficiency
-        validated_lines = []
-        for line in items_data:
-            product = Product.objects.get(id=line["product_id"])
-            packaging_unit = None
-            if line.get("packaging_unit_id"):
-                packaging_unit = PackagingUnit.objects.get(id=line["packaging_unit_id"])
+            # 1. First Pass: Validate and calculate stock sufficiency
+            validated_lines = []
+            for line in items_data:
+                product = Product.objects.get(id=line["product_id"])
+                packaging_unit = None
+                if line.get("packaging_unit_id"):
+                    packaging_unit = PackagingUnit.objects.get(id=line["packaging_unit_id"])
 
-            quantity = int(line["quantity"])
-            if quantity <= 0:
-                raise ValidationError({"items": "Quantity must be greater than zero."})
+                quantity = int(line["quantity"])
+                if quantity <= 0:
+                    raise ValidationError({"items": "Quantity must be greater than zero."})
 
-            base_quantity = calculate_base_quantity(quantity, packaging_unit)
+                base_quantity = calculate_base_quantity(quantity, packaging_unit)
 
-            # Check salesman van stock
-            available = get_available_stock(salesman_loc, product)
-            if available < base_quantity:
-                unit_str = packaging_unit.name if packaging_unit else "eggs"
-                raise ValidationError(
-                    {
-                        "items": (
-                            f"Insufficient stock on van for '{product.name}'. "
-                            f"Required: {base_quantity} eggs ({quantity} {unit_str}), "
-                            f"Available on van: {available} eggs."
-                        )
-                    }
-                )
-
-            # Determine unit price
-            unit_price_val = line.get("unit_price")
-            if unit_price_val is not None:
-                unit_price = Decimal(str(unit_price_val)).quantize(Decimal("0.01"))
-            else:
-                unit_price = get_current_unit_price(product, packaging_unit)
-                if unit_price <= Decimal("0.00"):
+                # Check salesman van stock
+                available = get_available_stock(salesman_loc, product)
+                if available < base_quantity:
+                    unit_str = packaging_unit.name if packaging_unit else "eggs"
                     raise ValidationError(
-                        {"items": f"No active selling price configured for {product.name}."}
+                        {
+                            "items": (
+                                f"Insufficient stock on van for '{product.name}'. "
+                                f"Required: {base_quantity} eggs ({quantity} {unit_str}), "
+                                f"Available on van: {available} eggs."
+                            )
+                        }
                     )
 
-            discount_val = Decimal(str(line.get("discount", "0.00"))).quantize(Decimal("0.01"))
-            tax_rate_val = Decimal(str(line.get("tax_rate", str(DEFAULT_VAT_RATE))))
-            gross, disc, taxable, tax, total = calculate_line_amounts(
-                quantity, unit_price, discount_val, tax_rate_val
+                # Determine unit price
+                unit_price_val = line.get("unit_price")
+                if unit_price_val is not None:
+                    unit_price = Decimal(str(unit_price_val)).quantize(Decimal("0.01"))
+                else:
+                    unit_price = get_current_unit_price(product, packaging_unit)
+                    if unit_price <= Decimal("0.00"):
+                        raise ValidationError(
+                            {"items": f"No active selling price configured for {product.name}."}
+                        )
+
+                discount_val = Decimal(str(line.get("discount", "0.00"))).quantize(Decimal("0.01"))
+                tax_rate_val = Decimal(str(line.get("tax_rate", str(DEFAULT_VAT_RATE))))
+                gross, disc, taxable, tax, total = calculate_line_amounts(
+                    quantity, unit_price, discount_val, tax_rate_val
+                )
+
+                validated_lines.append({
+                    "product": product,
+                    "packaging_unit": packaging_unit,
+                    "quantity": quantity,
+                    "base_quantity": base_quantity,
+                    "unit_price": unit_price,
+                    "discount": disc,
+                    "taxable": taxable,
+                    "tax_rate": tax_rate_val,
+                    "tax_amount": tax,
+                    "line_total": total,
+                    "gross": gross,
+                })
+
+            # 2. Create Order
+            order_number = generate_business_code("SO", SalesOrder, "order_number")
+            order = SalesOrder.objects.create(
+                order_number=order_number,
+                customer=customer,
+                salesman=salesman,
+                sales_type=SalesType.DIRECT_SALE,
+                status=OrderStatus.DELIVERED,
+                order_date=timezone.localdate(),
+                notes=notes.strip(),
+                created_by=created_by or salesman,
+                approved_by=created_by or salesman,
+                approved_at=timezone.now(),
+                idempotency_key=clean_key,
             )
 
-            validated_lines.append({
-                "product": product,
-                "packaging_unit": packaging_unit,
-                "quantity": quantity,
-                "base_quantity": base_quantity,
-                "unit_price": unit_price,
-                "discount": disc,
-                "taxable": taxable,
-                "tax_rate": tax_rate_val,
-                "tax_amount": tax,
-                "line_total": total,
-                "gross": gross,
-            })
+            subtotal = sum(item["gross"] for item in validated_lines)
+            total_discount = sum(item["discount"] for item in validated_lines)
+            total_tax = sum(item["tax_amount"] for item in validated_lines)
+            total_amount = sum(item["line_total"] for item in validated_lines)
 
-        # 2. Create Order
-        order_number = generate_business_code("SO", SalesOrder, "order_number")
-        order = SalesOrder.objects.create(
-            order_number=order_number,
-            customer=customer,
-            salesman=salesman,
-            sales_type=SalesType.DIRECT_SALE,
-            status=OrderStatus.DELIVERED,
-            order_date=timezone.localdate(),
-            notes=notes.strip(),
-            created_by=created_by or salesman,
-            approved_by=created_by or salesman,
-            approved_at=timezone.now(),
-        )
+            order.subtotal = subtotal
+            order.discount_amount = total_discount
+            order.tax_amount = total_tax
+            order.total_amount = total_amount
+            order.save(update_fields=["subtotal", "discount_amount", "tax_amount", "total_amount"])
 
-        subtotal = sum(item["gross"] for item in validated_lines)
-        total_discount = sum(item["discount"] for item in validated_lines)
-        total_tax = sum(item["tax_amount"] for item in validated_lines)
-        total_amount = sum(item["line_total"] for item in validated_lines)
-
-        order.subtotal = subtotal
-        order.discount_amount = total_discount
-        order.tax_amount = total_tax
-        order.total_amount = total_amount
-        order.save(update_fields=["subtotal", "discount_amount", "tax_amount", "total_amount"])
-
-        # 3. Create Delivery
-        delivery_number = generate_business_code("DEL", Delivery, "delivery_number")
-        delivery = Delivery.objects.create(
-            delivery_number=delivery_number,
-            order=order,
-            salesman=salesman,
-            delivery_date=timezone.localdate(),
-            status=DeliveryStatus.DELIVERED,
-            notes=f"Instant Direct Sale: {order_number}",
-            delivered_by=created_by or salesman,
-        )
-
-        # 4. Create Invoice
-        invoice_number = generate_business_code("INV", Invoice, "invoice_number")
-        invoice = Invoice.objects.create(
-            invoice_number=invoice_number,
-            customer=customer,
-            sales_order=order,
-            delivery=delivery,
-            invoice_date=timezone.localdate(),
-            subtotal=subtotal,
-            discount_amount=total_discount,
-            taxable_amount=subtotal - total_discount,
-            tax_amount=total_tax,
-            total_amount=total_amount,
-            status=InvoiceStatus.ISSUED,
-            notes=notes.strip(),
-            created_by=created_by or salesman,
-        )
-
-        # 5. Create Order Items, Stock Movement, Delivery Items & Invoice Items
-        for line in validated_lines:
-            order_item = SalesOrderItem.objects.create(
+            # 3. Create Delivery
+            delivery_number = generate_business_code("DEL", Delivery, "delivery_number")
+            delivery = Delivery.objects.create(
+                delivery_number=delivery_number,
                 order=order,
-                product=line["product"],
-                packaging_unit=line["packaging_unit"],
-                quantity=line["quantity"],
-                base_quantity=line["base_quantity"],
-                unit_price=line["unit_price"],
-                discount=line["discount"],
-                tax_rate=line["tax_rate"],
-                tax_amount=line["tax_amount"],
-                line_total=line["line_total"],
+                salesman=salesman,
+                delivery_date=timezone.localdate(),
+                status=DeliveryStatus.DELIVERED,
+                notes=f"Instant Direct Sale: {order_number}",
+                delivered_by=created_by or salesman,
             )
 
-            movement = StockMovement.objects.create(
-                product=line["product"],
-                source_location=salesman_loc,
-                destination_location=customer_loc,
-                movement_type=MovementType.SALE,
-                quantity=line["quantity"],
-                packaging_unit=line["packaging_unit"],
-                base_quantity=line["base_quantity"],
-                reference_number=f"DIR-{order_number}",
-                notes=f"Direct Sale to {customer.name}",
+            # 4. Create Invoice
+            invoice_number = generate_business_code("INV", Invoice, "invoice_number")
+            invoice = Invoice.objects.create(
+                invoice_number=invoice_number,
+                customer=customer,
+                sales_order=order,
+                delivery=delivery,
+                invoice_date=timezone.localdate(),
+                subtotal=subtotal,
+                discount_amount=total_discount,
+                taxable_amount=subtotal - total_discount,
+                tax_amount=total_tax,
+                total_amount=total_amount,
+                status=InvoiceStatus.ISSUED,
+                notes=notes.strip(),
                 created_by=created_by or salesman,
             )
 
-            DeliveryItem.objects.create(
-                delivery=delivery,
-                order_item=order_item,
-                quantity_delivered=line["quantity"],
-                base_quantity_delivered=line["base_quantity"],
-                movement=movement,
-            )
+            # 5. Create Order Items, Stock Movement, Delivery Items & Invoice Items
+            for line in validated_lines:
+                order_item = SalesOrderItem.objects.create(
+                    order=order,
+                    product=line["product"],
+                    packaging_unit=line["packaging_unit"],
+                    quantity=line["quantity"],
+                    base_quantity=line["base_quantity"],
+                    unit_price=line["unit_price"],
+                    discount=line["discount"],
+                    tax_rate=line["tax_rate"],
+                    tax_amount=line["tax_amount"],
+                    line_total=line["line_total"],
+                )
 
-            pkg_name = line["packaging_unit"].get_name_display() if line["packaging_unit"] else "Pieces"
-            cost_price, is_est = resolve_current_unit_cost(line["product"], line["packaging_unit"], invoice.invoice_date)
+                movement = StockMovement.objects.create(
+                    product=line["product"],
+                    source_location=salesman_loc,
+                    destination_location=customer_loc,
+                    movement_type=MovementType.SALE,
+                    quantity=line["quantity"],
+                    packaging_unit=line["packaging_unit"],
+                    base_quantity=line["base_quantity"],
+                    reference_number=f"DIR-{order_number}",
+                    notes=f"Direct Sale to {customer.name}",
+                    created_by=created_by or salesman,
+                )
 
-            InvoiceItem.objects.create(
-                invoice=invoice,
-                product=line["product"],
-                product_name=line["product"].name,
-                product_code=line["product"].product_code,
-                packaging_unit=line["packaging_unit"],
-                packaging_unit_name=pkg_name,
-                quantity=line["quantity"],
-                base_quantity=line["base_quantity"],
-                unit_price=line["unit_price"],
-                discount=line["discount"],
-                taxable_amount=line["taxable"],
-                tax_rate=line["tax_rate"],
-                tax_amount=line["tax_amount"],
-                line_total=line["line_total"],
-                cost_price=cost_price,
-                is_cost_estimated=is_est,
-            )
+                DeliveryItem.objects.create(
+                    delivery=delivery,
+                    order_item=order_item,
+                    quantity_delivered=line["quantity"],
+                    base_quantity_delivered=line["base_quantity"],
+                    movement=movement,
+                )
 
-        return order, delivery, invoice
+                pkg_name = line["packaging_unit"].get_name_display() if line["packaging_unit"] else "Pieces"
+                cost_price, is_est = resolve_current_unit_cost(line["product"], line["packaging_unit"], invoice.invoice_date)
+
+                InvoiceItem.objects.create(
+                    invoice=invoice,
+                    product=line["product"],
+                    product_name=line["product"].name,
+                    product_code=line["product"].product_code,
+                    packaging_unit=line["packaging_unit"],
+                    packaging_unit_name=pkg_name,
+                    quantity=line["quantity"],
+                    base_quantity=line["base_quantity"],
+                    unit_price=line["unit_price"],
+                    discount=line["discount"],
+                    taxable_amount=line["taxable"],
+                    tax_rate=line["tax_rate"],
+                    tax_amount=line["tax_amount"],
+                    line_total=line["line_total"],
+                    cost_price=cost_price,
+                    is_cost_estimated=is_est,
+                )
+
+            # 6. Post-deduction check: strictly prevent negative inventory
+            for line in validated_lines:
+                remaining_bal = get_location_balance(salesman_loc, product=line["product"])
+                if remaining_bal < 0:
+                    raise ValidationError(
+                        {"items": f"Concurrent stock conflict: sale would result in negative stock for '{line['product'].name}'."}
+                    )
+
+            return order, delivery, invoice
+    except IntegrityError:
+        if clean_key:
+            existing_order = SalesOrder.objects.filter(idempotency_key=clean_key).first()
+            if existing_order:
+                delivery = Delivery.objects.filter(order=existing_order).first()
+                invoice = Invoice.objects.filter(sales_order=existing_order).first()
+                return existing_order, delivery, invoice
+        raise
 
 
 # ---------------------------------------------------------------------------

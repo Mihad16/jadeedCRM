@@ -164,7 +164,9 @@ def transfer_to_salesman(
 
     with transaction.atomic():
         wh_loc = StockLocation.get_warehouse_location(warehouse)
+        StockLocation.objects.select_for_update().get(id=wh_loc.id)
         salesman_loc = StockLocation.get_salesman_location(salesman_user)
+        StockLocation.objects.select_for_update().get(id=salesman_loc.id)
 
         # Concurrency safety: Verify available stock in source warehouse
         available = get_available_stock(wh_loc, product=product, batch=batch)
@@ -252,7 +254,9 @@ def confirm_return_request(
 
     with transaction.atomic():
         salesman_loc = StockLocation.get_salesman_location(return_request.salesman)
+        StockLocation.objects.select_for_update().get(id=salesman_loc.id)
         wh_loc = StockLocation.get_warehouse_location(return_request.warehouse)
+        StockLocation.objects.select_for_update().get(id=wh_loc.id)
 
         available = get_available_stock(
             salesman_loc,

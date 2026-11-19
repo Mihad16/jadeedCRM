@@ -98,6 +98,7 @@ from .permissions import (
     IsSupplierPermission,
     IsUserManagementAllowed,
     IsWarehouseAdminOrReadOnly,
+    IsWarehouseStockViewAllowed,
 )
 from .throttling import LoginRateThrottle
 from .serializers import (
@@ -616,7 +617,7 @@ class StockBatchViewSet(viewsets.ReadOnlyModelViewSet):
     """
 
     serializer_class = StockBatchSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsWarehouseStockViewAllowed]
 
     def get_queryset(self):
         qs = StockBatch.objects.select_related("product", "warehouse").all()
@@ -1027,7 +1028,7 @@ class WarehouseStockBalanceView(APIView):
     Computed directly from the immutable StockMovement ledger.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsWarehouseStockViewAllowed]
 
     def get(self, request):
         warehouse_id = request.query_params.get("warehouse_id")
@@ -1148,7 +1149,7 @@ class InventorySummaryView(APIView):
       - Low-stock alerts
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsWarehouseStockViewAllowed]
 
     def get(self, request):
         LOW_STOCK_THRESHOLD_EGGS = 3600  # 10 cartons (3,600 eggs)
@@ -1229,7 +1230,7 @@ class LowStockAlertView(APIView):
     Returns products that are below the reorder threshold (3,600 eggs = 10 cartons).
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsWarehouseStockViewAllowed]
 
     def get(self, request):
         summary_view = InventorySummaryView()
@@ -1299,6 +1300,7 @@ class SalesOrderViewSet(viewsets.ModelViewSet):
             items_data=data["items"],
             created_by=request.user,
             notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
         )
         output_serializer = self.get_serializer(order)
         return Response(output_serializer.data, status=status.HTTP_201_CREATED)
@@ -1478,6 +1480,7 @@ class DirectSaleView(APIView):
             items_data=data["items"],
             created_by=request.user,
             notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
         )
 
         return Response(

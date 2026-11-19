@@ -6,10 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:mobile": "vite build --mode mobile",
+    "build:mobile:prod": "vite build --mode mobile.production",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
     "axios": "^1.21.0",
     "lucide-react": "^1.68.0",
     "react": "^18.3.1",
@@ -17,6 +21,7 @@
     "react-router-dom": "^7.18.5"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.2",
     "@eslint/js": "^9.13.0",
     "@tailwindcss/vite": "^4.3.4",
     "@types/react": "^18.3.12",

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Jadeed Sales</string>
+    <string name="title_activity_main">Jadeed Sales</string>
+    <string name="package_name">ae.jadeed.salesman</string>
+    <string name="custom_url_scheme">ae.jadeed.salesman</string>
+</resources>

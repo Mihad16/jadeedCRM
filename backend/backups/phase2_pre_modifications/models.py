@@ -1,0 +1,2362 @@
+"""
+Database models for Jadeed Al Jazeera CRM — Day 1, Day 2 & Day 3.
+
+Defines:
+  - Custom User model with RBAC (Day 2)
+  - Customer & Supplier models (Day 3)
+  - Product, PackagingUnit & ProductPrice models (Day 3)
+"""
+
+import uuid
+from decimal import Decimal
+from django.core.exceptions import ValidationError
+from django.contrib.auth.models import (
+    AbstractBaseUser,
+    BaseUserManager,
+    PermissionsMixin,
+)
+from django.db import models
+from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
+
+
+# ===========================================================================
+# Day 2: User & Role Models
+# ===========================================================================
+class UserRole(models.TextChoices):
+    OWNER = "OWNER", _("Owner")
+    MANAGER = "MANAGER", _("Manager")
+    SALESMAN = "SALESMAN", _("Salesman")
+    WAREHOUSE = "WAREHOUSE", _("Warehouse")
+    ACCOUNTANT = "ACCOUNTANT", _("Accountant")
+
+
+class UserManager(BaseUserManager):
+    """
+    Custom user manager where email is the unique identifier for auth
+    instead of usernames.
+    """
+
+    def normalize_email(self, email):
+        """
+        Normalize the email address by lowercasing the entire email (local-part and domain)
+        and stripping whitespace.
+        """
+        email = email or ""
+        return email.strip().lower()
+
+    def get_by_natural_key(self, username):
+        if not username:
+            raise self.model.DoesNotExist
+        normalized = username.strip().lower()
+        return self.get(email__iexact=normalized)
+
+    def create_user(self, email, password=None, **extra_fields):
+        if not email:
+            raise ValueError(_("An email address is required."))
+        email = self.normalize_email(email)
+        extra_fields.setdefault("is_active", True)
+        user = self.model(email=email, **extra_fields)
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save(using=self._db)
+        return user
+
+    def create_superuser(self, email, password=None, **extra_fields):
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        extra_fields.setdefault("role", UserRole.OWNER)
+
+        if extra_fields.get("is_staff") is not True:
+            raise ValueError(_("Superuser must have is_staff=True."))
+        if extra_fields.get("is_superuser") is not True:
+            raise ValueError(_("Superuser must have is_superuser=True."))
+
+        return self.create_user(email, password, **extra_fields)
+
+
+class User(AbstractBaseUser, PermissionsMixin):
+    """
+    Custom CRM user model.
+
+    Five operational roles:
+      - OWNER: Full access to everything, financial reports, user management
+      - MANAGER: Day-to-day operations, salesman/warehouse management, view reports
+      - SALESMAN: Sales orders, van/stock on hand, direct sales, deliveries
+      - WAREHOUSE: Stock intake, movements, warehouse inventory counts
+      - ACCOUNTANT: Invoices, payments, expenses, customer ledger, financial audits
+    """
+
+    Role = UserRole
+
+    email = models.EmailField(_("email address"), unique=True)
+    first_name = models.CharField(_("first name"), max_length=150, blank=True)
+    last_name = models.CharField(_("last name"), max_length=150, blank=True)
+    role = models.CharField(
+        _("role"),
+        max_length=20,
+        choices=UserRole.choices,
+        default=UserRole.SALESMAN,
+        help_text=_("Operational CRM role designating access permissions."),
+    )
+    phone_number = models.CharField(_("phone number"), max_length=30, blank=True)
+    is_staff = models.BooleanField(
+        _("staff status"),
+        default=False,
+        help_text=_("Designates whether the user can log into the Django admin site."),
+    )
+    is_active = models.BooleanField(
+        _("active"),
+        default=True,
+        help_text=_("Designates whether this user should be treated as active."),
+    )
+    date_joined = models.DateTimeField(_("date joined"), default=timezone.now)
+
+    objects = UserManager()
+
+    USERNAME_FIELD = "email"
+    REQUIRED_FIELDS = []
+
+    class Meta:
+        verbose_name = _("user")
+        verbose_name_plural = _("users")
+        ordering = ["-date_joined"]
+
+    def clean(self):
+        super().clean()
+        if self.email:
+            self.email = self.email.strip().lower()
+            qs = User.objects.filter(email__iexact=self.email)
+            if self.pk:
+                qs = qs.exclude(pk=self.pk)
+            if qs.exists():
+                raise ValidationError({"email": _("A user with this email address already exists.")})
+
+    def save(self, *args, **kwargs):
+        if self.email:
+            self.email = self.email.strip().lower()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.email} ({self.get_role_display()})"
+
+    @property
+    def full_name(self):
+        name = f"{self.first_name} {self.last_name}".strip()
+        return name if name else self.email
+
+    def get_full_name(self):
+        return self.full_name
+
+    def get_short_name(self):
+        return self.first_name or self.email.split("@")[0]
+
+    @property
+    def is_owner(self):
+        return self.role == UserRole.OWNER
+
+    @property
+    def is_manager(self):
+        return self.role == UserRole.MANAGER
+
+    @property
+    def is_salesman(self):
+        return self.role == UserRole.SALESMAN
+
+    @property
+    def is_warehouse(self):
+        return self.role == UserRole.WAREHOUSE
+
+    @property
+    def is_accountant(self):
+        return self.role == UserRole.ACCOUNTANT
+
+
+# ===========================================================================
+# Day 3: Customer & Supplier Management
+# ===========================================================================
+class CustomerType(models.TextChoices):
+    SHOP = "SHOP", _("Shop / Grocery")
+    SUPERMARKET = "SUPERMARKET", _("Supermarket")
+    RESTAURANT = "RESTAURANT", _("Restaurant / Cafeteria")
+    WHOLESALER = "WHOLESALER", _("Wholesaler")
+    OTHER = "OTHER", _("Other")
+
+
+class Customer(models.Model):
+    """
+    Customer entity representing grocery shops, supermarkets, restaurants,
+    and wholesale clients buying eggs.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    customer_code = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    name = models.CharField(max_length=255, db_index=True)
+    contact_person = models.CharField(max_length=255, blank=True, default="")
+    phone = models.CharField(max_length=50)
+    email = models.EmailField(blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    area = models.CharField(
+        max_length=150,
+        help_text=_("Neighborhood, commercial zone, or delivery route (e.g. Deira, Al Barsha, Sharjah Industrial)"),
+    )
+    customer_type = models.CharField(
+        max_length=30,
+        choices=CustomerType.choices,
+        default=CustomerType.SHOP,
+    )
+    credit_limit = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Maximum allowed credit balance in AED"),
+    )
+    assigned_salesman = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_customers",
+        help_text=_("Salesman responsible for this account"),
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Customer")
+        verbose_name_plural = _("Customers")
+
+    def __str__(self):
+        return f"{self.customer_code} - {self.name}"
+
+    @property
+    def has_business_history(self):
+        """
+        Returns True if the customer has completed transactions, orders or invoices.
+        When business history exists, deletion is safely converted to deactivation.
+        """
+        # When Day 4/5 Sales and Invoices exist, this inspects related records
+        if hasattr(self, "orders") and self.orders.exists():
+            return True
+        if hasattr(self, "invoices") and self.invoices.exists():
+            return True
+        return False
+
+
+class Supplier(models.Model):
+    """
+    Poultry farms and egg suppliers providing bulk inventory shipments.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    supplier_code = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    name = models.CharField(max_length=255, db_index=True)
+    contact_person = models.CharField(max_length=255, blank=True, default="")
+    phone = models.CharField(max_length=50)
+    email = models.EmailField(blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Supplier")
+        verbose_name_plural = _("Suppliers")
+
+    def __str__(self):
+        return f"{self.supplier_code} - {self.name}"
+
+
+# ===========================================================================
+# Day 3: Product, Packaging Units & Pricing
+# ===========================================================================
+class EggType(models.TextChoices):
+    WHITE = "WHITE", _("White Eggs")
+    BROWN = "BROWN", _("Brown Eggs")
+    OTHER = "OTHER", _("Other / Specialty")
+
+
+class EggSize(models.TextChoices):
+    SMALL = "SMALL", _("Small")
+    MEDIUM = "MEDIUM", _("Medium")
+    LARGE = "LARGE", _("Large")
+    EXTRA_LARGE = "EXTRA_LARGE", _("Extra Large")
+    MIXED = "MIXED", _("Mixed / Unsorted")
+
+
+class Product(models.Model):
+    """
+    Egg product definition combining egg color, grade/size, and optional brand.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product_code = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    name = models.CharField(max_length=255, db_index=True)
+    egg_type = models.CharField(
+        max_length=20,
+        choices=EggType.choices,
+        default=EggType.WHITE,
+    )
+    size = models.CharField(
+        max_length=20,
+        choices=EggSize.choices,
+        default=EggSize.MEDIUM,
+    )
+    brand = models.CharField(max_length=150, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Product")
+        verbose_name_plural = _("Products")
+
+    def __str__(self):
+        return f"{self.product_code} - {self.name}"
+
+
+class PackagingUnitType(models.TextChoices):
+    TRAY = "TRAY", _("Tray")
+    CARTON = "CARTON", _("Carton")
+    BOX = "BOX", _("Box")
+    CRATE = "CRATE", _("Crate")
+    PIECE = "PIECE", _("Piece")
+    OTHER = "OTHER", _("Other")
+
+
+class PackagingUnit(models.Model):
+    """
+    Standard packaging configurations for egg distribution.
+    Includes egg count per unit for exact inventory conversions.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(
+        max_length=30,
+        choices=PackagingUnitType.choices,
+        unique=True,
+    )
+    eggs_per_unit = models.PositiveIntegerField(
+        help_text=_("Number of individual eggs contained in one unit (e.g. 30 per Tray, 360 per Carton)"),
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["eggs_per_unit"]
+        verbose_name = _("Packaging Unit")
+        verbose_name_plural = _("Packaging Units")
+
+    def __str__(self):
+        return f"{self.get_name_display()} ({self.eggs_per_unit} eggs)"
+
+
+class ProductPrice(models.Model):
+    """
+    Price matrix associating a product with a packaging unit.
+    All monetary fields use DecimalField to guarantee exact financial calculations.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="prices",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.CASCADE,
+        related_name="prices",
+    )
+    selling_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text=_("Standard selling price in AED"),
+    )
+    purchase_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text=_("Procurement / Cost price in AED (optional)"),
+    )
+    currency = models.CharField(max_length=10, default="AED")
+    effective_from = models.DateField(default=timezone.localdate)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-effective_from", "product", "packaging_unit"]
+        unique_together = ("product", "packaging_unit", "effective_from")
+        verbose_name = _("Product Price")
+        verbose_name_plural = _("Product Prices")
+
+    def __str__(self):
+        return f"{self.product.name} ({self.packaging_unit.get_name_display()}): {self.selling_price} {self.currency}"
+
+
+# ===========================================================================
+# Day 4: Inventory, Warehouses, Batches & Traceable Stock Movements
+# ===========================================================================
+class Warehouse(models.Model):
+    """
+    Central storage depot or cold storage facility holding bulk egg inventory.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=150, unique=True, db_index=True)
+    location = models.CharField(
+        max_length=255,
+        help_text=_("Physical address or emirate/area (e.g. Al Aweer Central Depot, Dubai)"),
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Warehouse")
+        verbose_name_plural = _("Warehouses")
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # Ensure a matching StockLocation exists for this warehouse
+        StockLocation.objects.get_or_create(
+            warehouse=self,
+            defaults={
+                "name": f"Warehouse: {self.name}",
+                "location_type": StockLocationType.WAREHOUSE,
+            },
+        )
+
+
+class StockLocationType(models.TextChoices):
+    WAREHOUSE = "WAREHOUSE", _("Warehouse")
+    SALESMAN = "SALESMAN", _("Salesman Van / Stock")
+    DAMAGED = "DAMAGED", _("Damaged / Quarantine")
+    EXTERNAL = "EXTERNAL", _("External / Supplier / Adjustment")
+    CUSTOMER = "CUSTOMER", _("Customer")
+
+
+class StockLocation(models.Model):
+    """
+    Location node representing physical places where egg inventory resides.
+    Used as source/destination in double-entry stock movement ledgers.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=150, db_index=True)
+    location_type = models.CharField(
+        max_length=30,
+        choices=StockLocationType.choices,
+        default=StockLocationType.WAREHOUSE,
+    )
+    warehouse = models.OneToOneField(
+        Warehouse,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="stock_location",
+    )
+    salesman = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="salesman_location",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Stock Location")
+        verbose_name_plural = _("Stock Locations")
+
+    def __str__(self):
+        return f"{self.name} ({self.get_location_type_display()})"
+
+    @classmethod
+    def get_warehouse_location(cls, warehouse):
+        loc, _ = cls.objects.get_or_create(
+            warehouse=warehouse,
+            defaults={
+                "name": f"Warehouse: {warehouse.name}",
+                "location_type": StockLocationType.WAREHOUSE,
+            },
+        )
+        return loc
+
+    @classmethod
+    def get_salesman_location(cls, salesman_user):
+        name = salesman_user.get_full_name() or salesman_user.email
+        loc, _ = cls.objects.get_or_create(
+            salesman=salesman_user,
+            defaults={
+                "name": f"Van: {name}",
+                "location_type": StockLocationType.SALESMAN,
+            },
+        )
+        return loc
+
+    @classmethod
+    def get_damaged_location(cls):
+        loc, _ = cls.objects.get_or_create(
+            location_type=StockLocationType.DAMAGED,
+            warehouse=None,
+            salesman=None,
+            defaults={"name": "Damaged / Quarantine Stock"},
+        )
+        return loc
+
+    @classmethod
+    def get_external_location(cls):
+        loc, _ = cls.objects.get_or_create(
+            location_type=StockLocationType.EXTERNAL,
+            warehouse=None,
+            salesman=None,
+            defaults={"name": "External Suppliers / Adjustments"},
+        )
+        return loc
+
+    @classmethod
+    def get_customer_location(cls, customer):
+        loc, _ = cls.objects.get_or_create(
+            name=f"Customer: {customer.name}",
+            location_type=StockLocationType.CUSTOMER,
+            defaults={
+                "name": f"Customer: {customer.name}",
+                "location_type": StockLocationType.CUSTOMER,
+            },
+        )
+        return loc
+
+
+class StockBatch(models.Model):
+    """
+    Egg intake batch for traceability, tracking received date, expiry date,
+    and farm/supplier batch markings.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="batches",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.CASCADE,
+        related_name="batches",
+    )
+    batch_number = models.CharField(max_length=100, db_index=True)
+    received_date = models.DateField(default=timezone.localdate)
+    expiry_date = models.DateField(null=True, blank=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-received_date", "batch_number"]
+        unique_together = ("warehouse", "product", "batch_number")
+        verbose_name = _("Stock Batch")
+        verbose_name_plural = _("Stock Batches")
+
+    def __str__(self):
+        return f"{self.product.name} - Batch {self.batch_number} ({self.warehouse.name})"
+
+
+class MovementType(models.TextChoices):
+    RECEIPT = "RECEIPT", _("Stock Receipt (Intake)")
+    TRANSFER = "TRANSFER", _("Transfer to Salesman")
+    RETURN = "RETURN", _("Salesman Return to Warehouse")
+    DAMAGE = "DAMAGE", _("Damaged / Breakage Removal")
+    ADJUSTMENT = "ADJUSTMENT", _("Inventory Cycle Audit Adjustment")
+    SALE = "SALE", _("Sales Outbound")
+
+
+class StockMovement(models.Model):
+    """
+    Immutable ledger of every single stock change in the company.
+    Source of truth for all current and historical stock balances.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="movements",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
+    source_location = models.ForeignKey(
+        StockLocation,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="outgoing_movements",
+    )
+    destination_location = models.ForeignKey(
+        StockLocation,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="incoming_movements",
+    )
+    movement_type = models.CharField(
+        max_length=20,
+        choices=MovementType.choices,
+    )
+    quantity = models.PositiveIntegerField(
+        help_text=_("Entered count in packaging units or pieces"),
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="movements",
+    )
+    base_quantity = models.PositiveIntegerField(
+        help_text=_("Frozen base quantity in individual eggs"),
+    )
+    reference_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_movements",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Stock Movement")
+        verbose_name_plural = _("Stock Movements")
+
+    def __str__(self):
+        src = self.source_location.name if self.source_location else "N/A"
+        dst = self.destination_location.name if self.destination_location else "N/A"
+        return f"[{self.movement_type}] {self.base_quantity} eggs: {src} -> {dst}"
+
+
+class ReturnRequestStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Approval")
+    CONFIRMED = "CONFIRMED", _("Confirmed")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class StockReturnRequest(models.Model):
+    """
+    Salesman request to return unsold eggs from van stock back to warehouse.
+    Stock increases in warehouse only after confirmation by authorized staff.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="return_requests",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.CASCADE,
+        related_name="return_requests",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="return_requests",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="return_requests",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    quantity = models.PositiveIntegerField()
+    base_quantity = models.PositiveIntegerField()
+    reason = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=ReturnRequestStatus.choices,
+        default=ReturnRequestStatus.PENDING,
+        db_index=True,
+    )
+    movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="return_request",
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_return_requests",
+    )
+    confirmed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="confirmed_return_requests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Stock Return Request")
+        verbose_name_plural = _("Stock Return Requests")
+
+    def __str__(self):
+        return f"Return #{str(self.id)[:8]} ({self.get_status_display()}) - {self.base_quantity} eggs"
+
+
+class DamageRecord(models.Model):
+    """
+    Separate audit record for damaged or broken eggs.
+    Damaged eggs are moved to quarantine and permanently excluded from sellable stock.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="damage_records",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="damage_records",
+    )
+    location = models.ForeignKey(
+        StockLocation,
+        on_delete=models.PROTECT,
+        related_name="damage_records",
+        help_text=_("Location where damage occurred (warehouse or salesman van)"),
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    quantity = models.PositiveIntegerField()
+    base_quantity = models.PositiveIntegerField()
+    reason = models.CharField(max_length=255)
+    notes = models.TextField(blank=True, default="")
+    reported_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="reported_damages",
+    )
+    movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="damage_record",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Damage Record")
+        verbose_name_plural = _("Damage Records")
+
+    def __str__(self):
+        return f"Damage #{str(self.id)[:8]} - {self.base_quantity} eggs ({self.reason})"
+
+
+# ===========================================================================
+# Day 5: Sales Orders, Deliveries, Invoices & Commercial Ledger
+# ===========================================================================
+class SalesType(models.TextChoices):
+    ORDER_BASED = "ORDER_BASED", _("Order Based")
+    DIRECT_SALE = "DIRECT_SALE", _("Direct Van Sale")
+
+
+class OrderStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    PENDING = "PENDING", _("Pending Approval")
+    APPROVED = "APPROVED", _("Approved")
+    PREPARING = "PREPARING", _("Preparing in Warehouse")
+    READY_FOR_DELIVERY = "READY_FOR_DELIVERY", _("Ready for Delivery")
+    PARTIALLY_DELIVERED = "PARTIALLY_DELIVERED", _("Partially Delivered")
+    DELIVERED = "DELIVERED", _("Delivered")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class SalesOrder(models.Model):
+    """
+    Sales order placed for egg distribution.
+    Can be order-based with warehouse prep and delivery or instant direct van sale.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="orders",
+    )
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="sales_orders",
+        help_text=_("Salesman booking the order"),
+    )
+    sales_type = models.CharField(
+        max_length=20,
+        choices=SalesType.choices,
+        default=SalesType.ORDER_BASED,
+    )
+    order_date = models.DateField(default=timezone.localdate)
+    status = models.CharField(
+        max_length=30,
+        choices=OrderStatus.choices,
+        default=OrderStatus.PENDING,
+        db_index=True,
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Sum of lines before tax and discounts"),
+    )
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    tax_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Standard UAE VAT total (typically 5%)"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Net final payable amount in AED"),
+    )
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_sales_orders",
+    )
+    approved_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_sales_orders",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-order_date", "-created_at"]
+        verbose_name = _("Sales Order")
+        verbose_name_plural = _("Sales Orders")
+
+    def __str__(self):
+        return f"{self.order_number} - {self.customer.name} ({self.get_status_display()})"
+
+
+class SalesOrderItem(models.Model):
+    """
+    Line item for a sales order.
+    Saves unit price, packaging conversion, and tax rate at transaction time.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(
+        SalesOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="order_items",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="order_items",
+    )
+    quantity = models.PositiveIntegerField(
+        help_text=_("Count in specified packaging unit"),
+    )
+    base_quantity = models.PositiveIntegerField(
+        help_text=_("Exact egg count calculated at order creation"),
+    )
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text=_("Locked selling price per unit in AED"),
+    )
+    discount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    tax_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Applicable VAT percentage rate (e.g. 5.00)"),
+    )
+    tax_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text=_("Total including tax after line discount"),
+    )
+
+    class Meta:
+        ordering = ["order", "id"]
+        verbose_name = _("Sales Order Item")
+        verbose_name_plural = _("Sales Order Items")
+
+    def __str__(self):
+        unit_str = self.packaging_unit.name if self.packaging_unit else "pcs"
+        return f"{self.quantity} {unit_str} of {self.product.name}"
+
+    @property
+    def delivered_quantity(self):
+        """Sum of quantity delivered across all completed deliveries."""
+        from django.db.models import Sum
+        delivered = self.delivery_items.filter(
+            delivery__status=DeliveryStatus.DELIVERED
+        ).aggregate(total=Sum("quantity_delivered"))["total"]
+        return delivered or 0
+
+    @property
+    def remaining_quantity(self):
+        """Remaining undelivered quantity on this order item."""
+        return max(0, self.quantity - self.delivered_quantity)
+
+
+class DeliveryStatus(models.TextChoices):
+    PREPARED = "PREPARED", _("Prepared")
+    IN_TRANSIT = "IN_TRANSIT", _("In Transit")
+    DELIVERED = "DELIVERED", _("Delivered")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class Delivery(models.Model):
+    """
+    Physical distribution delivery of ordered eggs to customer premises.
+    Can be full or partial delivery.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    delivery_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    order = models.ForeignKey(
+        SalesOrder,
+        on_delete=models.PROTECT,
+        related_name="deliveries",
+    )
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="assigned_deliveries",
+    )
+    delivery_date = models.DateField(default=timezone.localdate)
+    status = models.CharField(
+        max_length=20,
+        choices=DeliveryStatus.choices,
+        default=DeliveryStatus.DELIVERED,
+        db_index=True,
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="deliveries",
+        help_text=_("Dispatch depot warehouse (if dispatched from warehouse)"),
+    )
+    notes = models.TextField(blank=True, default="")
+    delivered_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="completed_deliveries",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-delivery_date", "-created_at"]
+        verbose_name = _("Delivery")
+        verbose_name_plural = _("Deliveries")
+
+    def __str__(self):
+        return f"{self.delivery_number} - {self.order.customer.name} ({self.get_status_display()})"
+
+
+class DeliveryItem(models.Model):
+    """
+    Item delivered in a delivery run.
+    Links directly to the stock movement deducting inventory.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    delivery = models.ForeignKey(
+        Delivery,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    order_item = models.ForeignKey(
+        SalesOrderItem,
+        on_delete=models.PROTECT,
+        related_name="delivery_items",
+    )
+    quantity_delivered = models.PositiveIntegerField()
+    base_quantity_delivered = models.PositiveIntegerField()
+    movement = models.ForeignKey(
+        StockMovement,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="delivery_item",
+    )
+
+    class Meta:
+        verbose_name = _("Delivery Item")
+        verbose_name_plural = _("Delivery Items")
+
+    def __str__(self):
+        return f"Delivered {self.quantity_delivered} of {self.order_item.product.name}"
+
+
+class InvoiceStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    ISSUED = "ISSUED", _("Issued")
+    PARTIALLY_PAID = "PARTIALLY_PAID", _("Partially Paid")
+    PAID = "PAID", _("Paid")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class Invoice(models.Model):
+    """
+    Commercial Tax Invoice issued to customer for egg supplies.
+    Contains immutable totals and lines for audit and FTA record compliance.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="invoices",
+    )
+    sales_order = models.ForeignKey(
+        SalesOrder,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="invoices",
+    )
+    delivery = models.ForeignKey(
+        Delivery,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="invoices",
+    )
+    invoice_date = models.DateField(default=timezone.localdate)
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    taxable_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    tax_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=InvoiceStatus.choices,
+        default=InvoiceStatus.ISSUED,
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_invoices",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-invoice_date", "-created_at"]
+        verbose_name = _("Invoice")
+        verbose_name_plural = _("Invoices")
+
+    def __str__(self):
+        return f"{self.invoice_number} - {self.customer.name} ({self.total_amount} AED)"
+
+    @property
+    def total_paid(self) -> Decimal:
+        """
+        Calculates total confirmed payment allocations against this invoice.
+        Excludes reversed or pending payments.
+        """
+        paid = (
+            self.allocations.filter(payment__status="CONFIRMED").aggregate(
+                models.Sum("allocated_amount")
+            )["allocated_amount__sum"]
+        )
+        return paid or Decimal("0.00")
+
+    @property
+    def outstanding_balance(self) -> Decimal:
+        """
+        Remaining unpaid receivable balance on this invoice.
+        """
+        if self.status in [InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]:
+            return Decimal("0.00")
+        return max(Decimal("0.00"), self.total_amount - self.total_paid)
+
+
+class InvoiceItem(models.Model):
+    """
+    Immutable snapshot of an invoice line item.
+    Does NOT depend on live catalog or pricing models for historical rendering.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        Product,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invoice_items",
+    )
+    product_name = models.CharField(max_length=255)
+    product_code = models.CharField(max_length=50)
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    packaging_unit_name = models.CharField(max_length=50)
+    quantity = models.PositiveIntegerField()
+    base_quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    discount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    taxable_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("5.00"))
+    tax_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    line_total = models.DecimalField(max_digits=12, decimal_places=2)
+    cost_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text=_("Locked procurement unit cost at time of sale for immutable historical COGS"),
+    )
+    is_cost_estimated = models.BooleanField(
+        default=False,
+        help_text=_("True if unit cost was estimated/fallback rather than direct batch intake pricing"),
+    )
+
+    class Meta:
+        verbose_name = _("Invoice Item")
+        verbose_name_plural = _("Invoice Items")
+
+    def __str__(self):
+        return f"{self.quantity} {self.packaging_unit_name} of {self.product_name} ({self.line_total} AED)"
+
+
+# ===========================================================================
+# Day 6: Payments, Allocations, Cash Handovers & Expenses Models
+# ===========================================================================
+class PaymentMethod(models.TextChoices):
+    CASH = "CASH", _("Cash")
+    CARD = "CARD", _("Card / POS Terminal")
+    BANK_TRANSFER = "BANK_TRANSFER", _("Bank Transfer")
+
+
+class PaymentStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Verification")
+    CONFIRMED = "CONFIRMED", _("Confirmed")
+    REVERSED = "REVERSED", _("Reversed")
+
+
+class CashHandoverStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Verification")
+    CONFIRMED = "CONFIRMED", _("Confirmed & Reconciled")
+    DISCREPANCY = "DISCREPANCY", _("Discrepancy Flagged")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class CashHandover(models.Model):
+    """
+    Formal custody transfer record of collected cash from salesman van to manager/cashier.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    handover_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="cash_handovers",
+    )
+    received_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="received_handovers",
+    )
+    handover_date = models.DateField(default=timezone.localdate)
+    expected_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated sum of un-handed over cash collections"),
+    )
+    actual_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Physical currency handed over to receiver"),
+    )
+    difference = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("actual_cash - expected_cash (negative indicates a shortage)"),
+    )
+    notes = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=CashHandoverStatus.choices,
+        default=CashHandoverStatus.PENDING,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-handover_date", "-created_at"]
+        verbose_name = _("Cash Handover")
+        verbose_name_plural = _("Cash Handovers")
+
+    def __str__(self):
+        return f"{self.handover_number} - {self.salesman.get_full_name()} ({self.actual_cash} AED)"
+
+
+class Payment(models.Model):
+    """
+    Financial collection record received from customer.
+    Credit is the unpaid balance on an invoice, not a payment method.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    received_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="received_payments",
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    reference_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("External POS terminal auth code, cheque, or bank transfer reference"),
+    )
+    notes = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.CONFIRMED,
+        db_index=True,
+    )
+    idempotency_key = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=_("Client-supplied token preventing accidental duplicate payment submissions"),
+    )
+    handover = models.ForeignKey(
+        CashHandover,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="cash_payments",
+        help_text=_("Linked cash handover to prevent double handover"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-payment_date", "-created_at"]
+        verbose_name = _("Payment")
+        verbose_name_plural = _("Payments")
+
+    def __str__(self):
+        return f"{self.payment_number} - {self.customer.name} ({self.amount} AED via {self.payment_method})"
+
+    @property
+    def total_allocated(self) -> Decimal:
+        alloc = self.allocations.aggregate(models.Sum("allocated_amount"))["allocated_amount__sum"]
+        return alloc or Decimal("0.00")
+
+    @property
+    def allocated_amount(self) -> Decimal:
+        return self.total_allocated
+
+    @property
+    def unallocated_amount(self) -> Decimal:
+        return max(Decimal("0.00"), self.amount - self.total_allocated)
+
+
+class PaymentAllocation(models.Model):
+    """
+    Mapping table linking payments to specific commercial tax invoices.
+    One payment can cover multiple invoices; one invoice can receive multiple payments.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.CASCADE,
+        related_name="allocations",
+    )
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.PROTECT,
+        related_name="allocations",
+    )
+    allocated_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["payment", "invoice"],
+                name="unique_payment_invoice_allocation",
+            )
+        ]
+        verbose_name = _("Payment Allocation")
+        verbose_name_plural = _("Payment Allocations")
+
+    def __str__(self):
+        return f"{self.payment.payment_number} -> {self.invoice.invoice_number}: {self.allocated_amount} AED"
+
+
+class ExpenseCategory(models.TextChoices):
+    TRANSPORT = "TRANSPORT", _("Transport")
+    FUEL = "FUEL", _("Fuel")
+    SALARY = "SALARY", _("Salary")
+    WAREHOUSE = "WAREHOUSE", _("Warehouse")
+    PACKAGING = "PACKAGING", _("Packaging")
+    MAINTENANCE = "MAINTENANCE", _("Maintenance")
+    OTHER = "OTHER", _("Other")
+
+
+class ExpenseStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Approval")
+    APPROVED = "APPROVED", _("Approved")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class Expense(models.Model):
+    """
+    Company operational expense record with multi-tier approval workflow.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    expense_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    category = models.CharField(
+        max_length=20,
+        choices=ExpenseCategory.choices,
+    )
+    description = models.TextField()
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    expense_date = models.DateField(default=timezone.localdate)
+    recorded_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="recorded_expenses",
+    )
+    approved_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_expenses",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=ExpenseStatus.choices,
+        default=ExpenseStatus.PENDING,
+        db_index=True,
+    )
+    receipt_reference = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Receipt voucher or tax invoice number for audit trail"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-expense_date", "-created_at"]
+        verbose_name = _("Expense")
+        verbose_name_plural = _("Expenses")
+
+    def __str__(self):
+        return f"{self.expense_number} - {self.get_category_display()}: {self.amount} AED ({self.status})"
+
+
+# ===========================================================================
+# Day 7: Daily Closing & End-of-Day Reconciliation
+# ===========================================================================
+class DailyClosingStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    SUBMITTED = "SUBMITTED", _("Submitted")
+    UNDER_REVIEW = "UNDER_REVIEW", _("Under Review")
+    APPROVED = "APPROVED", _("Approved")
+    REJECTED = "REJECTED", _("Rejected")
+
+
+class DailyClosing(models.Model):
+    """
+    End-of-day reconciliation report submitted by salesmen and reviewed by managers.
+    Reconciles daily sales, payment collections, cash handovers, and physical egg inventory.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    closing_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="daily_closings",
+    )
+    closing_date = models.DateField(default=timezone.localdate, db_index=True)
+
+    # Sales & Invoicing Reconciliation
+    total_sales = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total completed & issued sales in AED for this date"),
+    )
+    credit_sales = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total unpaid/credit balance on today's issued invoices in AED"),
+    )
+
+    # Collections Reconciliation
+    cash_collected = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total confirmed cash collections received today in AED"),
+    )
+    card_collected = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total confirmed card/POS collections received today in AED"),
+    )
+    bank_transfer_collected = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total confirmed bank transfer collections received today in AED"),
+    )
+
+    # Expenses & Cash Handover Balancing
+    approved_cash_expenses = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Approved cash expenses paid out from daily collections in AED"),
+    )
+    expected_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Expected physical cash = Cash collected - Approved cash expenses - Cash previously handed over"),
+    )
+    actual_cash_handed_over = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Physical cash handed over at the closing desk in AED"),
+    )
+    cash_difference = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Discrepancy: actual cash handed over - expected cash"),
+    )
+
+    # Aggregate Stock Tally (Base unit: pieces/individual eggs)
+    stock_issued = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs received from warehouse today"),
+    )
+    stock_sold = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs delivered / sold today"),
+    )
+    stock_returned = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs returned to warehouse today"),
+    )
+    stock_damaged = models.IntegerField(
+        default=0,
+        help_text=_("Total eggs damaged / written off today"),
+    )
+
+    closing_notes = models.TextField(blank=True, default="")
+    review_notes = models.TextField(blank=True, default="")
+
+    status = models.CharField(
+        max_length=20,
+        choices=DailyClosingStatus.choices,
+        default=DailyClosingStatus.DRAFT,
+        db_index=True,
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_daily_closings",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-closing_date", "-created_at"]
+        unique_together = ("salesman", "closing_date")
+        verbose_name = _("Daily Closing")
+        verbose_name_plural = _("Daily Closings")
+
+    def __str__(self):
+        return f"{self.closing_number or 'DRAFT'} - {self.salesman.get_full_name()} ({self.closing_date}) [{self.status}]"
+
+
+class DailyClosingStockItem(models.Model):
+    """
+    Product-wise stock reconciliation item for a salesman's daily closing.
+    Tracks opening, received, sold, returned, damaged, and remaining stock in base egg units.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    daily_closing = models.ForeignKey(
+        DailyClosing,
+        on_delete=models.CASCADE,
+        related_name="stock_items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="daily_closing_items",
+    )
+    opening_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base egg count at beginning of the business date"),
+    )
+    received_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs received/transferred from warehouse today"),
+    )
+    sold_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs delivered to orders or sold via van direct sales today"),
+    )
+    returned_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs returned back to central warehouse today"),
+    )
+    damaged_stock = models.IntegerField(
+        default=0,
+        help_text=_("Base eggs recorded as breakage / damaged today"),
+    )
+    closing_stock = models.IntegerField(
+        default=0,
+        help_text=_("Expected closing stock = Opening + Received - Sold - Returned - Damaged"),
+    )
+    actual_stock = models.IntegerField(
+        default=0,
+        help_text=_("Actual physical count in salesman van at end of day"),
+    )
+    difference = models.IntegerField(
+        default=0,
+        help_text=_("Stock mismatch: actual_stock - closing_stock"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["product__name"]
+        unique_together = ("daily_closing", "product")
+        verbose_name = _("Daily Closing Stock Item")
+        verbose_name_plural = _("Daily Closing Stock Items")
+
+    def __str__(self):
+        return f"{self.product.name}: Expected {self.closing_stock}, Actual {self.actual_stock} (Diff: {self.difference})"
+
+
+# ===========================================================================
+# Day 8 / Phase 1: Purchase Orders & Procurement Workflow
+# ===========================================================================
+class PurchaseOrderStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    SUBMITTED = "SUBMITTED", _("Submitted")
+    APPROVED = "APPROVED", _("Approved")
+    PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED", _("Partially Received")
+    COMPLETED = "COMPLETED", _("Completed")
+    REJECTED = "REJECTED", _("Rejected")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class PurchaseOrder(models.Model):
+    """
+    Purchase Order for procurement from egg farms, hatcheries, packaging and feed suppliers.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    po_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders",
+        help_text=_("Supplier or egg farm"),
+    )
+    purchase_date = models.DateField(
+        default=timezone.localdate,
+        help_text=_("Date of PO creation or issuance"),
+    )
+    expected_delivery_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text=_("Target delivery date"),
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders",
+        help_text=_("Destination warehouse depot"),
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=PurchaseOrderStatus.choices,
+        default=PurchaseOrderStatus.DRAFT,
+        db_index=True,
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Sum of line items before tax and PO discount"),
+    )
+    discount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Overall PO discount amount"),
+    )
+    vat_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Configurable PO VAT percentage rate (e.g. 5.00%)"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated VAT total"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Net final PO payable amount"),
+    )
+    notes = models.TextField(blank=True, default="")
+
+    # Audit & Lifecycle Tracking
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_purchase_orders",
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="submitted_purchase_orders",
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_purchase_orders",
+    )
+    approval_date = models.DateTimeField(null=True, blank=True)
+    rejected_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="rejected_purchase_orders",
+    )
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.TextField(blank=True, default="")
+    cancelled_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="cancelled_purchase_orders",
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancellation_reason = models.TextField(blank=True, default="")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-purchase_date", "-created_at"]
+        verbose_name = _("Purchase Order")
+        verbose_name_plural = _("Purchase Orders")
+
+    def __str__(self):
+        return f"{self.po_number or 'PO-DRAFT'} - {self.supplier.name} ({self.get_status_display()})"
+
+    @property
+    def total_grns_count(self):
+        """Total count of Goods Receipt Notes created for this PO."""
+        return self.goods_receipts.count()
+
+    @property
+    def posted_grns_count(self):
+        """Count of posted Goods Receipt Notes for this PO."""
+        return self.goods_receipts.filter(status="POSTED").count()
+
+    @property
+    def is_fully_received(self):
+        """Returns True if every line item on this PO has zero remaining quantity."""
+        items = list(self.items.all())
+        if not items:
+            return False
+        return all(item.remaining_quantity == 0 for item in items)
+
+
+class PurchaseOrderItem(models.Model):
+    """
+    Line item for a purchase order.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="purchase_order_items",
+    )
+    description = models.CharField(max_length=255, blank=True, default="")
+    quantity = models.PositiveIntegerField(
+        help_text=_("Count in specified packaging unit"),
+    )
+    base_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Total eggs/units converted to base unit"),
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="purchase_order_items",
+    )
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text=_("Purchase price per packaging unit"),
+    )
+    discount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Line discount amount"),
+    )
+    vat_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Applicable input VAT rate"),
+    )
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Quantity * unit_price - discount"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated line VAT amount"),
+    )
+    total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Line subtotal + line VAT"),
+    )
+
+    class Meta:
+        ordering = ["purchase_order", "id"]
+        verbose_name = _("Purchase Order Item")
+        verbose_name_plural = _("Purchase Order Items")
+
+    def __str__(self):
+        unit_str = self.packaging_unit.name if self.packaging_unit else "pcs"
+        return f"{self.quantity} {unit_str} of {self.product.name} (PO: {self.purchase_order.po_number})"
+
+    @property
+    def total_delivered_quantity(self):
+        """Sum of delivery quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("current_delivery_quantity"))["total"]
+        return val or 0
+
+    @property
+    def total_accepted_quantity(self):
+        """Sum of accepted quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("accepted_quantity"))["total"]
+        return val or 0
+
+    @property
+    def total_damaged_quantity(self):
+        """Sum of damaged quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("damaged_quantity"))["total"]
+        return val or 0
+
+    @property
+    def total_rejected_quantity(self):
+        """Sum of rejected quantity across all posted GRNs."""
+        from django.db.models import Sum
+        val = self.receipt_items.filter(
+            goods_receipt__status=GoodsReceiptStatus.POSTED
+        ).aggregate(total=Sum("rejected_quantity"))["total"]
+        return val or 0
+
+    @property
+    def remaining_quantity(self):
+        """Remaining undelivered quantity on this PO line item."""
+        return max(0, self.quantity - self.total_delivered_quantity)
+
+
+# ===========================================================================
+# Phase 2: Goods Receipt Note (GRN) & PO Receiving Workflow
+# ===========================================================================
+class GoodsReceiptStatus(models.TextChoices):
+    DRAFT = "DRAFT", _("Draft")
+    POSTED = "POSTED", _("Posted / Received")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class GoodsReceiptNote(models.Model):
+    """
+    Goods Receipt Note (GRN) for stock delivery from egg suppliers/farms
+    against an approved Purchase Order.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    grn_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.PROTECT,
+        related_name="goods_receipts",
+        help_text=_("Associated approved purchase order"),
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        related_name="goods_receipts",
+        help_text=_("Supplier fulfilling the order"),
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="goods_receipts",
+        help_text=_("Receiving warehouse depot"),
+    )
+    received_date = models.DateField(
+        default=timezone.localdate,
+        help_text=_("Physical receipt date"),
+    )
+    received_at = models.DateTimeField(
+        default=timezone.now,
+        help_text=_("Timestamp when goods receipt was confirmed"),
+    )
+    received_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="received_grns",
+        help_text=_("Warehouse user who verified and received the delivery"),
+    )
+    delivery_note_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Supplier's physical delivery challan / waybill / note reference"),
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=GoodsReceiptStatus.choices,
+        default=GoodsReceiptStatus.POSTED,
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        db_index=True,
+        help_text=_("Client idempotency key to prevent duplicate receipt submissions"),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-received_date", "-created_at"]
+        verbose_name = _("Goods Receipt Note")
+        verbose_name_plural = _("Goods Receipt Notes")
+
+    def __str__(self):
+        return f"{self.grn_number or 'GRN-DRAFT'} - PO: {self.purchase_order.po_number} ({self.get_status_display()})"
+
+
+class GoodsReceiptItem(models.Model):
+    """
+    Line item for a Goods Receipt Note.
+    Records delivered, accepted, damaged, rejected, and missing counts.
+    Links accepted inventory directly to its StockMovement ledger entry.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    goods_receipt = models.ForeignKey(
+        GoodsReceiptNote,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    purchase_order_item = models.ForeignKey(
+        PurchaseOrderItem,
+        on_delete=models.PROTECT,
+        related_name="receipt_items",
+        help_text=_("Origin purchase order line item"),
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="goods_receipt_items",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="goods_receipt_items",
+    )
+    ordered_quantity = models.PositiveIntegerField(
+        help_text=_("Snapshot of total quantity ordered on PO item"),
+    )
+    previously_accepted_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Quantity accepted across prior GRNs at time of receipt"),
+    )
+    current_delivery_quantity = models.PositiveIntegerField(
+        help_text=_("Total physical count delivered in this shipment"),
+    )
+    accepted_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Good condition quantity accepted into warehouse stock"),
+    )
+    damaged_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Damaged/broken count excluded from available warehouse stock"),
+    )
+    rejected_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Rejected count (quality failure, spoiled) excluded from stock"),
+    )
+    missing_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Shortage between delivery count and accepted+damaged+rejected"),
+    )
+    base_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Converted base egg count for accepted quantity"),
+    )
+    batch_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Intake batch identifier for egg traceability"),
+    )
+    expiry_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text=_("Batch expiry date for perishable stock"),
+    )
+    stock_movement = models.ForeignKey(
+        StockMovement,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="grn_items",
+        help_text=_("StockMovement ledger record crediting warehouse stock"),
+    )
+    notes = models.TextField(blank=True, default="")
+    rejection_reason = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["goods_receipt", "id"]
+        verbose_name = _("Goods Receipt Item")
+        verbose_name_plural = _("Goods Receipt Items")
+
+    def __str__(self):
+        unit_str = self.packaging_unit.name if self.packaging_unit else "pcs"
+        return f"{self.accepted_quantity}/{self.current_delivery_quantity} {unit_str} of {self.product.name} (GRN: {self.goods_receipt.grn_number})"
+
+
+# ===========================================================================
+# Basic ERP Finance: Bills Management & Supplier Accounts Payable
+# ===========================================================================
+class BillCategory(models.TextChoices):
+    SUPPLIER_PURCHASE = "SUPPLIER_PURCHASE", _("Supplier Purchase Bill")
+    RENT = "RENT", _("Warehouse Rent")
+    UTILITIES = "UTILITIES", _("Electricity & Water")
+    INTERNET_PHONE = "INTERNET_PHONE", _("Internet & Telephone")
+    FUEL = "FUEL", _("Fuel")
+    MAINTENANCE = "MAINTENANCE", _("Vehicle Maintenance")
+    SALARY = "SALARY", _("Staff Salary")
+    PACKAGING = "PACKAGING", _("Packaging Materials")
+    OTHER = "OTHER", _("Other Expenses")
+
+
+class BillStatus(models.TextChoices):
+    UNPAID = "UNPAID", _("Unpaid")
+    PARTIALLY_PAID = "PARTIALLY_PAID", _("Partially Paid")
+    PAID = "PAID", _("Paid")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class Bill(models.Model):
+    """
+    Vendor or supplier invoice payable by the company.
+    Supports supplier purchase bills (linked to PO/GRN) and operational expenditure bills.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    bill_number = models.CharField(max_length=50, unique=True, db_index=True)
+    supplier = models.ForeignKey(
+        Supplier,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="bills",
+        help_text=_("Associated egg supplier/farm (for supplier purchase bills)"),
+    )
+    vendor_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=_("Vendor/payee name (e.g. DEWA, Du, Landlord, Fuel Station)"),
+    )
+    vendor_trn = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=_("Supplier or Vendor Tax Registration Number (TRN) for UAE VAT"),
+    )
+    category = models.CharField(
+        max_length=30,
+        choices=BillCategory.choices,
+        default=BillCategory.OTHER,
+        db_index=True,
+    )
+    bill_date = models.DateField(default=timezone.localdate)
+    due_date = models.DateField(null=True, blank=True)
+    description = models.TextField(blank=True, default="")
+
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="bills",
+        help_text=_("Optional link to Purchase Order"),
+    )
+    goods_receipt = models.ForeignKey(
+        GoodsReceiptNote,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="bills",
+        help_text=_("Optional link to Goods Receipt Note"),
+    )
+
+    amount_before_vat = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Net bill amount before VAT"),
+    )
+    vat_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text=_("Applicable input VAT rate (default 5.00%)"),
+    )
+    vat_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Calculated input VAT amount"),
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Total payable bill amount in AED"),
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=BillStatus.choices,
+        default=BillStatus.UNPAID,
+        db_index=True,
+    )
+    attachment = models.FileField(
+        upload_to="bills/",
+        null=True,
+        blank=True,
+        help_text=_("Upload of physical supplier tax invoice or bill receipt"),
+    )
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_bills",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-bill_date", "-created_at"]
+        verbose_name = _("Bill")
+        verbose_name_plural = _("Bills")
+
+    def __str__(self):
+        vendor = self.supplier.name if self.supplier else self.vendor_name
+        return f"{self.bill_number} - {vendor}: {self.total_amount} AED ({self.get_status_display()})"
+
+    @property
+    def paid_amount(self) -> Decimal:
+        """Total confirmed payments made against this bill."""
+        val = self.payments.filter(
+            status=PaymentStatus.CONFIRMED
+        ).aggregate(total=models.Sum("amount"))["total"]
+        return val or Decimal("0.00")
+
+    @property
+    def outstanding_amount(self) -> Decimal:
+        """Remaining unpaid balance on this bill."""
+        if self.status == BillStatus.CANCELLED:
+            return Decimal("0.00")
+        return max(Decimal("0.00"), self.total_amount - self.paid_amount)
+
+    @property
+    def is_overdue(self) -> bool:
+        """Returns True if bill is unpaid/partially paid and past due date."""
+        if self.status in [BillStatus.PAID, BillStatus.CANCELLED]:
+            return False
+        if self.due_date and self.due_date < timezone.localdate():
+            return True
+        return False
+
+
+class BillPayment(models.Model):
+    """
+    Payment made against a vendor bill (full or partial payment).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment_number = models.CharField(max_length=50, unique=True, db_index=True)
+    bill = models.ForeignKey(
+        Bill,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    payment_date = models.DateField(default=timezone.localdate)
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text=_("Amount paid in AED"),
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.BANK_TRANSFER,
+    )
+    reference_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Cheque number, bank transfer reference, or transaction slip"),
+    )
+    notes = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.CONFIRMED,
+        db_index=True,
+    )
+    paid_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="bill_payments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-payment_date", "-created_at"]
+        verbose_name = _("Bill Payment")
+        verbose_name_plural = _("Bill Payments")
+
+    def __str__(self):
+        return f"{self.payment_number} -> {self.bill.bill_number}: {self.amount} AED ({self.get_payment_method_display()})"
+
+
+
+
+
+
+

@@ -28,8 +28,6 @@ import {
   History,
   TrendingUp,
   TrendingDown,
-  ArrowRight,
-  ShieldAlert,
 } from 'lucide-react'
 
 export default function WarehouseStockPage() {

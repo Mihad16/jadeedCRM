@@ -48,6 +48,7 @@ from .inventory_service import (
 from .payment_service import (
     allocate_payment,
     approve_expense,
+    confirm_cash_handover,
     create_cash_handover,
     get_customer_account_balance,
     record_expense,
@@ -6271,6 +6272,517 @@ class BasicERPBillsAndFinanceAccuracyTests(TestCase):
         )
         r_404 = self.client.get(f"/api/v1/bills/{bill_no_att.id}/attachment/", **self._auth_headers(self.accountant))
         self.assertEqual(r_404.status_code, status.HTTP_404_NOT_FOUND)
+
+
+# ===========================================================================
+# Phase 2: Backend Security and Sales Reliability Tests
+# ===========================================================================
+class Phase2BackendSecurityAndReliabilityTests(TestCase):
+    """
+    Comprehensive verification for Phase 2:
+      1. Salesman cannot retrieve purchase costs.
+      2. Salesman cannot retrieve central warehouse stock.
+      3. Salesman can still view own van stock.
+      4. Salesman cannot view another salesman's stock.
+      5. Duplicate direct-sale requests create only one sale.
+      6. Duplicate requests do not deduct stock twice.
+      7. Insufficient stock cannot create a sale.
+      8. Concurrent sales cannot create negative stock.
+      9. Owner and manager permissions continue working.
+      10. Cash handover discrepancy preserves status and audit trail.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+
+        # Users
+        self.owner = User.objects.create_user(
+            email="owner_p2@testjadeed.ae",
+            password="StrongPassword123!",
+            role=UserRole.OWNER,
+            first_name="Owner",
+            last_name="Test",
+        )
+        self.manager = User.objects.create_user(
+            email="manager_p2@testjadeed.ae",
+            password="StrongPassword123!",
+            role=UserRole.MANAGER,
+            first_name="Manager",
+            last_name="Test",
+        )
+        self.accountant = User.objects.create_user(
+            email="accountant_p2@testjadeed.ae",
+            password="StrongPassword123!",
+            role=UserRole.ACCOUNTANT,
+            first_name="Accountant",
+            last_name="Test",
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="warehouse_p2@testjadeed.ae",
+            password="StrongPassword123!",
+            role=UserRole.WAREHOUSE,
+            first_name="Warehouse",
+            last_name="Staff",
+        )
+        self.salesman_1 = User.objects.create_user(
+            email="salesman1_p2@testjadeed.ae",
+            password="StrongPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Tariq",
+            last_name="Salesman",
+        )
+        self.salesman_2 = User.objects.create_user(
+            email="salesman2_p2@testjadeed.ae",
+            password="StrongPassword123!",
+            role=UserRole.SALESMAN,
+            first_name="Bilal",
+            last_name="Salesman",
+        )
+
+        # Facility & Catalog
+        self.warehouse = Warehouse.objects.create(
+            name="Al Aweer Central Phase 2 Depot",
+            location="Al Aweer, Dubai",
+        )
+        self.wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        self.sm1_loc = StockLocation.get_salesman_location(self.salesman_1)
+        self.sm2_loc = StockLocation.get_salesman_location(self.salesman_2)
+
+        self.unit_carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+        )
+        self.unit_tray = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+        )
+
+        self.product = Product.objects.create(
+            name="Phase 2 Fresh White Large Eggs",
+            product_code="PRD-P2-001",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+        )
+
+        self.price_carton = ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.unit_carton,
+            selling_price=Decimal("180.00"),
+            purchase_price=Decimal("130.00"),
+            effective_from=timezone.localdate(),
+            is_active=True,
+        )
+
+        self.customer = Customer.objects.create(
+            customer_code="CUST-P2-001",
+            name="Supermarket Al Barsha",
+            customer_type=CustomerType.SUPERMARKET,
+            assigned_salesman=self.salesman_1,
+            credit_limit=Decimal("10000.00"),
+            is_active=True,
+        )
+
+    def _auth(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_01_salesman_cannot_retrieve_purchase_cost(self):
+        """1. Salesman cannot retrieve purchase cost fields through products or price endpoints."""
+        # A. Product detail endpoint as salesman
+        resp = self.client.get(f"/api/v1/products/{self.product.id}/", **self._auth(self.salesman_1))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertNotIn("purchase_price", resp.data)
+        self.assertNotIn("default_purchase_price", resp.data)
+        self.assertTrue(len(resp.data["prices"]) > 0)
+        for p in resp.data["prices"]:
+            self.assertNotIn("purchase_price", p)
+            self.assertNotIn("default_purchase_price", p)
+            # Selling price is preserved
+            self.assertEqual(Decimal(str(p["selling_price"])), Decimal("180.00"))
+
+        # B. Product list endpoint as salesman
+        resp_list = self.client.get("/api/v1/products/", **self._auth(self.salesman_1))
+        self.assertEqual(resp_list.status_code, status.HTTP_200_OK)
+        results = resp_list.data.get("results", resp_list.data) if isinstance(resp_list.data, dict) else resp_list.data
+        for prod in results:
+            self.assertNotIn("purchase_price", prod)
+            for p in prod.get("prices", []):
+                self.assertNotIn("purchase_price", p)
+
+        # C. Product Price matrix list & detail as salesman
+        resp_price = self.client.get(f"/api/v1/product-prices/{self.price_carton.id}/", **self._auth(self.salesman_1))
+        self.assertEqual(resp_price.status_code, status.HTTP_200_OK)
+        self.assertNotIn("purchase_price", resp_price.data)
+        self.assertEqual(Decimal(str(resp_price.data["selling_price"])), Decimal("180.00"))
+
+        # D. Office roles (Owner, Manager, Accountant) CAN view purchase costs
+        for office_user in [self.owner, self.manager, self.accountant]:
+            r_office = self.client.get(f"/api/v1/products/{self.product.id}/", **self._auth(office_user))
+            self.assertEqual(r_office.status_code, status.HTTP_200_OK)
+            self.assertEqual(Decimal(str(r_office.data["prices"][0]["purchase_price"])), Decimal("130.00"))
+
+            r_price_office = self.client.get(f"/api/v1/product-prices/{self.price_carton.id}/", **self._auth(office_user))
+            self.assertEqual(r_price_office.status_code, status.HTTP_200_OK)
+            self.assertEqual(Decimal(str(r_price_office.data["purchase_price"])), Decimal("130.00"))
+
+    def test_02_salesman_cannot_retrieve_central_warehouse_stock(self):
+        """2. Salesman is strictly forbidden (403) from accessing warehouse stock balances and summaries."""
+        forbidden_endpoints = [
+            "/api/v1/inventory/balances/warehouse/",
+            "/api/v1/inventory/summary/",
+            "/api/v1/inventory/low-stock/",
+            "/api/v1/batches/",
+        ]
+        for url in forbidden_endpoints:
+            resp = self.client.get(url, **self._auth(self.salesman_1))
+            self.assertEqual(
+                resp.status_code,
+                status.HTTP_403_FORBIDDEN,
+                f"Salesman was not blocked from {url} (returned {resp.status_code})"
+            )
+
+        # Authorized roles can view warehouse stock
+        for auth_user in [self.owner, self.manager, self.warehouse_user, self.accountant]:
+            r_wh = self.client.get("/api/v1/inventory/balances/warehouse/", **self._auth(auth_user))
+            self.assertEqual(r_wh.status_code, status.HTTP_200_OK)
+
+    def test_03_salesman_can_view_own_van_stock(self):
+        """3. Salesman can view their own van stock."""
+        # Receive stock into warehouse and transfer 2 cartons (720 eggs) to salesman 1
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=10,
+            packaging_unit=self.unit_carton,
+            batch_number="BAT-P2-001",
+            received_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=30),
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman_1,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=2,
+            packaging_unit=self.unit_carton,
+            created_by=self.warehouse_user,
+        )
+
+        resp = self.client.get("/api/v1/inventory/balances/salesman/", **self._auth(self.salesman_1))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        van_items = [i for i in resp.data if i["product_id"] == str(self.product.id)]
+        self.assertEqual(len(van_items), 1)
+        self.assertEqual(van_items[0]["balance_eggs"], 720)
+        self.assertEqual(van_items[0]["cartons"], 2)
+
+    def test_04_salesman_cannot_view_another_salesmans_stock(self):
+        """4. Salesman cannot view another salesman's stock even if salesman_id query param is supplied."""
+        # Give salesman 2 stock (3 cartons = 1080 eggs)
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=10,
+            packaging_unit=self.unit_carton,
+            batch_number="BAT-P2-002",
+            received_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=30),
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman_2,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=3,
+            packaging_unit=self.unit_carton,
+            created_by=self.warehouse_user,
+        )
+
+        # Salesman 1 attempts to query salesman 2's balance
+        resp = self.client.get(
+            f"/api/v1/inventory/balances/salesman/?salesman_id={self.salesman_2.id}",
+            **self._auth(self.salesman_1)
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Result must only contain salesman 1's records
+        for item in resp.data:
+            self.assertEqual(item["salesman_id"], self.salesman_1.id)
+            self.assertNotEqual(item["salesman_id"], self.salesman_2.id)
+
+    def test_05_duplicate_direct_sale_requests_create_only_one_sale(self):
+        """5. Duplicate direct-sale requests with the same idempotency key create only one sale."""
+        # Seed 5 cartons to salesman 1
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=10,
+            packaging_unit=self.unit_carton,
+            batch_number="BAT-P2-003",
+            received_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=30),
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman_1,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=5,
+            packaging_unit=self.unit_carton,
+            created_by=self.warehouse_user,
+        )
+
+        idempotency_key = "P2-TEST-IDEMP-001"
+        payload = {
+            "customer_id": str(self.customer.id),
+            "idempotency_key": idempotency_key,
+            "notes": "Direct van delivery order",
+            "items": [
+                {
+                    "product_id": str(self.product.id),
+                    "packaging_unit_id": str(self.unit_carton.id),
+                    "quantity": 2,
+                    "unit_price": "180.00",
+                    "discount": "0.00",
+                    "tax_rate": "5.00",
+                }
+            ],
+        }
+
+        # Request 1
+        r1 = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman_1))
+        self.assertIn(r1.status_code, [status.HTTP_201_CREATED, status.HTTP_200_OK])
+        order_1_id = r1.data["order"]["id"]
+        inv_1_id = r1.data["invoice"]["id"]
+
+        # Request 2 (Duplicate / Retry)
+        r2 = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman_1))
+        self.assertIn(r2.status_code, [status.HTTP_201_CREATED, status.HTTP_200_OK])
+        order_2_id = r2.data["order"]["id"]
+        inv_2_id = r2.data["invoice"]["id"]
+
+        # Exact same order and invoice returned
+        self.assertEqual(order_1_id, order_2_id)
+        self.assertEqual(inv_1_id, inv_2_id)
+
+        # Database verification: only 1 sales order and 1 invoice exist
+        self.assertEqual(SalesOrder.objects.filter(idempotency_key=idempotency_key).count(), 1)
+        self.assertEqual(Invoice.objects.filter(sales_order__idempotency_key=idempotency_key).count(), 1)
+        self.assertEqual(Delivery.objects.filter(order__idempotency_key=idempotency_key).count(), 1)
+
+    def test_06_duplicate_requests_do_not_deduct_stock_twice(self):
+        """6. Retrying the same direct sale request does not deduct physical van stock a second time."""
+        # Salesman 1 starts with exactly 2 cartons (720 eggs)
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=10,
+            packaging_unit=self.unit_carton,
+            batch_number="BAT-P2-004",
+            received_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=30),
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman_1,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=2,
+            packaging_unit=self.unit_carton,
+            created_by=self.warehouse_user,
+        )
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 720)
+
+        idempotency_key = "P2-TEST-IDEMP-002"
+        payload = {
+            "customer_id": str(self.customer.id),
+            "idempotency_key": idempotency_key,
+            "items": [
+                {
+                    "product_id": str(self.product.id),
+                    "packaging_unit_id": str(self.unit_carton.id),
+                    "quantity": 1,
+                    "unit_price": "180.00",
+                }
+            ],
+        }
+
+        # Request 1: Sells 1 carton (360 eggs) -> Van balance becomes 360
+        r1 = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman_1))
+        self.assertIn(r1.status_code, [status.HTTP_201_CREATED, status.HTTP_200_OK])
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 360)
+
+        # Request 2: Duplicate retry with same idempotency key
+        r2 = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman_1))
+        self.assertIn(r2.status_code, [status.HTTP_201_CREATED, status.HTTP_200_OK])
+
+        # Van stock must remain 360 (NOT deducted again to 0)
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 360)
+        # Movements for this customer and sale: exactly 1 sale movement
+        movements = StockMovement.objects.filter(
+            source_location=self.sm1_loc,
+            movement_type=MovementType.SALE,
+        )
+        self.assertEqual(movements.count(), 1)
+
+    def test_07_insufficient_stock_cannot_create_a_sale(self):
+        """7. Direct sale request requesting more stock than available fails with 400 and creates no records."""
+        # Salesman 1 has 1 carton (360 eggs) on van
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=5,
+            packaging_unit=self.unit_carton,
+            batch_number="BAT-P2-005",
+            received_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=30),
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman_1,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=1,
+            packaging_unit=self.unit_carton,
+            created_by=self.warehouse_user,
+        )
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 360)
+
+        initial_orders = SalesOrder.objects.count()
+        initial_invoices = Invoice.objects.count()
+
+        # Attempt to sell 5 cartons (1800 eggs) when only 1 carton (360 eggs) is available
+        payload = {
+            "customer_id": str(self.customer.id),
+            "idempotency_key": "P2-FAIL-KEY-001",
+            "items": [
+                {
+                    "product_id": str(self.product.id),
+                    "packaging_unit_id": str(self.unit_carton.id),
+                    "quantity": 5,
+                    "unit_price": "180.00",
+                }
+            ],
+        }
+
+        resp = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman_1))
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Insufficient stock on van", str(resp.data))
+
+        # Stock is unchanged and no orders/invoices created
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 360)
+        self.assertEqual(SalesOrder.objects.count(), initial_orders)
+        self.assertEqual(Invoice.objects.count(), initial_invoices)
+
+    def test_08_concurrent_sales_cannot_create_negative_stock(self):
+        """8. Consecutive / concurrent sales that would exceed van stock are rejected, preventing negative stock."""
+        # Salesman has exactly 1 carton (360 eggs)
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=5,
+            packaging_unit=self.unit_carton,
+            batch_number="BAT-P2-006",
+            received_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=30),
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman_1,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=1,
+            packaging_unit=self.unit_carton,
+            created_by=self.warehouse_user,
+        )
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 360)
+
+        # First sale of 1 carton
+        order1, del1, inv1 = create_direct_sale(
+            customer=self.customer,
+            salesman=self.salesman_1,
+            items_data=[
+                {"product_id": str(self.product.id), "packaging_unit_id": str(self.unit_carton.id), "quantity": 1}
+            ],
+            created_by=self.salesman_1,
+            idempotency_key="P2-CONCUR-SALE-1",
+        )
+        self.assertIsNotNone(order1)
+        self.assertEqual(get_location_balance(self.sm1_loc, self.product), 0)
+
+        # Second simultaneous/consecutive sale attempt for 1 carton must raise ValidationError
+        with self.assertRaises(DRFValidationError) as ctx:
+            create_direct_sale(
+                customer=self.customer,
+                salesman=self.salesman_1,
+                items_data=[
+                    {"product_id": str(self.product.id), "packaging_unit_id": str(self.unit_carton.id), "quantity": 1}
+                ],
+                created_by=self.salesman_1,
+                idempotency_key="P2-CONCUR-SALE-2",
+            )
+        self.assertIn("Insufficient stock on van", str(ctx.exception))
+
+        # Ledger balance must never drop below 0
+        final_balance = get_location_balance(self.sm1_loc, self.product)
+        self.assertEqual(final_balance, 0)
+        self.assertGreaterEqual(final_balance, 0)
+
+    def test_09_owner_and_manager_permissions_continue_working(self):
+        """9. Owner and Manager retain full access to warehouse stock, catalog costs, and sales creation."""
+        for admin_user in [self.owner, self.manager]:
+            # View warehouse balances
+            r_wh = self.client.get("/api/v1/inventory/balances/warehouse/", **self._auth(admin_user))
+            self.assertEqual(r_wh.status_code, status.HTTP_200_OK)
+
+            # View inventory summary
+            r_sum = self.client.get("/api/v1/inventory/summary/", **self._auth(admin_user))
+            self.assertEqual(r_sum.status_code, status.HTTP_200_OK)
+
+            # View purchase prices
+            r_prod = self.client.get(f"/api/v1/products/{self.product.id}/", **self._auth(admin_user))
+            self.assertEqual(r_prod.status_code, status.HTTP_200_OK)
+            self.assertIn("purchase_price", r_prod.data["prices"][0])
+
+    def test_10_cash_handover_discrepancy_preserves_status_and_audit_trail(self):
+        """10. Confirming a cash handover with a shortage preserves DISCREPANCY status and records manager audit notes."""
+        # Record a cash payment of 500 AED collected by salesman 1
+        pay = record_payment(
+            customer=self.customer,
+            amount=Decimal("500.00"),
+            payment_method=PaymentMethod.CASH,
+            received_by=self.salesman_1,
+        )
+
+        # Salesman hands over 450 AED (shortage of 50 AED)
+        handover = create_cash_handover(
+            salesman=self.salesman_1,
+            payment_ids=[str(pay.id)],
+            actual_cash=Decimal("450.00"),
+            notes="Salesman route cash handover with coin shortage",
+        )
+        self.assertEqual(handover.expected_cash, Decimal("500.00"))
+        self.assertEqual(handover.actual_cash, Decimal("450.00"))
+        self.assertEqual(handover.difference, Decimal("-50.00"))
+        self.assertEqual(handover.status, CashHandoverStatus.DISCREPANCY)
+        self.assertIsNone(handover.received_by)
+
+        # Manager confirms handover via API endpoint
+        resp = self.client.post(
+            f"/api/v1/cash-handovers/{handover.id}/confirm/",
+            {"notes": "Verified in vault, 50 AED shortage to be reconciled tomorrow."},
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+        handover.refresh_from_db()
+        # DISCREPANCY status is strictly preserved (never overwritten to CONFIRMED)
+        self.assertEqual(handover.status, CashHandoverStatus.DISCREPANCY)
+        self.assertEqual(handover.difference, Decimal("-50.00"))
+        self.assertEqual(handover.received_by, self.manager)
+        # Audit note in notes field
+        self.assertIn("Confirmed by Manager Test", handover.notes)
+        self.assertIn("Discrepancy of -50.00 AED acknowledged by manager", handover.notes)
+
 
 
 

@@ -99,9 +99,8 @@ function HealthBadge({ health, loading, error }) {
   const isOk = health.status === 'ok'
   return (
     <span
-      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${
-        isOk ? 'text-green-700 bg-green-50 border-green-200' : 'text-amber-700 bg-amber-50 border-amber-200'
-      }`}
+      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${isOk ? 'text-green-700 bg-green-50 border-green-200' : 'text-amber-700 bg-amber-50 border-amber-200'
+        }`}
     >
       <CheckCircle2 size={12} />
       Backend {isOk ? 'connected' : 'degraded'} · Django {health.django_version} · JWT RBAC
@@ -138,12 +137,12 @@ export default function Dashboard() {
 
     inventoryApi.getInventorySummary()
       .then(setInvSummary)
-      .catch(() => {})
+      .catch(() => { })
 
     if (isOwner || isManager || isAccountant) {
       financeApi.getFinanceOverview({ period: 'this_month' })
         .then(setFinOverview)
-        .catch(() => {})
+        .catch(() => { })
     }
   }, [isSalesman, isOwner, isManager, isAccountant])
 
@@ -493,20 +492,7 @@ export default function Dashboard() {
         </section>
       )}
 
-      {/* Day 2 Architecture Summary */}
-      <div className="rounded-xl border border-green-200 bg-green-50/50 p-5 flex items-start gap-4">
-        <div className="w-9 h-9 rounded-lg bg-green-600 text-white flex items-center justify-center shrink-0">
-          <Shield size={18} />
-        </div>
-        <div>
-          <h4 className="text-sm font-bold text-green-900">
-            Day 2 — Role-Based Access Control Active
-          </h4>
-          <p className="text-xs text-green-800 mt-0.5 leading-relaxed">
-            All API endpoints are guarded with custom Django permission classes and SimpleJWT token verification. Passwords use PBKDF2 cryptographic hashing. Only authorized roles can access privileged features.
-          </p>
-        </div>
-      </div>
+
     </div>
   )
 }

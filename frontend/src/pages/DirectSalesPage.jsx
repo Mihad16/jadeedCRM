@@ -28,6 +28,17 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 
+function generateIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
 export default function DirectSalesPage() {
   const { user } = useAuth()
   const { isOnline } = usePWA()
@@ -55,6 +66,7 @@ export default function DirectSalesPage() {
   ])
 
   // Process / Result state
+  const [idempotencyKey, setIdempotencyKey] = useState(generateIdempotencyKey)
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [completedResult, setCompletedResult] = useState(null)
@@ -239,6 +251,7 @@ export default function DirectSalesPage() {
       const payload = {
         customer_id: customerId,
         notes,
+        idempotency_key: idempotencyKey,
         items: items.map((i) => ({
           product_id: i.productId,
           packaging_unit_id: i.packagingUnitId || null,
@@ -278,6 +291,7 @@ export default function DirectSalesPage() {
 
   const handleResetForNewSale = () => {
     setCompletedResult(null)
+    setIdempotencyKey(generateIdempotencyKey())
     setItems([
       {
         productId: products[0]?.id || '',

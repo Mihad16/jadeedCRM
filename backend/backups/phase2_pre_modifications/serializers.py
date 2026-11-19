@@ -1,0 +1,1605 @@
+"""
+Serializers for Jadeed Al Jazeera CRM authentication & user management.
+"""
+
+from decimal import Decimal
+from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from rest_framework import serializers
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from .models import (
+    CashHandover,
+    CashHandoverStatus,
+    Customer,
+    DailyClosing,
+    DailyClosingStatus,
+    DailyClosingStockItem,
+    DamageRecord,
+    Delivery,
+    DeliveryItem,
+    DeliveryStatus,
+    Expense,
+    ExpenseCategory,
+    ExpenseStatus,
+    Invoice,
+    InvoiceItem,
+    InvoiceStatus,
+    MovementType,
+    OrderStatus,
+    PackagingUnit,
+    Payment,
+    PaymentAllocation,
+    PaymentMethod,
+    PaymentStatus,
+    Product,
+    ProductPrice,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseOrderStatus,
+    ReturnRequestStatus,
+    SalesOrder,
+    SalesOrderItem,
+    SalesType,
+    StockBatch,
+    StockLocation,
+    StockLocationType,
+    StockMovement,
+    StockReturnRequest,
+    Supplier,
+    Bill,
+    BillCategory,
+    BillPayment,
+    BillStatus,
+    User,
+    UserRole,
+    Warehouse,
+)
+
+
+class UserPublicSerializer(serializers.ModelSerializer):
+    """
+    Safe serializer for current user profile and user listings.
+    Never exposes passwords or sensitive internals.
+    """
+
+    role_display = serializers.CharField(source="get_role_display", read_only=True)
+    full_name = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "email",
+            "first_name",
+            "last_name",
+            "full_name",
+            "role",
+            "role_display",
+            "phone_number",
+            "is_active",
+            "date_joined",
+            "last_login",
+        ]
+        read_only_fields = [
+            "id",
+            "email",
+            "role",
+            "role_display",
+            "full_name",
+            "is_active",
+            "date_joined",
+            "last_login",
+        ]
+
+
+class UserMeUpdateSerializer(serializers.ModelSerializer):
+    """
+    Serializer for the /auth/me/ endpoint (PATCH / PUT).
+    Strictly permits only safe profile fields.
+    Role, email, and permissions CANNOT be modified here.
+    """
+
+    class Meta:
+        model = User
+        fields = ["first_name", "last_name", "phone_number"]
+
+
+class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
+    """
+    Custom SimpleJWT token serializer.
+    Authenticates with email + password, embeds role and full_name in token claims,
+    and returns user profile metadata alongside access and refresh tokens.
+    """
+
+    username_field = "email"
+
+    @classmethod
+    def get_token(cls, user):
+        token = super().get_token(user)
+        # Custom claims embedded in the JWT payload
+        token["email"] = user.email
+        token["role"] = user.role
+        token["full_name"] = user.full_name
+        return token
+
+    def validate(self, attrs):
+        email = attrs.get("email", "").strip().lower()
+        password = attrs.get("password", "")
+
+        if not email or not password:
+            raise serializers.ValidationError(
+                {"detail": "Both email and password are required."}
+            )
+
+        # Authenticate using Django's authentication system (case-insensitive email lookup)
+        user = authenticate(
+            request=self.context.get("request"),
+            username=email,
+            password=password,
+        )
+
+        if not user or not user.is_active:
+            raise serializers.ValidationError(
+                {"detail": "No active account found with the given credentials."}
+            )
+
+        self.user = user
+        refresh = self.get_token(user)
+
+        data = {
+            "refresh": str(refresh),
+            "access": str(refresh.access_token),
+            "user": UserPublicSerializer(user).data,
+        }
+
+        return data
+
+
+class UserAdminCreateSerializer(serializers.ModelSerializer):
+    """
+    Serializer used by OWNER and MANAGER to create new staff accounts.
+    Strictly checks that MANAGER cannot create OWNER or MANAGER accounts.
+    Hashes password using Django's password hashing system.
+    """
+
+    password = serializers.CharField(
+        write_only=True,
+        required=True,
+        style={"input_type": "password"},
+    )
+    role_display = serializers.CharField(source="get_role_display", read_only=True)
+    full_name = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "email",
+            "first_name",
+            "last_name",
+            "full_name",
+            "role",
+            "role_display",
+            "phone_number",
+            "is_active",
+            "password",
+            "date_joined",
+        ]
+        read_only_fields = ["id", "full_name", "role_display", "date_joined"]
+
+    def validate_email(self, value):
+        normalized = value.strip().lower()
+        if User.objects.filter(email__iexact=normalized).exists():
+            raise serializers.ValidationError("A user with this email already exists.")
+        return normalized
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        target_role = attrs.get("role", UserRole.SALESMAN)
+
+        # Permission gate for Manager:
+        if request and request.user.role == UserRole.MANAGER:
+            if target_role in (UserRole.OWNER, UserRole.MANAGER):
+                raise serializers.ValidationError(
+                    {"role": "Managers can only create SALESMAN, WAREHOUSE, or ACCOUNTANT users."}
+                )
+
+        return attrs
+
+    def create(self, validated_data):
+        password = validated_data.pop("password")
+        # create_user properly normalizes and hashes the password via set_password
+        user = User.objects.create_user(password=password, **validated_data)
+        return user
+
+
+class UserAdminUpdateSerializer(serializers.ModelSerializer):
+    """
+    Serializer for updating users.
+    Enforces role hierarchy:
+      - Managers cannot edit Owners or Managers.
+      - Managers cannot promote anyone to Owner or Manager.
+      - Users cannot change their own role.
+    """
+
+    password = serializers.CharField(
+        write_only=True,
+        required=False,
+        style={"input_type": "password"},
+    )
+    role_display = serializers.CharField(source="get_role_display", read_only=True)
+    full_name = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "email",
+            "first_name",
+            "last_name",
+            "full_name",
+            "role",
+            "role_display",
+            "phone_number",
+            "is_active",
+            "password",
+            "date_joined",
+        ]
+        read_only_fields = ["id", "full_name", "role_display", "date_joined"]
+
+    def validate_email(self, value):
+        normalized = value.strip().lower()
+        instance = getattr(self, "instance", None)
+        qs = User.objects.filter(email__iexact=normalized)
+        if instance:
+            qs = qs.exclude(pk=instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("A user with this email already exists.")
+        return normalized
+
+    def validate_password(self, value):
+        if value:
+            validate_password(value)
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        instance = self.instance
+        acting_user = request.user if request else None
+
+        if acting_user and instance:
+            # Users cannot change their own role or active status
+            if acting_user.id == instance.id:
+                if "role" in attrs and attrs["role"] != instance.role:
+                    raise serializers.ValidationError(
+                        {"role": "You cannot change your own role."}
+                    )
+                if "is_active" in attrs and attrs["is_active"] != instance.is_active:
+                    raise serializers.ValidationError(
+                        {"is_active": "You cannot alter your own active status."}
+                    )
+
+            # Manager restrictions
+            if acting_user.role == UserRole.MANAGER:
+                # Manager cannot modify Owner or another Manager
+                if instance.role in (UserRole.OWNER, UserRole.MANAGER) and instance.id != acting_user.id:
+                    raise serializers.ValidationError(
+                        {"detail": "Managers cannot edit Owner or Manager accounts."}
+                    )
+                # Manager cannot promote anyone to Owner or Manager
+                if "role" in attrs and attrs["role"] in (UserRole.OWNER, UserRole.MANAGER):
+                    raise serializers.ValidationError(
+                        {"role": "Managers cannot promote users to Owner or Manager."}
+                    )
+
+        return attrs
+
+    def update(self, instance, validated_data):
+        password = validated_data.pop("password", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if password:
+            instance.set_password(password)
+        instance.save()
+        return instance
+
+
+# ===========================================================================
+# Day 3: Helper Code Generator
+# ===========================================================================
+def generate_code(prefix, model_class, field_name):
+    """Generates an incremental unique business identifier like CUST-0001."""
+    count = model_class.objects.count() + 1
+    code = f"{prefix}-{count:04d}"
+    while model_class.objects.filter(**{field_name: code}).exists():
+        count += 1
+        code = f"{prefix}-{count:04d}"
+    return code
+
+
+# ===========================================================================
+# Day 3: Customer & Supplier Serializers
+# ===========================================================================
+class CustomerSerializer(serializers.ModelSerializer):
+    """
+    Serializer for Customer entities.
+    Enforces that Salesmen cannot modify credit limits or reassign salesmen.
+    """
+
+    customer_code = serializers.CharField(required=False, allow_blank=True)
+    customer_type_display = serializers.CharField(
+        source="get_customer_type_display", read_only=True
+    )
+    assigned_salesman_detail = UserPublicSerializer(
+        source="assigned_salesman", read_only=True
+    )
+
+    class Meta:
+        model = Customer
+        fields = [
+            "id",
+            "customer_code",
+            "name",
+            "contact_person",
+            "phone",
+            "email",
+            "address",
+            "area",
+            "customer_type",
+            "customer_type_display",
+            "credit_limit",
+            "assigned_salesman",
+            "assigned_salesman_detail",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_credit_limit(self, value):
+        if value < 0:
+            raise serializers.ValidationError("Credit limit cannot be negative.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        user = request.user if request else None
+
+        # Auto-assign customer_code if omitted
+        if not attrs.get("customer_code") and not self.instance:
+            attrs["customer_code"] = generate_code("CUST", Customer, "customer_code")
+
+        # Security: Salesman role restrictions
+        if user and user.role == UserRole.SALESMAN:
+            if not self.instance:
+                # Salesman creating customer always assigns to himself
+                attrs["assigned_salesman"] = user
+            else:
+                # Salesman cannot change assigned salesman
+                if (
+                    "assigned_salesman" in attrs
+                    and attrs["assigned_salesman"] != self.instance.assigned_salesman
+                ):
+                    raise serializers.ValidationError(
+                        {"assigned_salesman": "Salesmen cannot reassign customer accounts."}
+                    )
+                # Salesman cannot modify credit limit
+                if (
+                    "credit_limit" in attrs
+                    and attrs["credit_limit"] != self.instance.credit_limit
+                ):
+                    raise serializers.ValidationError(
+                        {"credit_limit": "Salesmen cannot modify customer credit limits."}
+                    )
+
+        return attrs
+
+
+class SupplierSerializer(serializers.ModelSerializer):
+    """Serializer for Supplier records."""
+
+    supplier_code = serializers.CharField(required=False, allow_blank=True)
+
+    class Meta:
+        model = Supplier
+        fields = [
+            "id",
+            "supplier_code",
+            "name",
+            "contact_person",
+            "phone",
+            "email",
+            "address",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if not attrs.get("supplier_code") and not self.instance:
+            attrs["supplier_code"] = generate_code("SUP", Supplier, "supplier_code")
+        return attrs
+
+
+# ===========================================================================
+# Day 3: Product, Packaging Units & Pricing Serializers
+# ===========================================================================
+class PackagingUnitSerializer(serializers.ModelSerializer):
+    """Serializer for Packaging Units."""
+
+    name_display = serializers.CharField(source="get_name_display", read_only=True)
+
+    class Meta:
+        model = PackagingUnit
+        fields = [
+            "id",
+            "name",
+            "name_display",
+            "eggs_per_unit",
+            "is_active",
+        ]
+        read_only_fields = ["id"]
+
+    def validate_eggs_per_unit(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Eggs per unit must be greater than zero.")
+        return value
+
+
+class ProductPriceSerializer(serializers.ModelSerializer):
+    """
+    Serializer for Product Pricing.
+    Ensures exact decimal accuracy for all monetary values.
+    """
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    packaging_unit_name = serializers.CharField(
+        source="packaging_unit.get_name_display", read_only=True
+    )
+    eggs_per_unit = serializers.IntegerField(
+        source="packaging_unit.eggs_per_unit", read_only=True
+    )
+
+    class Meta:
+        model = ProductPrice
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "packaging_unit",
+            "packaging_unit_name",
+            "eggs_per_unit",
+            "selling_price",
+            "purchase_price",
+            "currency",
+            "effective_from",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_selling_price(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Selling price must be greater than zero.")
+        return value
+
+    def validate_purchase_price(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Purchase price cannot be negative.")
+        return value
+
+
+class ProductSerializer(serializers.ModelSerializer):
+    """Serializer for Egg Products with nested active price matrix."""
+
+    product_code = serializers.CharField(required=False, allow_blank=True)
+    egg_type_display = serializers.CharField(source="get_egg_type_display", read_only=True)
+    size_display = serializers.CharField(source="get_size_display", read_only=True)
+    prices = ProductPriceSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "product_code",
+            "name",
+            "egg_type",
+            "egg_type_display",
+            "size",
+            "size_display",
+            "brand",
+            "description",
+            "is_active",
+            "prices",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if not attrs.get("product_code") and not self.instance:
+            attrs["product_code"] = generate_code("PRD", Product, "product_code")
+        return attrs
+
+
+# ===========================================================================
+# Day 4: Inventory, Warehouses, Batches & Movements Serializers
+# ===========================================================================
+class WarehouseSerializer(serializers.ModelSerializer):
+    """Warehouse facility serializer."""
+
+    class Meta:
+        model = Warehouse
+        fields = [
+            "id",
+            "name",
+            "location",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class StockLocationSerializer(serializers.ModelSerializer):
+    """Physical or logical stock location serializer."""
+
+    location_type_display = serializers.CharField(source="get_location_type_display", read_only=True)
+
+    class Meta:
+        model = StockLocation
+        fields = [
+            "id",
+            "name",
+            "location_type",
+            "location_type_display",
+            "warehouse",
+            "salesman",
+            "is_active",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class StockBatchSerializer(serializers.ModelSerializer):
+    """Intake batch tracking serializer."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+
+    class Meta:
+        model = StockBatch
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "warehouse",
+            "warehouse_name",
+            "batch_number",
+            "received_date",
+            "expiry_date",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class StockMovementSerializer(serializers.ModelSerializer):
+    """
+    Immutable ledger stock movement record.
+    Provides complete traceability for egg inventory changes.
+    """
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    source_location_name = serializers.CharField(source="source_location.name", read_only=True)
+    destination_location_name = serializers.CharField(source="destination_location.name", read_only=True)
+    movement_type_display = serializers.CharField(source="get_movement_type_display", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = StockMovement
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "batch",
+            "batch_number",
+            "source_location",
+            "source_location_name",
+            "destination_location",
+            "destination_location_name",
+            "movement_type",
+            "movement_type_display",
+            "quantity",
+            "packaging_unit",
+            "packaging_unit_name",
+            "base_quantity",
+            "reference_number",
+            "notes",
+            "created_by",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class StockReturnRequestSerializer(serializers.ModelSerializer):
+    """Salesman return request serializer."""
+
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
+    confirmed_by_name = serializers.CharField(source="confirmed_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = StockReturnRequest
+        fields = [
+            "id",
+            "salesman",
+            "salesman_name",
+            "warehouse",
+            "warehouse_name",
+            "product",
+            "product_name",
+            "batch",
+            "batch_number",
+            "packaging_unit",
+            "packaging_unit_name",
+            "quantity",
+            "base_quantity",
+            "reason",
+            "status",
+            "status_display",
+            "movement",
+            "created_by",
+            "created_by_name",
+            "confirmed_by",
+            "confirmed_by_name",
+            "created_at",
+            "confirmed_at",
+        ]
+        read_only_fields = [
+            "id",
+            "base_quantity",
+            "status",
+            "movement",
+            "created_by",
+            "confirmed_by",
+            "created_at",
+            "confirmed_at",
+        ]
+
+
+class DamageRecordSerializer(serializers.ModelSerializer):
+    """Damage audit record serializer."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    location_name = serializers.CharField(source="location.name", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    reported_by_name = serializers.CharField(source="reported_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = DamageRecord
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "batch",
+            "batch_number",
+            "location",
+            "location_name",
+            "packaging_unit",
+            "packaging_unit_name",
+            "quantity",
+            "base_quantity",
+            "reason",
+            "notes",
+            "reported_by",
+            "reported_by_name",
+            "movement",
+            "created_at",
+        ]
+        read_only_fields = ["id", "base_quantity", "movement", "reported_by", "created_at"]
+
+
+# ---------------------------------------------------------------------------
+# Action Input Serializers
+# ---------------------------------------------------------------------------
+class StockReceiveInputSerializer(serializers.Serializer):
+    """Input validation for stock intake from supplier into warehouse."""
+
+    product_id = serializers.UUIDField()
+    warehouse_id = serializers.UUIDField()
+    batch_number = serializers.CharField(max_length=100)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    received_date = serializers.DateField(required=False)
+    expiry_date = serializers.DateField(required=False, allow_null=True)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class StockTransferInputSerializer(serializers.Serializer):
+    """Input validation for issuing stock from warehouse to salesman van."""
+
+    salesman_id = serializers.IntegerField()
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+
+class StockReturnCreateInputSerializer(serializers.Serializer):
+    """Input validation for salesman unsold return request."""
+
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reason = serializers.CharField(required=False, allow_blank=True)
+
+
+class DamageRecordInputSerializer(serializers.Serializer):
+    """Input validation for reporting damaged/broken eggs."""
+
+    product_id = serializers.UUIDField()
+    location_id = serializers.UUIDField(required=False, allow_null=True)
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reason = serializers.CharField(max_length=255)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class StockAdjustmentInputSerializer(serializers.Serializer):
+    """Input validation for audit cycle count adjustments and physical count reconciliation."""
+
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    actual_quantity = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    adjustment_type = serializers.ChoiceField(choices=['INCREASE', 'DECREASE'], required=False, allow_null=True)
+    reason = serializers.CharField(max_length=255)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if attrs.get("actual_quantity") is None and attrs.get("quantity") is None:
+            raise serializers.ValidationError(
+                "Either 'actual_quantity' (for physical count reconciliation) or 'quantity' (for differential adjustment) is required."
+            )
+        if attrs.get("actual_quantity") is None and not attrs.get("adjustment_type"):
+            raise serializers.ValidationError(
+                {"adjustment_type": "Adjustment type ('INCREASE' or 'DECREASE') is required when entering differential quantity."}
+            )
+        return attrs
+
+
+# ===========================================================================
+# Day 5: Sales Orders, Deliveries & Invoices Serializers
+# ===========================================================================
+class SalesOrderItemSerializer(serializers.ModelSerializer):
+    """Line item serializer with packaging conversion and remaining quantity."""
+
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    product_code = serializers.CharField(source='product.product_code', read_only=True)
+    packaging_unit_name = serializers.CharField(source='packaging_unit.get_name_display', read_only=True)
+    delivered_quantity = serializers.IntegerField(read_only=True)
+    remaining_quantity = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SalesOrderItem
+        fields = [
+            'id',
+            'product',
+            'product_name',
+            'product_code',
+            'packaging_unit',
+            'packaging_unit_name',
+            'quantity',
+            'base_quantity',
+            'unit_price',
+            'discount',
+            'tax_rate',
+            'tax_amount',
+            'line_total',
+            'delivered_quantity',
+            'remaining_quantity',
+        ]
+        read_only_fields = fields
+
+
+class SalesOrderSerializer(serializers.ModelSerializer):
+    """Full sales order serializer including lines and customer metadata."""
+
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    customer_phone = serializers.CharField(source='customer.phone', read_only=True)
+    customer_area = serializers.CharField(source='customer.area', read_only=True)
+    salesman_name = serializers.CharField(source='salesman.get_full_name', read_only=True)
+    salesman_email = serializers.CharField(source='salesman.email', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    sales_type_display = serializers.CharField(source='get_sales_type_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
+    items = SalesOrderItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = SalesOrder
+        fields = [
+            'id',
+            'order_number',
+            'customer',
+            'customer_name',
+            'customer_phone',
+            'customer_area',
+            'salesman',
+            'salesman_name',
+            'salesman_email',
+            'sales_type',
+            'sales_type_display',
+            'order_date',
+            'status',
+            'status_display',
+            'subtotal',
+            'discount_amount',
+            'tax_amount',
+            'total_amount',
+            'notes',
+            'created_by',
+            'created_by_name',
+            'approved_by',
+            'approved_by_name',
+            'approved_at',
+            'items',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+class DeliveryItemSerializer(serializers.ModelSerializer):
+    """Delivery item line serializer."""
+
+    product_name = serializers.CharField(source='order_item.product.name', read_only=True)
+    packaging_unit_name = serializers.CharField(source='order_item.packaging_unit.get_name_display', read_only=True)
+    movement_id = serializers.UUIDField(source='movement.id', read_only=True)
+
+    class Meta:
+        model = DeliveryItem
+        fields = [
+            'id',
+            'order_item',
+            'product_name',
+            'packaging_unit_name',
+            'quantity_delivered',
+            'base_quantity_delivered',
+            'movement_id',
+        ]
+        read_only_fields = fields
+
+
+class DeliverySerializer(serializers.ModelSerializer):
+    """Delivery record serializer."""
+
+    customer_name = serializers.CharField(source='order.customer.name', read_only=True)
+    order_number = serializers.CharField(source='order.order_number', read_only=True)
+    salesman_name = serializers.CharField(source='salesman.get_full_name', read_only=True)
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    delivered_by_name = serializers.CharField(source='delivered_by.get_full_name', read_only=True)
+    items = DeliveryItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Delivery
+        fields = [
+            'id',
+            'delivery_number',
+            'order',
+            'order_number',
+            'customer_name',
+            'salesman',
+            'salesman_name',
+            'delivery_date',
+            'status',
+            'status_display',
+            'warehouse',
+            'warehouse_name',
+            'notes',
+            'delivered_by',
+            'delivered_by_name',
+            'items',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+
+class InvoiceItemSerializer(serializers.ModelSerializer):
+    """Immutable snapshot invoice line serializer."""
+
+    class Meta:
+        model = InvoiceItem
+        fields = [
+            'id',
+            'product',
+            'product_name',
+            'product_code',
+            'packaging_unit',
+            'packaging_unit_name',
+            'quantity',
+            'base_quantity',
+            'unit_price',
+            'discount',
+            'taxable_amount',
+            'tax_rate',
+            'tax_amount',
+            'line_total',
+        ]
+        read_only_fields = fields
+
+
+class InvoiceSerializer(serializers.ModelSerializer):
+    """Commercial tax invoice serializer."""
+
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    customer_phone = serializers.CharField(source='customer.phone', read_only=True)
+    customer_area = serializers.CharField(source='customer.area', read_only=True)
+    order_number = serializers.CharField(source='sales_order.order_number', read_only=True)
+    delivery_number = serializers.CharField(source='delivery.delivery_number', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    outstanding_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    items = InvoiceItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Invoice
+        fields = [
+            'id',
+            'invoice_number',
+            'customer',
+            'customer_name',
+            'customer_phone',
+            'customer_area',
+            'sales_order',
+            'order_number',
+            'delivery',
+            'delivery_number',
+            'invoice_date',
+            'subtotal',
+            'discount_amount',
+            'taxable_amount',
+            'tax_amount',
+            'total_amount',
+            'total_paid',
+            'outstanding_balance',
+            'status',
+            'status_display',
+            'notes',
+            'created_by',
+            'created_by_name',
+            'items',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+# ---------------------------------------------------------------------------
+# Input Validation Serializers
+# ---------------------------------------------------------------------------
+class OrderLineInputSerializer(serializers.Serializer):
+    product_id = serializers.UUIDField()
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=Decimal('0.00'))
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal('5.00'))
+
+
+class SalesOrderCreateInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField()
+    salesman_id = serializers.IntegerField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = OrderLineInputSerializer(many=True)
+
+
+class DeliveryItemInputSerializer(serializers.Serializer):
+    order_item_id = serializers.UUIDField()
+    quantity_delivered = serializers.IntegerField(min_value=1)
+
+
+class DeliveryCreateInputSerializer(serializers.Serializer):
+    warehouse_id = serializers.UUIDField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = DeliveryItemInputSerializer(many=True)
+
+
+class DirectSaleInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField()
+    salesman_id = serializers.IntegerField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = OrderLineInputSerializer(many=True)
+
+
+# ===========================================================================
+# Day 6: Payments, Allocations, Cash Handovers & Expenses Serializers
+# ===========================================================================
+class PaymentAllocationSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    invoice_total = serializers.DecimalField(source="invoice.total_amount", max_digits=12, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = PaymentAllocation
+        fields = [
+            "id",
+            "invoice",
+            "invoice_number",
+            "invoice_total",
+            "allocated_amount",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class PaymentSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_code = serializers.CharField(source="customer.customer_code", read_only=True)
+    customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    received_by_name = serializers.CharField(source="received_by.get_full_name", read_only=True)
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    total_allocated = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    unallocated_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    allocations = PaymentAllocationSerializer(many=True, read_only=True)
+    handover_number = serializers.CharField(source="handover.handover_number", read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = [
+            "id",
+            "payment_number",
+            "customer",
+            "customer_name",
+            "customer_code",
+            "customer_phone",
+            "received_by",
+            "received_by_name",
+            "payment_date",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "reference_number",
+            "notes",
+            "status",
+            "status_display",
+            "idempotency_key",
+            "handover",
+            "handover_number",
+            "total_allocated",
+            "unallocated_amount",
+            "allocations",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class InvoiceAllocationInputSerializer(serializers.Serializer):
+    invoice_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class PaymentCreateInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices)
+    payment_date = serializers.DateField(required=False)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    auto_allocate = serializers.BooleanField(required=False, default=False)
+    allocations = InvoiceAllocationInputSerializer(many=True, required=False)
+
+
+class PaymentAllocateInputSerializer(serializers.Serializer):
+    allocations = InvoiceAllocationInputSerializer(many=True)
+
+
+class PaymentReverseInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True)
+
+
+class CashHandoverSerializer(serializers.ModelSerializer):
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    salesman_email = serializers.CharField(source="salesman.email", read_only=True)
+    received_by_name = serializers.CharField(source="received_by.get_full_name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    payments_count = serializers.IntegerField(source="cash_payments.count", read_only=True)
+
+    class Meta:
+        model = CashHandover
+        fields = [
+            "id",
+            "handover_number",
+            "salesman",
+            "salesman_name",
+            "salesman_email",
+            "received_by",
+            "received_by_name",
+            "handover_date",
+            "expected_cash",
+            "actual_cash",
+            "difference",
+            "notes",
+            "status",
+            "status_display",
+            "payments_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class CashHandoverCreateInputSerializer(serializers.Serializer):
+    actual_cash = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"))
+    handover_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    payment_ids = serializers.ListField(child=serializers.UUIDField(), required=False)
+
+
+class CashHandoverConfirmInputSerializer(serializers.Serializer):
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class ExpenseSerializer(serializers.ModelSerializer):
+    category_display = serializers.CharField(source="get_category_display", read_only=True)
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    recorded_by_name = serializers.CharField(source="recorded_by.get_full_name", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = Expense
+        fields = [
+            "id",
+            "expense_number",
+            "category",
+            "category_display",
+            "description",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "expense_date",
+            "recorded_by",
+            "recorded_by_name",
+            "approved_by",
+            "approved_by_name",
+            "status",
+            "status_display",
+            "receipt_reference",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class ExpenseCreateInputSerializer(serializers.Serializer):
+    category = serializers.ChoiceField(choices=ExpenseCategory.choices)
+    description = serializers.CharField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices, default=PaymentMethod.CASH)
+    expense_date = serializers.DateField(required=False)
+    receipt_reference = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+
+class ExpenseActionInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True)
+
+
+# ===========================================================================
+# Day 7: Daily Closing Serializers
+# ===========================================================================
+class DailyClosingStockItemSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    egg_type = serializers.CharField(source="product.egg_type", read_only=True)
+    size = serializers.CharField(source="product.size", read_only=True)
+
+    class Meta:
+        model = DailyClosingStockItem
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "egg_type",
+            "size",
+            "opening_stock",
+            "received_stock",
+            "sold_stock",
+            "returned_stock",
+            "damaged_stock",
+            "closing_stock",
+            "actual_stock",
+            "difference",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class DailyClosingSerializer(serializers.ModelSerializer):
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    salesman_email = serializers.CharField(source="salesman.email", read_only=True)
+    reviewed_by_name = serializers.CharField(source="reviewed_by.get_full_name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    stock_items = DailyClosingStockItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = DailyClosing
+        fields = [
+            "id",
+            "closing_number",
+            "salesman",
+            "salesman_name",
+            "salesman_email",
+            "closing_date",
+            "total_sales",
+            "credit_sales",
+            "cash_collected",
+            "card_collected",
+            "bank_transfer_collected",
+            "approved_cash_expenses",
+            "expected_cash",
+            "actual_cash_handed_over",
+            "cash_difference",
+            "stock_issued",
+            "stock_sold",
+            "stock_returned",
+            "stock_damaged",
+            "closing_notes",
+            "review_notes",
+            "status",
+            "status_display",
+            "submitted_at",
+            "reviewed_by",
+            "reviewed_by_name",
+            "reviewed_at",
+            "created_at",
+            "updated_at",
+            "stock_items",
+        ]
+        read_only_fields = fields
+
+
+class DailyClosingCreateInputSerializer(serializers.Serializer):
+    closing_date = serializers.DateField(required=False)
+    salesman_id = serializers.UUIDField(required=False)
+    actual_cash_handed_over = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+    )
+    actual_stock_counts = serializers.DictField(
+        child=serializers.IntegerField(),
+        required=False,
+    )
+    closing_notes = serializers.CharField(required=False, allow_blank=True)
+    auto_submit = serializers.BooleanField(default=False)
+
+
+class DailyClosingReviewInputSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["APPROVE", "REJECT", "UNDER_REVIEW"])
+    review_notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class DailyClosingReopenInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=True)
+
+
+# ===========================================================================
+# Phase 1: Purchase Order Serializers
+# ===========================================================================
+class PurchaseOrderItemSerializer(serializers.ModelSerializer):
+    """Line item representation for purchase orders."""
+
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    product_code = serializers.CharField(source='product.product_code', read_only=True)
+    packaging_unit_name = serializers.CharField(source='packaging_unit.name', read_only=True)
+    packaging_unit_display = serializers.CharField(source='packaging_unit.get_name_display', read_only=True)
+    eggs_per_unit = serializers.IntegerField(source='packaging_unit.eggs_per_unit', read_only=True)
+
+    class Meta:
+        model = PurchaseOrderItem
+        fields = [
+            'id',
+            'product',
+            'product_name',
+            'product_code',
+            'description',
+            'quantity',
+            'base_quantity',
+            'packaging_unit',
+            'packaging_unit_name',
+            'packaging_unit_display',
+            'eggs_per_unit',
+            'unit_price',
+            'discount',
+            'vat_rate',
+            'subtotal',
+            'vat_amount',
+            'total',
+        ]
+        read_only_fields = fields
+
+
+class PurchaseOrderSerializer(serializers.ModelSerializer):
+    """Full Purchase Order representation with supplier, warehouse, audit, and item details."""
+
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    supplier_code = serializers.CharField(source='supplier.supplier_code', read_only=True)
+    supplier_phone = serializers.CharField(source='supplier.phone', read_only=True)
+    supplier_email = serializers.CharField(source='supplier.email', read_only=True)
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    submitted_by_name = serializers.CharField(source='submitted_by.get_full_name', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.get_full_name', read_only=True)
+    rejected_by_name = serializers.CharField(source='rejected_by.get_full_name', read_only=True)
+    cancelled_by_name = serializers.CharField(source='cancelled_by.get_full_name', read_only=True)
+    items = PurchaseOrderItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = PurchaseOrder
+        fields = [
+            'id',
+            'po_number',
+            'supplier',
+            'supplier_name',
+            'supplier_code',
+            'supplier_phone',
+            'supplier_email',
+            'warehouse',
+            'warehouse_name',
+            'purchase_date',
+            'expected_delivery_date',
+            'status',
+            'status_display',
+            'subtotal',
+            'discount',
+            'vat_rate',
+            'vat_amount',
+            'total_amount',
+            'notes',
+            'created_by',
+            'created_by_name',
+            'submitted_by',
+            'submitted_by_name',
+            'submitted_at',
+            'approved_by',
+            'approved_by_name',
+            'approval_date',
+            'rejected_by',
+            'rejected_by_name',
+            'rejected_at',
+            'rejection_reason',
+            'cancelled_by',
+            'cancelled_by_name',
+            'cancelled_at',
+            'cancellation_reason',
+            'items',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = fields
+
+
+class PurchaseOrderItemInputSerializer(serializers.Serializer):
+    product_id = serializers.UUIDField()
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    description = serializers.CharField(required=False, allow_blank=True, default='')
+    quantity = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.00'))
+    discount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=Decimal('0.00'))
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, allow_null=True)
+
+
+class PurchaseOrderCreateInputSerializer(serializers.Serializer):
+    supplier_id = serializers.UUIDField()
+    warehouse_id = serializers.UUIDField()
+    purchase_date = serializers.DateField(required=False)
+    expected_delivery_date = serializers.DateField(required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=Decimal('0.00'))
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal('5.00'))
+    notes = serializers.CharField(required=False, allow_blank=True, default='')
+    items = PurchaseOrderItemInputSerializer(many=True)
+
+    def validate_items(self, value):
+        if not value or len(value) == 0:
+            raise serializers.ValidationError("At least one purchase item is required.")
+        return value
+
+
+class PurchaseOrderUpdateInputSerializer(serializers.Serializer):
+    supplier_id = serializers.UUIDField(required=False)
+    warehouse_id = serializers.UUIDField(required=False)
+    purchase_date = serializers.DateField(required=False)
+    expected_delivery_date = serializers.DateField(required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    items = PurchaseOrderItemInputSerializer(many=True, required=False)
+
+
+class PurchaseOrderRejectInputSerializer(serializers.Serializer):
+    rejection_reason = serializers.CharField(min_length=3, max_length=1000)
+
+
+class PurchaseOrderCancelInputSerializer(serializers.Serializer):
+    cancellation_reason = serializers.CharField(min_length=3, max_length=1000)
+
+
+# ===========================================================================
+# Basic ERP Finance: Bill and Bill Payment Serializers
+# ===========================================================================
+class BillPaymentSerializer(serializers.ModelSerializer):
+    paid_by_name = serializers.SerializerMethodField()
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+
+    class Meta:
+        model = BillPayment
+        fields = [
+            "id",
+            "payment_number",
+            "bill",
+            "payment_date",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "reference_number",
+            "notes",
+            "status",
+            "paid_by",
+            "paid_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "payment_number", "created_at"]
+
+    def get_paid_by_name(self, obj) -> str:
+        if obj.paid_by:
+            return obj.paid_by.get_full_name() or obj.paid_by.email
+        return ""
+
+
+class BillPaymentInputSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices, default=PaymentMethod.BANK_TRANSFER)
+    payment_date = serializers.DateField(required=False)
+    reference_number = serializers.CharField(required=False, allow_blank=True, max_length=100)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class BillSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True, default="")
+    category_display = serializers.CharField(source="get_category_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    purchase_order_number = serializers.CharField(source="purchase_order.po_number", read_only=True, default="")
+    goods_receipt_number = serializers.CharField(source="goods_receipt.grn_number", read_only=True, default="")
+    created_by_name = serializers.SerializerMethodField()
+    paid_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    outstanding_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    is_overdue = serializers.BooleanField(read_only=True)
+    payments = BillPaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Bill
+        fields = [
+            "id",
+            "bill_number",
+            "supplier",
+            "supplier_name",
+            "vendor_name",
+            "vendor_trn",
+            "category",
+            "category_display",
+            "bill_date",
+            "due_date",
+            "description",
+            "purchase_order",
+            "purchase_order_number",
+            "goods_receipt",
+            "goods_receipt_number",
+            "amount_before_vat",
+            "vat_rate",
+            "vat_amount",
+            "total_amount",
+            "paid_amount",
+            "outstanding_amount",
+            "status",
+            "status_display",
+            "is_overdue",
+            "attachment",
+            "notes",
+            "created_by",
+            "created_by_name",
+            "payments",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "bill_number",
+            "vat_amount",
+            "total_amount",
+            "paid_amount",
+            "outstanding_amount",
+            "status",
+            "is_overdue",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ""
+
+
+class BillCreateInputSerializer(serializers.Serializer):
+    vendor_name = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    supplier_id = serializers.UUIDField(required=False, allow_null=True)
+    vendor_trn = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    category = serializers.ChoiceField(choices=BillCategory.choices, default=BillCategory.OTHER)
+    bill_date = serializers.DateField(required=False)
+    due_date = serializers.DateField(required=False, allow_null=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+    amount_before_vat = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"))
+    vat_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal("5.00"))
+    purchase_order_id = serializers.UUIDField(required=False, allow_null=True)
+    goods_receipt_id = serializers.UUIDField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+    def to_internal_value(self, data):
+        # Convert empty strings for optional/nullable fields to None (common in FormData/multipart)
+        if hasattr(data, "copy"):
+            data = data.copy()
+        elif isinstance(data, dict):
+            data = dict(data)
+
+        for field in ["supplier_id", "due_date", "purchase_order_id", "goods_receipt_id", "bill_date"]:
+            if field in data and data[field] == "":
+                data[field] = None
+        return super().to_internal_value(data)
+
+
+
+
+

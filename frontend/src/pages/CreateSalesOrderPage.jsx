@@ -29,6 +29,17 @@ import {
   Info,
 } from 'lucide-react'
 
+function generateIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
 export default function CreateSalesOrderPage() {
   const navigate = useNavigate()
   const { user, isSalesman } = useAuth()
@@ -42,6 +53,7 @@ export default function CreateSalesOrderPage() {
   const [pageLoading, setPageLoading] = useState(true)
 
   // Form state
+  const [idempotencyKey] = useState(generateIdempotencyKey)
   const [customerId, setCustomerId] = useState('')
   const [notes, setNotes] = useState('')
   const [items, setItems] = useState([
@@ -251,6 +263,7 @@ export default function CreateSalesOrderPage() {
       const payload = {
         customer_id: customerId,
         notes,
+        idempotency_key: idempotencyKey,
         items: items.map((i) => ({
           product_id: i.productId,
           packaging_unit_id: i.packagingUnitId || null,

@@ -976,10 +976,11 @@ class CashHandoverAndDailyClosingTests(BaseAuditTestCase):
         self.assertEqual(handover.difference, Decimal("-15.00"))
         self.assertEqual(handover.status, CashHandoverStatus.DISCREPANCY)
 
-        # Manager confirms handover (Note: difference -15.00 is preserved, status transitions to CONFIRMED)
+        # Manager confirms handover (Note: difference -15.00 and DISCREPANCY status are preserved, manager receipt recorded)
         confirm_cash_handover(handover, received_by=self.manager)
         handover.refresh_from_db()
-        self.assertEqual(handover.status, CashHandoverStatus.CONFIRMED)
+        self.assertEqual(handover.status, CashHandoverStatus.DISCREPANCY)
+        self.assertEqual(handover.received_by, self.manager)
         self.assertEqual(handover.difference, Decimal("-15.00"))
 
     def test_02_daily_closing_approval_locks_report(self):

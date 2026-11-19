@@ -288,7 +288,7 @@ export default function CashHandoverPage() {
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          {isManagerOrOwner && h.status === 'PENDING' && (
+                          {isManagerOrOwner && !h.received_by && (
                             <button
                               title="Accept & Confirm Cash Handover"
                               onClick={() => {

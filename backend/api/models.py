@@ -885,6 +885,14 @@ class SalesOrder(models.Model):
         related_name="approved_sales_orders",
     )
     approved_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=_("Client idempotency key to prevent duplicate orders and direct sales"),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

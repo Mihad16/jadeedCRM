@@ -519,14 +519,21 @@ def confirm_cash_handover(handover: CashHandover, received_by: User, notes: str 
 
     with transaction.atomic():
         handover.received_by = received_by
-        if notes:
-            handover.notes = f"{handover.notes}\n[Confirmed by {received_by.get_full_name()}: {notes}]".strip()
+        audit_tag = f"[Confirmed by {received_by.get_full_name() or received_by.email} on {timezone.now().strftime('%Y-%m-%d %H:%M')}]"
+        if notes and notes.strip():
+            audit_tag += f": {notes.strip()}"
 
         # If a shortage or excess exists, preserve DISCREPANCY status rather than wiping it
         if handover.difference != Decimal("0.00"):
+            audit_tag += f" (Discrepancy of {handover.difference} AED acknowledged by manager)"
             handover.status = CashHandoverStatus.DISCREPANCY
         else:
             handover.status = CashHandoverStatus.CONFIRMED
+
+        if handover.notes:
+            handover.notes = f"{handover.notes}\n{audit_tag}".strip()
+        else:
+            handover.notes = audit_tag
 
         handover.save(update_fields=["received_by", "status", "notes", "updated_at"])
 

@@ -221,6 +221,28 @@ class IsPriceAdminOrReadOnly(BaseRolePermission):
 # ===========================================================================
 # Day 4: Inventory, Stock & Movement Permissions
 # ===========================================================================
+class IsWarehouseStockViewAllowed(BaseRolePermission):
+    """
+    Central Warehouse Stock and Inventory Summary view permissions:
+      - OWNER, MANAGER, WAREHOUSE, ACCOUNTANT: Full access.
+      - SALESMAN: Strictly forbidden (403). Salesmen must only view their own van stock.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+
+        if request.user.role == UserRole.SALESMAN:
+            return False
+
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.WAREHOUSE,
+            UserRole.ACCOUNTANT,
+        )
+
+
 class IsWarehouseAdminOrReadOnly(BaseRolePermission):
     """
     Warehouse definition policy:
