@@ -118,6 +118,13 @@ from .models import (
     Bill,
     BillCategory,
     BillPayment,
+    CountryOfOrigin,
+    OriginBrandProduct,
+    OriginEggGrade,
+    OriginPackagingUnit,
+    OriginStockAdjustment,
+    OriginStockReceipt,
+    OriginSupplier,
     BillStatus,
     UserRole,
     Warehouse,
@@ -6782,6 +6789,1176 @@ class Phase2BackendSecurityAndReliabilityTests(TestCase):
         # Audit note in notes field
         self.assertIn("Confirmed by Manager Test", handover.notes)
         self.assertIn("Discrepancy of -50.00 AED acknowledged by manager", handover.notes)
+
+
+class DynamicCountryAndSupplierManagementTests(TestCase):
+    """
+    Comprehensive tests for Editable Origin Stock Shipment Receiving,
+    Dynamic Countries, Suppliers, Brand/Product References, Egg Sizes/Grades,
+    Packaging Units, Auditable Shipment Editing/Reversals, Balance Filters,
+    and complete isolation from Sales Product & Salesman Van Inventory.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(
+            email="origin_owner@jadeed.test",
+            password="Password123!",
+            first_name="Owner",
+            last_name="Origin",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="origin_manager@jadeed.test",
+            password="Password123!",
+            first_name="Manager",
+            last_name="Origin",
+            role=UserRole.MANAGER,
+        )
+        self.accountant = User.objects.create_user(
+            email="origin_accountant@jadeed.test",
+            password="Password123!",
+            first_name="Accountant",
+            last_name="Origin",
+            role=UserRole.ACCOUNTANT,
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="origin_warehouse@jadeed.test",
+            password="Password123!",
+            first_name="Warehouse",
+            last_name="Origin",
+            role=UserRole.WAREHOUSE,
+        )
+        self.salesman = User.objects.create_user(
+            email="origin_salesman@jadeed.test",
+            password="Password123!",
+            first_name="Salesman",
+            last_name="Origin",
+            role=UserRole.SALESMAN,
+        )
+
+        self.wh_jadeed = Warehouse.objects.create(
+            name="Jadeed Al Jazeera",
+            location="Al Aweer, Dubai",
+        )
+        self.wh_abu_dhabi = Warehouse.objects.create(
+            name="Abu Dhabi Cold Store",
+            location="Mussafah, Abu Dhabi",
+        )
+
+        # Existing sales catalogue product + salesman van stock to verify independence
+        self.catalog_product = Product.objects.create(
+            product_code="AAJ-30X12",
+            name="Al Ain Jazeera 30x12",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+            brand="Al Ain Jazeera",
+        )
+        self.sales_pkg_tray = PackagingUnit.objects.create(
+            name=PackagingUnitType.TRAY,
+            eggs_per_unit=30,
+        )
+        receive_stock(
+            product=self.catalog_product,
+            warehouse=self.wh_jadeed,
+            batch_number="SALES-INIT-01",
+            quantity=10,
+            packaging_unit=self.sales_pkg_tray,
+            created_by=self.warehouse_user,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman,
+            warehouse=self.wh_jadeed,
+            product=self.catalog_product,
+            quantity=2,
+            packaging_unit=self.sales_pkg_tray,
+            created_by=self.warehouse_user,
+        )
+
+    def _auth(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_01_no_hardcoded_countries_or_grades_and_initial_packaging_units(self):
+        """
+        Countries, suppliers, brands, and egg grades start empty (not hardcoded);
+        initial packaging units (PIECE=1, BOX=12, TRAY=30, CARTON=360) exist and are configurable.
+        """
+        self.assertEqual(CountryOfOrigin.objects.count(), 0)
+        self.assertEqual(OriginSupplier.objects.count(), 0)
+        self.assertEqual(OriginBrandProduct.objects.count(), 0)
+        self.assertEqual(OriginEggGrade.objects.count(), 0)
+        self.assertEqual(OriginStockReceipt.objects.count(), 0)
+
+        units_res = self.client.get("/api/v1/origin/packaging-units/", **self._auth(self.owner))
+        self.assertEqual(units_res.status_code, status.HTTP_200_OK)
+        unit_map = {u["name"]: u["eggs_per_unit"] for u in units_res.data}
+        self.assertEqual(unit_map["PIECE"], 1)
+        self.assertEqual(unit_map["BOX"], 12)
+        self.assertEqual(unit_map["TRAY"], 30)
+        self.assertEqual(unit_map["CARTON"], 360)
+
+        # Add, edit, deactivate & activate a custom packaging unit
+        add_unit = self.client.post(
+            "/api/v1/origin/packaging-units/",
+            {"name": "PALLET", "eggs_per_unit": 10800, "description": "30 Cartons"},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(add_unit.status_code, status.HTTP_201_CREATED)
+        unit_id = add_unit.data["id"]
+
+        deact = self.client.post(
+            f"/api/v1/origin/packaging-units/{unit_id}/deactivate/",
+            {},
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(deact.status_code, status.HTTP_200_OK)
+        self.assertFalse(deact.data["is_active"])
+
+    def test_02_country_crud_activate_deactivate_and_duplicate_validation(self):
+        """Add, edit, activate, deactivate countries and reject duplicate names/codes."""
+        res = self.client.post(
+            "/api/v1/origin/countries/",
+            {"name": "Turkey", "code": "tr", "notes": "Turkish egg imports"},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        turkey_id = res.data["id"]
+        self.assertEqual(res.data["name"], "Turkey")
+        self.assertEqual(res.data["code"], "TR")
+
+        # Duplicate country name (case + whitespace variation) must fail
+        dup_res = self.client.post(
+            "/api/v1/origin/countries/",
+            {"name": "  turkey  ", "code": "TR2"},
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Duplicate country code must fail
+        dup_code = self.client.post(
+            "/api/v1/origin/countries/",
+            {"name": "India", "code": "tr"},
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(dup_code.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Deactivate & re-activate
+        deact_res = self.client.post(
+            f"/api/v1/origin/countries/{turkey_id}/deactivate/",
+            {},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(deact_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(deact_res.data["is_active"])
+
+        act_res = self.client.post(
+            f"/api/v1/origin/countries/{turkey_id}/activate/",
+            {},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(act_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(act_res.data["is_active"])
+
+    def test_03_india_uae_pakistan_then_turkey_multi_supplier_brands_warehouses_and_filters(self):
+        """
+        Test receiving shipments for India, UAE, and Pakistan, then adding Turkey later
+        without code changes, multiple suppliers per country, different brands/products,
+        different warehouses, idempotency, balance filters, and strict isolation from
+        existing sales Product, StockMovement, and salesman van stock.
+        """
+        wh_jadeed_loc = StockLocation.get_warehouse_location(self.wh_jadeed)
+        salesman_loc = StockLocation.get_salesman_location(self.salesman)
+        initial_sales_wh_balance = get_location_balance(wh_jadeed_loc, self.catalog_product)
+        initial_sales_van_balance = get_location_balance(salesman_loc, self.catalog_product)
+        initial_product_count = Product.objects.count()
+        initial_movement_count = StockMovement.objects.count()
+        initial_sales_supplier_count = Supplier.objects.count()
+
+        # Sync & list brand/products (existing catalogue product + custom Jazeera UAE Egg & Jadeed PK)
+        brands_res = self.client.get("/api/v1/origin/brand-products/", **self._auth(self.owner))
+        self.assertEqual(brands_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(b["name"] == "Al Ain Jazeera 30x12" for b in brands_res.data))
+        cat_brand_id = next(b["id"] for b in brands_res.data if b["name"] == "Al Ain Jazeera 30x12")
+
+        b_uae = self.client.post(
+            "/api/v1/origin/brand-products/",
+            {"name": "Jazeera UAE Egg", "code": "JAZ-UAE", "brand": "Jazeera"},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(b_uae.status_code, status.HTTP_201_CREATED)
+        b_uae_id = b_uae.data["id"]
+
+        b_pk = self.client.post(
+            "/api/v1/origin/brand-products/",
+            {"name": "Jadeed PK", "code": "JAD-PK", "brand": "Jadeed"},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(b_pk.status_code, status.HTTP_201_CREATED)
+        b_pk_id = b_pk.data["id"]
+
+        # Egg grades
+        g_large = self.client.post(
+            "/api/v1/origin/egg-grades/",
+            {"name": "Large", "code": "L", "sort_order": 1},
+            format="json",
+            **self._auth(self.owner),
+        ).data["id"]
+        g_jumbo = self.client.post(
+            "/api/v1/origin/egg-grades/",
+            {"name": "Jumbo", "code": "JUMBO", "sort_order": 2},
+            format="json",
+            **self._auth(self.owner),
+        ).data["id"]
+
+        tray_unit_id = str(OriginPackagingUnit.objects.get(name="TRAY").id)
+        carton_unit_id = str(OriginPackagingUnit.objects.get(name="CARTON").id)
+
+        # Countries: India, UAE, Pakistan
+        c_india = self.client.post(
+            "/api/v1/origin/countries/", {"name": "India", "code": "IN"}, format="json", **self._auth(self.owner)
+        ).data["id"]
+        c_uae = self.client.post(
+            "/api/v1/origin/countries/", {"name": "UAE", "code": "AE"}, format="json", **self._auth(self.owner)
+        ).data["id"]
+        c_pak = self.client.post(
+            "/api/v1/origin/countries/", {"name": "Pakistan", "code": "PK"}, format="json", **self._auth(self.owner)
+        ).data["id"]
+
+        # Suppliers (multiple per country)
+        s_in = self.client.post(
+            "/api/v1/origin/suppliers/",
+            {"country_id": c_india, "name": "Namakkal Farms"},
+            format="json",
+            **self._auth(self.owner),
+        ).data["id"]
+        s_uae = self.client.post(
+            "/api/v1/origin/suppliers/",
+            {"country_id": c_uae, "name": "Al Ain Poultry Farm"},
+            format="json",
+            **self._auth(self.owner),
+        ).data["id"]
+        s_pk = self.client.post(
+            "/api/v1/origin/suppliers/",
+            {"country_id": c_pak, "name": "Lahore Hatcheries"},
+            format="json",
+            **self._auth(self.owner),
+        ).data["id"]
+
+        # Receive shipments for India, UAE, Pakistan across different warehouses & brands
+        r_in = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_jadeed.id),
+                "country_id": c_india,
+                "supplier_id": s_in,
+                "brand_product_id": cat_brand_id,
+                "egg_grade_id": g_large,
+                "batch_reference": "BATCH-IN-01",
+                "packaging_unit_id": carton_unit_id,
+                "quantity": 10,
+                "receipt_date": "2026-12-01",
+                "expiry_date": "2026-12-30",
+                "po_invoice_reference": "PO-IN-101",
+                "notes": "India container 1",
+                "idempotency_key": "idem-in-01",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(r_in.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_in.data["base_quantity"], 3600)
+
+        # Duplicate submission with same idempotency_key returns same shipment, does NOT double-credit
+        r_in_dup = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_jadeed.id),
+                "country_id": c_india,
+                "supplier_id": s_in,
+                "brand_product_id": cat_brand_id,
+                "egg_grade_id": g_large,
+                "batch_reference": "BATCH-IN-01",
+                "packaging_unit_id": carton_unit_id,
+                "quantity": 10,
+                "receipt_date": "2026-12-01",
+                "idempotency_key": "idem-in-01",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(r_in_dup.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_in_dup.data["id"], r_in.data["id"])
+
+        r_uae = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_abu_dhabi.id),
+                "country_id": c_uae,
+                "supplier_id": s_uae,
+                "brand_product_id": b_uae_id,
+                "egg_grade_id": g_large,
+                "batch_reference": "BATCH-AE-01",
+                "packaging_unit_id": tray_unit_id,
+                "quantity": 50,
+                "receipt_date": "2026-12-02",
+                "expiry_date": "2026-12-25",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(r_uae.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_uae.data["base_quantity"], 1500)
+
+        r_pk = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_jadeed.id),
+                "country_id": c_pak,
+                "supplier_id": s_pk,
+                "brand_product_id": b_pk_id,
+                "egg_grade_id": g_large,
+                "batch_reference": "BATCH-PK-01",
+                "packaging_unit_id": tray_unit_id,
+                "quantity": 40,
+                "receipt_date": "2026-12-02",
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(r_pk.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_pk.data["base_quantity"], 1200)
+
+        # Dynamically add Turkey later with multiple suppliers without code changes
+        c_turkey = self.client.post(
+            "/api/v1/origin/countries/", {"name": "Turkey", "code": "TR"}, format="json", **self._auth(self.manager)
+        ).data["id"]
+        s_tr_1 = self.client.post(
+            "/api/v1/origin/suppliers/",
+            {"country_id": c_turkey, "name": "Bosphorus Golden Eggs"},
+            format="json",
+            **self._auth(self.manager),
+        ).data["id"]
+        s_tr_2 = self.client.post(
+            "/api/v1/origin/suppliers/",
+            {"country_id": c_turkey, "name": "Izmir Valley Farms"},
+            format="json",
+            **self._auth(self.manager),
+        ).data["id"]
+
+        r_tr_1 = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_jadeed.id),
+                "country_id": c_turkey,
+                "supplier_id": s_tr_1,
+                "brand_product_id": b_uae_id,
+                "egg_grade_id": g_jumbo,
+                "batch_reference": "BATCH-TR-01",
+                "packaging_unit_id": carton_unit_id,
+                "quantity": 5,
+                "receipt_date": "2026-12-03",
+                "expiry_date": "2027-01-10",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(r_tr_1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_tr_1.data["base_quantity"], 1800)
+
+        r_tr_2 = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_abu_dhabi.id),
+                "country_id": c_turkey,
+                "supplier_id": s_tr_2,
+                "brand_product_id": b_pk_id,
+                "egg_grade_id": g_large,
+                "batch_reference": "BATCH-TR-02",
+                "packaging_unit_id": tray_unit_id,
+                "quantity": 30,
+                "receipt_date": "2026-12-03",
+                "expiry_date": "2027-01-15",
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(r_tr_2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r_tr_2.data["base_quantity"], 900)
+
+        # Verify balance filtering by country, supplier, brand, warehouse, batch, expiry
+        all_bal = self.client.get("/api/v1/origin/balances/", **self._auth(self.owner)).data
+        self.assertEqual(all_bal["summary"]["total_received_eggs"], 3600 + 1500 + 1200 + 1800 + 900)
+        self.assertEqual(len(all_bal["balances"]), 5)
+
+        tr_bal = self.client.get(
+            f"/api/v1/origin/balances/?country_id={c_turkey}", **self._auth(self.owner)
+        ).data
+        self.assertEqual(tr_bal["summary"]["total_current_eggs"], 2700)
+        self.assertEqual(len(tr_bal["balances"]), 2)
+
+        sup_bal = self.client.get(
+            f"/api/v1/origin/balances/?supplier_id={s_tr_1}", **self._auth(self.owner)
+        ).data
+        self.assertEqual(sup_bal["summary"]["total_current_eggs"], 1800)
+
+        brand_bal = self.client.get(
+            f"/api/v1/origin/balances/?brand_product_id={b_pk_id}", **self._auth(self.owner)
+        ).data
+        self.assertEqual(brand_bal["summary"]["total_current_eggs"], 1200 + 900)
+
+        wh_bal = self.client.get(
+            f"/api/v1/origin/balances/?warehouse_id={self.wh_abu_dhabi.id}", **self._auth(self.owner)
+        ).data
+        self.assertEqual(wh_bal["summary"]["total_current_eggs"], 1500 + 900)
+
+        batch_bal = self.client.get(
+            "/api/v1/origin/balances/?batch_reference=BATCH-TR-01", **self._auth(self.owner)
+        ).data
+        self.assertEqual(batch_bal["summary"]["total_current_eggs"], 1800)
+
+        exp_bal = self.client.get(
+            "/api/v1/origin/balances/?expiry_date=2026-12-25", **self._auth(self.owner)
+        ).data
+        self.assertEqual(exp_bal["summary"]["total_current_eggs"], 1500)
+
+        # Confirm existing sales Product, StockMovement, and salesman van inventory are untouched
+        self.assertEqual(Product.objects.count(), initial_product_count)
+        self.assertEqual(StockMovement.objects.count(), initial_movement_count)
+        self.assertEqual(Supplier.objects.count(), initial_sales_supplier_count)
+        self.assertEqual(get_location_balance(wh_jadeed_loc, self.catalog_product), initial_sales_wh_balance)
+        self.assertEqual(get_location_balance(salesman_loc, self.catalog_product), initial_sales_van_balance)
+
+    def test_04_shipment_editing_and_reversal_audit_trail(self):
+        """
+        OWNER and MANAGER can edit/reverse shipments with mandatory reason;
+        original base_quantity is preserved, adjusted_eggs & current_eggs update cleanly,
+        OriginStockAdjustment records previous->new, reason, user, and timestamp;
+        WAREHOUSE cannot edit/reverse (403); DELETE is blocked (405);
+        deactivating config items preserves historical records.
+        """
+        turkey = CountryOfOrigin.objects.create(name="Turkey", code="TR")
+        sup = OriginSupplier.objects.create(country=turkey, name="Marmara Farms")
+        brand = OriginBrandProduct.objects.create(name="Jadeed PK", code="JAD-PK")
+        grade = OriginEggGrade.objects.create(name="Large", code="L")
+        carton_unit = OriginPackagingUnit.objects.get(name="CARTON")
+
+        rec_res = self.client.post(
+            "/api/v1/origin/receipts/",
+            {
+                "warehouse_id": str(self.wh_jadeed.id),
+                "country_id": str(turkey.id),
+                "supplier_id": str(sup.id),
+                "brand_product_id": str(brand.id),
+                "egg_grade_id": str(grade.id),
+                "batch_reference": "TR-MAR-100",
+                "packaging_unit_id": str(carton_unit.id),
+                "quantity": 10,
+                "receipt_date": "2026-12-01",
+                "po_invoice_reference": "PO-900",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(rec_res.status_code, status.HTTP_201_CREATED)
+        rec_id = rec_res.data["id"]
+        self.assertEqual(rec_res.data["base_quantity"], 3600)
+        self.assertEqual(rec_res.data["current_eggs"], 3600)
+
+        # WAREHOUSE user is forbidden from editing or reversing shipments
+        wh_edit = self.client.patch(
+            f"/api/v1/origin/receipts/{rec_id}/",
+            {"quantity": 8, "reason": "Try edit"},
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(wh_edit.status_code, status.HTTP_403_FORBIDDEN)
+
+        wh_rev = self.client.post(
+            f"/api/v1/origin/receipts/{rec_id}/reverse/",
+            {"reason": "Try reverse"},
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(wh_rev.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Editing without reason fails
+        no_reason = self.client.patch(
+            f"/api/v1/origin/receipts/{rec_id}/",
+            {"quantity": 8},
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(no_reason.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # MANAGER edits shipment quantity from 10 cartons (3600) -> 8 cartons (2880) + updates PO ref
+        edit_res = self.client.patch(
+            f"/api/v1/origin/receipts/{rec_id}/",
+            {
+                "quantity": 8,
+                "po_invoice_reference": "PO-900-REV",
+                "reason": "Short-landed 2 cartons at port inspection",
+            },
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(edit_res.status_code, status.HTTP_200_OK)
+        # Original received base_quantity is NEVER silently overwritten!
+        self.assertEqual(edit_res.data["base_quantity"], 3600)
+        self.assertEqual(edit_res.data["adjusted_eggs"], -720)
+        self.assertEqual(edit_res.data["current_eggs"], 2880)
+        self.assertEqual(edit_res.data["po_invoice_reference"], "PO-900-REV")
+        self.assertEqual(len(edit_res.data["adjustments"]), 1)
+
+        adj = edit_res.data["adjustments"][0]
+        self.assertEqual(adj["previous_quantity"], 3600)
+        self.assertEqual(adj["new_quantity"], 2880)
+        self.assertEqual(adj["delta_quantity"], -720)
+        self.assertEqual(adj["reason"], "Short-landed 2 cartons at port inspection")
+        self.assertEqual(adj["adjusted_by"], self.manager.id)
+        self.assertIn("po_invoice_reference", adj["changes_summary"])
+
+        # Balance reflects received, adjusted, and current cleanly
+        bal = self.client.get("/api/v1/origin/balances/", **self._auth(self.owner)).data
+        self.assertEqual(bal["summary"]["total_received_eggs"], 3600)
+        self.assertEqual(bal["summary"]["total_adjusted_eggs"], -720)
+        self.assertEqual(bal["summary"]["total_current_eggs"], 2880)
+
+        # DELETE is strictly blocked (405 Method Not Allowed)
+        del_res = self.client.delete(f"/api/v1/origin/receipts/{rec_id}/", **self._auth(self.owner))
+        self.assertEqual(del_res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+        # Deactivate country, supplier, brand, grade, unit -> historical records stay intact
+        self.client.post(f"/api/v1/origin/countries/{turkey.id}/deactivate/", {}, format="json", **self._auth(self.owner))
+        self.client.post(f"/api/v1/origin/suppliers/{sup.id}/deactivate/", {}, format="json", **self._auth(self.owner))
+        self.client.post(f"/api/v1/origin/brand-products/{brand.id}/deactivate/", {}, format="json", **self._auth(self.owner))
+        self.client.post(f"/api/v1/origin/egg-grades/{grade.id}/deactivate/", {}, format="json", **self._auth(self.owner))
+        self.client.post(f"/api/v1/origin/packaging-units/{carton_unit.id}/deactivate/", {}, format="json", **self._auth(self.owner))
+
+        bal_after_deact = self.client.get("/api/v1/origin/balances/", **self._auth(self.owner)).data
+        self.assertEqual(bal_after_deact["summary"]["total_current_eggs"], 2880)
+
+        # OWNER reverses shipment -> current balance drops to 0 via REVERSAL audit entry, shipment preserved
+        rev_res = self.client.post(
+            f"/api/v1/origin/receipts/{rec_id}/reverse/",
+            {"reason": "Full shipment rejected by QC"},
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(rev_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(rev_res.data["is_reversed"])
+        self.assertEqual(rev_res.data["base_quantity"], 3600)
+        self.assertEqual(rev_res.data["adjusted_eggs"], -3600)
+        self.assertEqual(rev_res.data["current_eggs"], 0)
+        self.assertEqual(OriginStockReceipt.objects.count(), 1)
+        self.assertEqual(OriginStockAdjustment.objects.count(), 2)
+
+    def test_05_role_permissions_enforced_and_salesman_blocked(self):
+        """OWNER, MANAGER, WAREHOUSE, ACCOUNTANT permissions enforced; SALESMAN strictly blocked (403)."""
+        origin_read_urls = [
+            "/api/v1/origin/countries/",
+            "/api/v1/origin/suppliers/",
+            "/api/v1/origin/brand-products/",
+            "/api/v1/origin/egg-grades/",
+            "/api/v1/origin/packaging-units/",
+            "/api/v1/origin/receipts/",
+            "/api/v1/origin/adjustments/",
+            "/api/v1/origin/balances/",
+        ]
+
+        # SALESMAN has zero access across all origin endpoints
+        for url in origin_read_urls:
+            resp = self.client.get(url, **self._auth(self.salesman))
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN, f"Expected 403 on {url}")
+
+        # OWNER, MANAGER, WAREHOUSE, ACCOUNTANT can read all origin endpoints
+        for role_user in (self.owner, self.manager, self.warehouse_user, self.accountant):
+            for url in origin_read_urls:
+                resp = self.client.get(url, **self._auth(role_user))
+                self.assertEqual(
+                    resp.status_code,
+                    status.HTTP_200_OK,
+                    f"Expected 200 for {role_user.role} on {url}",
+                )
+
+        # WAREHOUSE cannot create configuration items (403)
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/origin/countries/",
+                {"name": "Brazil"},
+                format="json",
+                **self._auth(self.warehouse_user),
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/origin/brand-products/",
+                {"name": "Brazil Egg"},
+                format="json",
+                **self._auth(self.warehouse_user),
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # ACCOUNTANT cannot create countries or receive stock, but can manage origin suppliers
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/origin/countries/",
+                {"name": "Brazil"},
+                format="json",
+                **self._auth(self.accountant),
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+
+class WarehouseToVanTransferIntegrityTests(TestCase):
+    """
+    Tests for atomic, auditable, idempotent Warehouse-to-Salesman Van Stock Transfers.
+    Verifies:
+      - 100 cartons -> issue 20 -> warehouse 80, van 20
+      - Immediate balance snapshot returned in response
+      - Insufficient stock rejection & zero negative stock
+      - Duplicate submission prevention via idempotency_key
+      - Full atomic rollback if either side fails
+      - Origin Stock balances remain completely untouched
+      - Immutable ledger (no direct edit/delete) and role permissions
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(
+            email="trf_owner@jadeed.test",
+            password="Password123!",
+            first_name="Owner",
+            last_name="Transfer",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="trf_manager@jadeed.test",
+            password="Password123!",
+            first_name="Manager",
+            last_name="Transfer",
+            role=UserRole.MANAGER,
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="trf_wh@jadeed.test",
+            password="Password123!",
+            first_name="Warehouse",
+            last_name="Transfer",
+            role=UserRole.WAREHOUSE,
+        )
+        self.accountant = User.objects.create_user(
+            email="trf_acc@jadeed.test",
+            password="Password123!",
+            first_name="Accountant",
+            last_name="Transfer",
+            role=UserRole.ACCOUNTANT,
+        )
+        self.salesman = User.objects.create_user(
+            email="trf_salesman@jadeed.test",
+            password="Password123!",
+            first_name="Ali",
+            last_name="Van",
+            role=UserRole.SALESMAN,
+        )
+
+        self.warehouse = Warehouse.objects.create(
+            name="Jadeed Al Jazeera",
+            location="Al Aweer, Dubai",
+        )
+        self.product = Product.objects.create(
+            product_code="JAZ-30X12",
+            name="Al Ain Jazeera 30x12",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+            brand="Al Ain Jazeera",
+        )
+        self.carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+        )
+
+        # Seed 100 cartons (36,000 eggs) into selling warehouse inventory
+        self.init_receipt = receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            batch_number="BATCH-SELL-100",
+            quantity=100,
+            packaging_unit=self.carton,
+            created_by=self.warehouse_user,
+        )
+
+        # Also seed independent Origin Stock that must NEVER be affected by van transfers
+        self.origin_country = CountryOfOrigin.objects.create(name="Turkey", code="TR")
+        self.origin_supplier = OriginSupplier.objects.create(
+            country=self.origin_country, name="Anatolia Eggs"
+        )
+        self.origin_brand = OriginBrandProduct.objects.create(
+            name="Al Ain Jazeera 30x12",
+            code="JAZ-30X12",
+            catalog_product=self.product,
+        )
+        self.origin_grade = OriginEggGrade.objects.create(name="Large", code="L")
+        self.origin_unit = OriginPackagingUnit.objects.get(name="CARTON")
+        self.origin_receipt = OriginStockReceipt.objects.create(
+            warehouse=self.warehouse,
+            country=self.origin_country,
+            supplier=self.origin_supplier,
+            brand_product=self.origin_brand,
+            egg_grade=self.origin_grade,
+            packaging_unit=self.origin_unit,
+            quantity=50,
+            unit_label="CARTON",
+            eggs_per_unit=360,
+            base_quantity=18000,
+            batch_reference="ORIGIN-TR-50",
+            created_by=self.warehouse_user,
+        )
+
+    def _auth(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_01_issue_20_from_100_cartons_updates_both_balances_and_leaves_origin_untouched(self):
+        """Issuing 20 cartons from 100-carton warehouse yields 80 warehouse cartons & 20 van cartons."""
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+
+        self.assertEqual(get_location_balance(wh_loc, self.product), 36000)
+        self.assertEqual(get_location_balance(van_loc, self.product), 0)
+
+        resp = self.client.post(
+            "/api/v1/inventory/issue/",
+            {
+                "salesman_id": self.salesman.id,
+                "warehouse_id": str(self.warehouse.id),
+                "product_id": str(self.product.id),
+                "batch_id": str(self.init_receipt.batch.id),
+                "quantity": 20,
+                "packaging_unit_id": str(self.carton.id),
+                "transfer_date": "2026-12-03",
+                "reference_number": "TRF-VAN-001",
+                "notes": "Morning van load",
+                "idempotency_key": "TRF-IDEMP-001",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["base_quantity"], 7200)
+        self.assertEqual(resp.data["quantity"], 20)
+        self.assertEqual(resp.data["movement_date"], "2026-12-03")
+        self.assertEqual(resp.data["reference_number"], "TRF-VAN-001")
+        self.assertEqual(resp.data["created_by"], self.warehouse_user.id)
+
+        # Immediate balance snapshot returned
+        self.assertEqual(resp.data["warehouse_balance"]["balance_eggs"], 28800)
+        self.assertEqual(resp.data["warehouse_balance"]["cartons"], 80)
+        self.assertEqual(resp.data["van_balance"]["balance_eggs"], 7200)
+        self.assertEqual(resp.data["van_balance"]["cartons"], 20)
+
+        # Ledger balances match exactly
+        self.assertEqual(get_location_balance(wh_loc, self.product), 28800)
+        self.assertEqual(get_location_balance(van_loc, self.product), 7200)
+
+        # Origin Stock balance remains 100% unchanged (18,000 eggs / 50 cartons)
+        self.origin_receipt.refresh_from_db()
+        self.assertEqual(self.origin_receipt.current_eggs, 18000)
+
+        # Immutable ledger: cannot edit or delete movement directly
+        mov_id = resp.data["id"]
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/movements/{mov_id}/", {"quantity": 99}, format="json", **self._auth(self.owner)
+            ).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f"/api/v1/movements/{mov_id}/", **self._auth(self.owner)
+            ).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    def test_02_duplicate_submission_prevented_and_insufficient_stock_rejected(self):
+        """Duplicate idempotency_key does not double-deduct; insufficient stock is rejected."""
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+
+        payload = {
+            "salesman_id": self.salesman.id,
+            "warehouse_id": str(self.warehouse.id),
+            "product_id": str(self.product.id),
+            "quantity": 20,
+            "packaging_unit_id": str(self.carton.id),
+            "idempotency_key": "TRF-IDEMP-DUP-001",
+        }
+        r1 = self.client.post("/api/v1/inventory/issue/", payload, format="json", **self._auth(self.manager))
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+
+        # Exact duplicate retry
+        r2 = self.client.post("/api/v1/inventory/issue/", payload, format="json", **self._auth(self.manager))
+        self.assertEqual(r2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r2.data["id"], r1.data["id"])
+
+        # Only ONE transfer movement recorded; warehouse is 80 cartons, van is 20 cartons
+        self.assertEqual(StockMovement.objects.filter(movement_type=MovementType.TRANSFER).count(), 1)
+        self.assertEqual(get_location_balance(wh_loc, self.product), 28800)
+        self.assertEqual(get_location_balance(van_loc, self.product), 7200)
+
+        # Attempt to issue 85 cartons when only 80 remain -> rejected (400), no negative stock
+        r_over = self.client.post(
+            "/api/v1/inventory/issue/",
+            {
+                "salesman_id": self.salesman.id,
+                "warehouse_id": str(self.warehouse.id),
+                "product_id": str(self.product.id),
+                "quantity": 85,
+                "packaging_unit_id": str(self.carton.id),
+                "idempotency_key": "TRF-IDEMP-OVER-001",
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(r_over.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(get_location_balance(wh_loc, self.product), 28800)
+        self.assertEqual(get_location_balance(van_loc, self.product), 7200)
+
+    def test_03_atomic_rollback_on_failure_and_role_permissions(self):
+        """If an error occurs during transfer transaction, both warehouse and van balances roll back."""
+        from unittest.mock import patch
+
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+        initial_mov_count = StockMovement.objects.count()
+
+        with patch("api.models.StockMovement.save", side_effect=RuntimeError("Simulated DB crash")):
+            with self.assertRaises(RuntimeError):
+                transfer_to_salesman(
+                    salesman_user=self.salesman,
+                    warehouse=self.warehouse,
+                    product=self.product,
+                    quantity=20,
+                    packaging_unit=self.carton,
+                    created_by=self.owner,
+                )
+
+        # Neither warehouse nor van changed; no movement saved
+        self.assertEqual(StockMovement.objects.count(), initial_mov_count)
+        self.assertEqual(get_location_balance(wh_loc, self.product), 36000)
+        self.assertEqual(get_location_balance(van_loc, self.product), 0)
+
+        # Accountant and Salesman are forbidden from issuing warehouse stock to vans
+        for forbidden_user in (self.accountant, self.salesman):
+            resp = self.client.post(
+                "/api/v1/inventory/issue/",
+                {
+                    "salesman_id": self.salesman.id,
+                    "warehouse_id": str(self.warehouse.id),
+                    "product_id": str(self.product.id),
+                    "quantity": 1,
+                    "packaging_unit_id": str(self.carton.id),
+                },
+                format="json",
+                **self._auth(forbidden_user),
+            )
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        turkey = CountryOfOrigin.objects.create(name="Turkey", code="TR")
+        sup_resp = self.client.post(
+            "/api/v1/origin/suppliers/",
+            {"country_id": str(turkey.id), "name": "Ankara Poultry"},
+            format="json",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(sup_resp.status_code, status.HTTP_201_CREATED)
+
+        brand = OriginBrandProduct.objects.create(name="Jadeed PK", code="JAD-PK")
+        grade = OriginEggGrade.objects.create(name="Large", code="L")
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/origin/receipts/",
+                {
+                    "warehouse_id": str(self.wh_jadeed.id),
+                    "country_id": str(turkey.id),
+                    "supplier_id": sup_resp.data["id"],
+                    "brand_product_id": str(brand.id),
+                    "egg_grade_id": str(grade.id),
+                    "quantity": 10,
+                    "receipt_date": "2026-12-03",
+                    "batch_reference": "ACC-DENY-01",
+                },
+                format="json",
+                **self._auth(self.accountant),
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+
+class WarehouseToVanTransferIntegrityTests(TestCase):
+    """
+    Tests for atomic, auditable, idempotent Warehouse-to-Salesman Van Stock Transfers.
+    Verifies:
+      - 100 cartons -> issue 20 -> warehouse 80, van 20
+      - Immediate balance snapshot returned in response
+      - Insufficient stock rejection & zero negative stock
+      - Duplicate submission prevention via idempotency_key
+      - Full atomic rollback if either side fails
+      - Origin Stock balances remain completely untouched
+      - Immutable ledger (no direct edit/delete) and role permissions
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(
+            email="trf_owner@jadeed.test",
+            password="Password123!",
+            first_name="Owner",
+            last_name="Transfer",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="trf_manager@jadeed.test",
+            password="Password123!",
+            first_name="Manager",
+            last_name="Transfer",
+            role=UserRole.MANAGER,
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="trf_wh@jadeed.test",
+            password="Password123!",
+            first_name="Warehouse",
+            last_name="Transfer",
+            role=UserRole.WAREHOUSE,
+        )
+        self.accountant = User.objects.create_user(
+            email="trf_acc@jadeed.test",
+            password="Password123!",
+            first_name="Accountant",
+            last_name="Transfer",
+            role=UserRole.ACCOUNTANT,
+        )
+        self.salesman = User.objects.create_user(
+            email="trf_salesman@jadeed.test",
+            password="Password123!",
+            first_name="Ali",
+            last_name="Van",
+            role=UserRole.SALESMAN,
+        )
+
+        self.warehouse = Warehouse.objects.create(
+            name="Jadeed Al Jazeera",
+            location="Al Aweer, Dubai",
+        )
+        self.product = Product.objects.create(
+            product_code="JAZ-30X12",
+            name="Al Ain Jazeera 30x12",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+            brand="Al Ain Jazeera",
+        )
+        self.carton = PackagingUnit.objects.create(
+            name=PackagingUnitType.CARTON,
+            eggs_per_unit=360,
+        )
+
+        # Seed 100 cartons (36,000 eggs) into selling warehouse inventory
+        self.init_receipt = receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            batch_number="BATCH-SELL-100",
+            quantity=100,
+            packaging_unit=self.carton,
+            created_by=self.warehouse_user,
+        )
+
+        # Also seed independent Origin Stock that must NEVER be affected by van transfers
+        self.origin_country = CountryOfOrigin.objects.create(name="Turkey", code="TR")
+        self.origin_supplier = OriginSupplier.objects.create(
+            country=self.origin_country, name="Anatolia Eggs"
+        )
+        self.origin_brand = OriginBrandProduct.objects.create(
+            name="Al Ain Jazeera 30x12",
+            code="JAZ-30X12",
+            catalog_product=self.product,
+        )
+        self.origin_grade = OriginEggGrade.objects.create(name="Large", code="L")
+        self.origin_unit = OriginPackagingUnit.objects.get(name="CARTON")
+        self.origin_receipt = OriginStockReceipt.objects.create(
+            warehouse=self.warehouse,
+            country=self.origin_country,
+            supplier=self.origin_supplier,
+            brand_product=self.origin_brand,
+            egg_grade=self.origin_grade,
+            packaging_unit=self.origin_unit,
+            quantity=50,
+            unit_label="CARTON",
+            eggs_per_unit=360,
+            base_quantity=18000,
+            batch_reference="ORIGIN-TR-50",
+            created_by=self.warehouse_user,
+        )
+
+    def _auth(self, user):
+        token = str(AccessToken.for_user(user))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_01_issue_20_from_100_cartons_updates_both_balances_and_leaves_origin_untouched(self):
+        """Issuing 20 cartons from 100-carton warehouse yields 80 warehouse cartons & 20 van cartons."""
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+
+        self.assertEqual(get_location_balance(wh_loc, self.product), 36000)
+        self.assertEqual(get_location_balance(van_loc, self.product), 0)
+
+        resp = self.client.post(
+            "/api/v1/inventory/issue/",
+            {
+                "salesman_id": self.salesman.id,
+                "warehouse_id": str(self.warehouse.id),
+                "product_id": str(self.product.id),
+                "batch_id": str(self.init_receipt.batch.id),
+                "quantity": 20,
+                "packaging_unit_id": str(self.carton.id),
+                "transfer_date": "2026-12-03",
+                "reference_number": "TRF-VAN-001",
+                "notes": "Morning van load",
+                "idempotency_key": "TRF-IDEMP-001",
+            },
+            format="json",
+            **self._auth(self.warehouse_user),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["base_quantity"], 7200)
+        self.assertEqual(resp.data["quantity"], 20)
+        self.assertEqual(resp.data["movement_date"], "2026-12-03")
+        self.assertEqual(resp.data["reference_number"], "TRF-VAN-001")
+        self.assertEqual(resp.data["created_by"], self.warehouse_user.id)
+
+        # Immediate balance snapshot returned
+        self.assertEqual(resp.data["warehouse_balance"]["balance_eggs"], 28800)
+        self.assertEqual(resp.data["warehouse_balance"]["cartons"], 80)
+        self.assertEqual(resp.data["van_balance"]["balance_eggs"], 7200)
+        self.assertEqual(resp.data["van_balance"]["cartons"], 20)
+
+        # Ledger balances match exactly
+        self.assertEqual(get_location_balance(wh_loc, self.product), 28800)
+        self.assertEqual(get_location_balance(van_loc, self.product), 7200)
+
+        # Origin Stock balance remains 100% unchanged (18,000 eggs / 50 cartons)
+        self.origin_receipt.refresh_from_db()
+        self.assertEqual(self.origin_receipt.current_eggs, 18000)
+
+        # Immutable ledger: cannot edit or delete movement directly
+        mov_id = resp.data["id"]
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/movements/{mov_id}/", {"quantity": 99}, format="json", **self._auth(self.owner)
+            ).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f"/api/v1/movements/{mov_id}/", **self._auth(self.owner)
+            ).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    def test_02_duplicate_submission_prevented_and_insufficient_stock_rejected(self):
+        """Duplicate idempotency_key does not double-deduct; insufficient stock is rejected."""
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+
+        payload = {
+            "salesman_id": self.salesman.id,
+            "warehouse_id": str(self.warehouse.id),
+            "product_id": str(self.product.id),
+            "quantity": 20,
+            "packaging_unit_id": str(self.carton.id),
+            "idempotency_key": "TRF-IDEMP-DUP-001",
+        }
+        r1 = self.client.post("/api/v1/inventory/issue/", payload, format="json", **self._auth(self.manager))
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+
+        # Exact duplicate retry
+        r2 = self.client.post("/api/v1/inventory/issue/", payload, format="json", **self._auth(self.manager))
+        self.assertEqual(r2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r2.data["id"], r1.data["id"])
+
+        # Only ONE transfer movement recorded; warehouse is 80 cartons, van is 20 cartons
+        self.assertEqual(StockMovement.objects.filter(movement_type=MovementType.TRANSFER).count(), 1)
+        self.assertEqual(get_location_balance(wh_loc, self.product), 28800)
+        self.assertEqual(get_location_balance(van_loc, self.product), 7200)
+
+        # Attempt to issue 85 cartons when only 80 remain -> rejected (400), no negative stock
+        r_over = self.client.post(
+            "/api/v1/inventory/issue/",
+            {
+                "salesman_id": self.salesman.id,
+                "warehouse_id": str(self.warehouse.id),
+                "product_id": str(self.product.id),
+                "quantity": 85,
+                "packaging_unit_id": str(self.carton.id),
+                "idempotency_key": "TRF-IDEMP-OVER-001",
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(r_over.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(get_location_balance(wh_loc, self.product), 28800)
+        self.assertEqual(get_location_balance(van_loc, self.product), 7200)
+
+    def test_03_atomic_rollback_on_failure_and_role_permissions(self):
+        """If an error occurs during transfer transaction, both warehouse and van balances roll back."""
+        from unittest.mock import patch
+
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+        initial_mov_count = StockMovement.objects.count()
+
+        with patch("api.models.StockMovement.save", side_effect=RuntimeError("Simulated DB crash")):
+            with self.assertRaises(RuntimeError):
+                transfer_to_salesman(
+                    salesman_user=self.salesman,
+                    warehouse=self.warehouse,
+                    product=self.product,
+                    quantity=20,
+                    packaging_unit=self.carton,
+                    created_by=self.owner,
+                )
+
+        # Neither warehouse nor van changed; no movement saved
+        self.assertEqual(StockMovement.objects.count(), initial_mov_count)
+        self.assertEqual(get_location_balance(wh_loc, self.product), 36000)
+        self.assertEqual(get_location_balance(van_loc, self.product), 0)
+
+        # Accountant and Salesman are forbidden from issuing warehouse stock to vans
+        for forbidden_user in (self.accountant, self.salesman):
+            resp = self.client.post(
+                "/api/v1/inventory/issue/",
+                {
+                    "salesman_id": self.salesman.id,
+                    "warehouse_id": str(self.warehouse.id),
+                    "product_id": str(self.product.id),
+                    "quantity": 1,
+                    "packaging_unit_id": str(self.carton.id),
+                },
+                format="json",
+                **self._auth(forbidden_user),
+            )
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
 
 
 

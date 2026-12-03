@@ -11,7 +11,9 @@ import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { inventoryApi } from '../api/inventory'
 import { productApi } from '../api/products'
+import { authApi } from '../api/auth'
 import { useAuth } from '../context/AuthContext'
+import OriginStockPanel from '../components/inventory/OriginStockPanel'
 import {
   Warehouse,
   PlusCircle,
@@ -28,6 +30,14 @@ import {
   History,
   TrendingUp,
   TrendingDown,
+  Globe,
+  Building2,
+  Tag,
+  Box,
+  ClipboardList,
+  PackagePlus,
+  ArrowLeftRight,
+  Truck,
 } from 'lucide-react'
 
 export default function WarehouseStockPage() {
@@ -40,11 +50,18 @@ export default function WarehouseStockPage() {
   const [balances, setBalances] = useState([])
   const [products, setProducts] = useState([])
   const [packagingUnits, setPackagingUnits] = useState([])
+  const [salesmen, setSalesmen] = useState([])
 
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
+  const [activeTab, setActiveTab] = useState('overview')
+  const [originOverview, setOriginOverview] = useState(null)
+
+  const handleOriginSummaryLoaded = useCallback((summaryObj) => {
+    setOriginOverview(summaryObj)
+  }, [])
 
   // Receive Modal State
   const [isReceiveModalOpen, setIsReceiveModalOpen] = useState(false)
@@ -88,17 +105,42 @@ export default function WarehouseStockPage() {
     notes: '',
   })
 
+  // Issue Stock to Salesman Van Modal State
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false)
+  const [transferSubmitting, setTransferSubmitting] = useState(false)
+  const [transferModalError, setTransferModalError] = useState('')
+  const [transferForm, setTransferForm] = useState({
+    salesman_id: '',
+    warehouse_id: '',
+    product_id: '',
+    batch_id: '',
+    quantity: '',
+    packaging_unit_id: '',
+    transfer_date: new Date().toISOString().split('T')[0],
+    reference_number: '',
+    notes: '',
+    idempotency_key: '',
+  })
+  const [transferAvailableEggs, setTransferAvailableEggs] = useState(null)
+  const [transferAvailableBatches, setTransferAvailableBatches] = useState([])
+  const [transferCheckingStock, setTransferCheckingStock] = useState(false)
+
   // Load initial dropdown data
   const loadInitialData = useCallback(async () => {
     try {
-      const [whList, prodList, unitList] = await Promise.all([
+      const [whList, prodList, unitList, usersResp] = await Promise.all([
         inventoryApi.getWarehouses(),
         productApi.getProducts({ is_active: true }),
         productApi.getPackagingUnits(),
+        authApi.listUsers(),
       ])
       setWarehouses(whList)
       setProducts(prodList)
       setPackagingUnits(unitList)
+      const salesStaff = (usersResp.results || usersResp).filter(
+        (u) => u.role === 'SALESMAN' && u.is_active
+      )
+      setSalesmen(salesStaff)
 
       if (whList.length > 0 && !selectedWarehouseId) {
         setSelectedWarehouseId(whList[0].id)
@@ -226,6 +268,110 @@ export default function WarehouseStockPage() {
     }
   }
 
+  // Check live source warehouse availability for Transfer Modal
+  useEffect(() => {
+    const checkTransferStock = async () => {
+      if (!isTransferModalOpen || !transferForm.warehouse_id || !transferForm.product_id) {
+        setTransferAvailableEggs(null)
+        setTransferAvailableBatches([])
+        return
+      }
+      setTransferCheckingStock(true)
+      try {
+        const whBal = await inventoryApi.getWarehouseBalances({
+          warehouse_id: transferForm.warehouse_id,
+          product_id: transferForm.product_id,
+        })
+        const match = whBal.find((b) => b.product_id === transferForm.product_id)
+        const batches = match?.batches || []
+        setTransferAvailableBatches(batches)
+        if (transferForm.batch_id) {
+          const bMatch = batches.find((bt) => bt.batch_id === transferForm.batch_id)
+          setTransferAvailableEggs(bMatch ? bMatch.balance_eggs : 0)
+        } else {
+          setTransferAvailableEggs(match ? match.balance_eggs : 0)
+        }
+      } catch {
+        setTransferAvailableEggs(null)
+        setTransferAvailableBatches([])
+      } finally {
+        setTransferCheckingStock(false)
+      }
+    }
+    checkTransferStock()
+  }, [isTransferModalOpen, transferForm.warehouse_id, transferForm.product_id, transferForm.batch_id])
+
+  const selectedUnitForTransfer = packagingUnits.find((u) => u.id === transferForm.packaging_unit_id)
+  const transferBaseEggs =
+    transferForm.quantity && Number(transferForm.quantity) > 0
+      ? Number(transferForm.quantity) * (selectedUnitForTransfer ? selectedUnitForTransfer.eggs_per_unit : 1)
+      : 0
+
+  const handleOpenTransferModal = (item = null) => {
+    const ikey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `TRF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    setTransferForm({
+      salesman_id: salesmen[0]?.id ? String(salesmen[0].id) : '',
+      warehouse_id: selectedWarehouseId || warehouses[0]?.id || '',
+      product_id: item?.product_id || products[0]?.id || '',
+      batch_id: '',
+      quantity: '',
+      packaging_unit_id:
+        packagingUnits.find((u) => u.name === 'CARTON')?.id || packagingUnits[0]?.id || '',
+      transfer_date: new Date().toISOString().split('T')[0],
+      reference_number: `DISPATCH-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}`,
+      notes: '',
+      idempotency_key: ikey,
+    })
+    setTransferModalError('')
+    setIsTransferModalOpen(true)
+  }
+
+  const handleTransferSubmit = async (e) => {
+    e.preventDefault()
+    if (transferAvailableEggs !== null && transferBaseEggs > transferAvailableEggs) {
+      setTransferModalError(
+        `Insufficient warehouse stock. Requested ${transferBaseEggs.toLocaleString()} eggs, available ${transferAvailableEggs.toLocaleString()} eggs.`
+      )
+      return
+    }
+    setTransferSubmitting(true)
+    setTransferModalError('')
+    setErrorMessage('')
+    setSuccessMessage('')
+    try {
+      const result = await inventoryApi.issueStock({
+        ...transferForm,
+        batch_id: transferForm.batch_id || null,
+      })
+      const whEggs = result.warehouse_balance?.balance_eggs
+      const vanEggs = result.van_balance?.balance_eggs
+      if (whEggs !== undefined && vanEggs !== undefined) {
+        setSuccessMessage(
+          `Issued ${result.quantity} ${result.packaging_unit_name || 'units'} (${result.base_quantity.toLocaleString()} eggs) to ${result.van_balance.salesman_name}. ` +
+            `Updated Warehouse Balance: ${whEggs.toLocaleString()} eggs (${result.warehouse_balance.cartons} cartons) | ` +
+            `Updated Van Balance: ${vanEggs.toLocaleString()} eggs (${result.van_balance.cartons} cartons).`
+        )
+      } else {
+        setSuccessMessage('Stock successfully issued to salesman van.')
+      }
+      setIsTransferModalOpen(false)
+      await loadBalances()
+    } catch (err) {
+      const detail = err.response?.data
+      if (detail && typeof detail === 'object') {
+        const firstError = Object.values(detail)[0]
+        setTransferModalError(Array.isArray(firstError) ? firstError[0] : String(firstError))
+      } else {
+        setTransferModalError('Failed to transfer stock to salesman van.')
+      }
+    } finally {
+      setTransferSubmitting(false)
+    }
+  }
+
   // Open Row-Level Physical Stock Reconciliation Modal
   const handleOpenReconModal = (item, batch = null) => {
     setSelectedProductForRecon(item)
@@ -333,23 +479,77 @@ export default function WarehouseStockPage() {
           {canAdjust && (
             <button
               onClick={handleOpenAdjustModal}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 shadow-sm transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 shadow-sm transition-colors cursor-pointer"
             >
               <SlidersHorizontal size={14} />
-              Stock Audit Adjust
+              Sales Depot Adjust
+            </button>
+          )}
+
+          {canReceive && (
+            <button
+              onClick={() => handleOpenTransferModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg shadow-sm transition-colors cursor-pointer"
+            >
+              <ArrowLeftRight size={14} />
+              Issue to Van
             </button>
           )}
 
           {canReceive && (
             <button
               onClick={handleOpenReceiveModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-600 hover:bg-green-700 rounded-lg shadow-sm transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 shadow-sm transition-colors cursor-pointer"
             >
-              <PlusCircle size={15} />
-              Receive New Shipment
+              <PlusCircle size={14} />
+              Receive Sales Depot Stock
+            </button>
+          )}
+
+          {canReceive && (
+            <button
+              onClick={() => setActiveTab('receive')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-600 hover:bg-green-700 rounded-lg shadow-sm transition-colors cursor-pointer"
+            >
+              <PackagePlus size={15} />
+              Receive Origin Stock
             </button>
           )}
         </div>
+      </div>
+
+      {/* Unified Warehouse Stock Navigation Tabs */}
+      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+        {[
+          { id: 'overview', label: 'Stock Overview', icon: Warehouse },
+          { id: 'receive', label: 'Receive New Stock', icon: PackagePlus },
+          { id: 'balances', label: 'Stock Balances', icon: Layers },
+          { id: 'history', label: 'Stock History', icon: History },
+          { id: 'countries', label: 'Country of Origin', icon: Globe },
+          { id: 'suppliers', label: 'Origin Suppliers', icon: Building2 },
+          { id: 'brands', label: 'Egg Brand / Product', icon: Tag },
+          { id: 'grades', label: 'Egg Sizes / Grades', icon: Egg },
+          { id: 'units', label: 'Packaging Units', icon: Box },
+          { id: 'adjustments', label: 'Stock Adjustments', icon: ClipboardList },
+        ].map((tab) => {
+          const Icon = tab.icon
+          const isActive = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                isActive
+                  ? 'bg-green-600 text-white shadow-sm'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Icon size={14} />
+              <span>{tab.label}</span>
+            </button>
+          )
+        })}
       </div>
 
       {/* Notifications */}
@@ -366,40 +566,92 @@ export default function WarehouseStockPage() {
         </div>
       )}
 
-      {/* Filters and Warehouse Selector */}
-      <div className="bg-white rounded-xl border border-slate-100 p-4 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-          <div className="flex items-center gap-2">
-            <Building size={16} className="text-slate-400" />
-            <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Warehouse:</span>
+      {/* TAB 1: STOCK OVERVIEW (Separate Sales Depot Inventory + Independent Origin Stock Summary) */}
+      {activeTab === 'overview' && (
+        <div className="space-y-5">
+          {/* Two Independent Stock Ledgers Overview Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Sales Warehouse Inventory (Catalogue Ledger)
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
+                  Sales / Van Linked
+                </span>
+              </div>
+              <p className="text-2xl font-black text-slate-900 mt-2">
+                {balances.reduce((acc, b) => acc + (b.balance_eggs || 0), 0).toLocaleString()}{' '}
+                <span className="text-xs font-normal text-slate-500">eggs</span>
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {balances.length} active catalogue product line(s) in selected depot
+              </p>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Origin Stock Inventory (Independent Ledger)
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700">
+                  Independent
+                </span>
+              </div>
+              <p className="text-2xl font-black text-slate-900 mt-2">
+                {(originOverview?.summary?.total_current_eggs || 0).toLocaleString()}{' '}
+                <span className="text-xs font-normal text-slate-500">eggs</span>
+              </p>
+              <div className="flex items-center justify-between mt-1">
+                <p className="text-xs text-slate-500">
+                  {originOverview?.activeCountries ?? 0} countries &middot; {originOverview?.activeSuppliers ?? 0} suppliers &middot;{' '}
+                  {originOverview?.summary?.total_receipts ?? 0} shipments
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('balances')}
+                  className="text-xs font-semibold text-green-700 hover:underline cursor-pointer"
+                >
+                  View Origin Balances &rarr;
+                </button>
+              </div>
+            </div>
           </div>
-          <select
-            value={selectedWarehouseId}
-            onChange={(e) => setSelectedWarehouseId(e.target.value)}
-            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-          >
-            {warehouses.map((wh) => (
-              <option key={wh.id} value={wh.id}>
-                {wh.name}
-              </option>
-            ))}
-          </select>
-        </div>
 
-        <div className="relative w-full md:w-72">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search product or batch…"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-          />
-        </div>
-      </div>
+          {/* Filters and Warehouse Selector */}
+          <div className="bg-white rounded-xl border border-slate-100 p-4 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+              <div className="flex items-center gap-2">
+                <Building size={16} className="text-slate-400" />
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Warehouse:</span>
+              </div>
+              <select
+                value={selectedWarehouseId}
+                onChange={(e) => setSelectedWarehouseId(e.target.value)}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
+              >
+                {warehouses.map((wh) => (
+                  <option key={wh.id} value={wh.id}>
+                    {wh.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-      {/* Warehouse Balances List */}
-      <div className="bg-white rounded-xl border border-slate-100 shadow-sm overflow-hidden">
+            <div className="relative w-full md:w-72">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search product or batch…"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
+              />
+            </div>
+          </div>
+
+          {/* Warehouse Balances List */}
+          <div className="bg-white rounded-xl border border-slate-100 shadow-sm overflow-hidden">
         {loading ? (
           <div className="p-12 text-center text-slate-400">
             <Loader2 size={32} className="animate-spin mx-auto text-green-600 mb-2" />
@@ -440,6 +692,18 @@ export default function WarehouseStockPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0 mt-1 sm:mt-0">
+                      {canReceive && item.balance_eggs > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenTransferModal(item)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 rounded-lg shadow-2xs transition-colors cursor-pointer"
+                          title="Issue Product Stock to Salesman Van"
+                        >
+                          <Truck size={14} className="shrink-0" />
+                          <span>Issue to Van</span>
+                        </button>
+                      )}
+
                       {canAdjust && (
                         <button
                           type="button"
@@ -505,6 +769,19 @@ export default function WarehouseStockPage() {
             ))}
           </div>
         )}
+          </div>
+        </div>
+      )}
+
+      {/* ORIGIN STOCK TABS (receive, balances, history, countries, suppliers, brands, grades, units, adjustments) */}
+      <div className={activeTab === 'overview' ? 'hidden' : ''}>
+        <OriginStockPanel
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          warehouses={warehouses}
+          onOpenSalesAdjust={handleOpenAdjustModal}
+          onSummaryLoaded={handleOriginSummaryLoaded}
+        />
       </div>
 
       {/* ------------------------------------------------------------------- */}
@@ -1096,6 +1373,222 @@ export default function WarehouseStockPage() {
                       ? 'No Difference to Adjust'
                       : `Confirm & Apply ${reconDiffUnits > 0 ? '+' : ''}${reconDiffUnits} ${reconUnitDisplay}`}
                   </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------------- */}
+      {/* Issue Stock to Salesman Van Modal */}
+      {/* ------------------------------------------------------------------- */}
+      {isTransferModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-800">Issue Stock to Salesman Van</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Atomically deduct from selling warehouse inventory and credit salesman van ledger.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsTransferModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleTransferSubmit} className="p-5 space-y-4 max-h-[85vh] overflow-y-auto">
+              {transferModalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
+                  {transferModalError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Target Salesman *</label>
+                  <select
+                    value={transferForm.salesman_id}
+                    onChange={(e) => setTransferForm({ ...transferForm, salesman_id: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 font-semibold"
+                  >
+                    <option value="">Select Salesman...</option>
+                    {salesmen.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Source Warehouse *</label>
+                  <select
+                    value={transferForm.warehouse_id}
+                    onChange={(e) =>
+                      setTransferForm({ ...transferForm, warehouse_id: e.target.value, batch_id: '' })
+                    }
+                    required
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                  >
+                    {warehouses.map((wh) => (
+                      <option key={wh.id} value={wh.id}>
+                        {wh.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Product *</label>
+                <select
+                  value={transferForm.product_id}
+                  onChange={(e) =>
+                    setTransferForm({ ...transferForm, product_id: e.target.value, batch_id: '' })
+                  }
+                  required
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.product_code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {transferAvailableBatches.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch (Optional)</label>
+                  <select
+                    value={transferForm.batch_id}
+                    onChange={(e) => setTransferForm({ ...transferForm, batch_id: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800"
+                  >
+                    <option value="">Any Available Batch (Total Warehouse Product Balance)</option>
+                    {transferAvailableBatches.map((b) => (
+                      <option key={b.batch_id} value={b.batch_id}>
+                        {b.batch_number} — {b.balance_eggs.toLocaleString()} eggs ({b.cartons} cartons)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs flex items-center justify-between">
+                <span className="text-slate-600 font-medium">Available in Source Warehouse:</span>
+                <span className="font-bold text-slate-900">
+                  {transferCheckingStock ? (
+                    <Loader2 size={13} className="animate-spin inline" />
+                  ) : transferAvailableEggs !== null ? (
+                    `${transferAvailableEggs.toLocaleString()} eggs (${Math.floor(transferAvailableEggs / 360)} cartons)`
+                  ) : (
+                    '—'
+                  )}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Packaging Unit *</label>
+                  <select
+                    value={transferForm.packaging_unit_id}
+                    onChange={(e) => setTransferForm({ ...transferForm, packaging_unit_id: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                  >
+                    {packagingUnits.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} ({u.eggs_per_unit} eggs)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Quantity to Issue *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={transferForm.quantity}
+                    onChange={(e) => setTransferForm({ ...transferForm, quantity: e.target.value })}
+                    required
+                    placeholder="e.g. 20"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                  />
+                </div>
+              </div>
+
+              {transferBaseEggs > 0 && (
+                <div
+                  className={`p-3 rounded-lg text-xs flex items-center justify-between border ${
+                    transferAvailableEggs !== null && transferBaseEggs > transferAvailableEggs
+                      ? 'bg-red-50 text-red-800 border-red-200'
+                      : 'bg-green-50 text-green-800 border-green-200'
+                  }`}
+                >
+                  <span className="font-medium">Total Converted Base Quantity:</span>
+                  <span className="font-bold text-sm">{transferBaseEggs.toLocaleString()} Eggs</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Transfer Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={transferForm.transfer_date}
+                    onChange={(e) => setTransferForm({ ...transferForm, transfer_date: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Dispatch Reference</label>
+                  <input
+                    type="text"
+                    value={transferForm.reference_number}
+                    onChange={(e) => setTransferForm({ ...transferForm, reference_number: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
+                <textarea
+                  rows="2"
+                  value={transferForm.notes}
+                  onChange={(e) => setTransferForm({ ...transferForm, notes: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsTransferModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    transferSubmitting ||
+                    (transferAvailableEggs !== null && transferBaseEggs > transferAvailableEggs)
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-600 hover:bg-green-700 rounded-lg shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {transferSubmitting ? <Loader2 size={14} className="animate-spin" /> : <ArrowLeftRight size={14} />}
+                  Confirm Stock Transfer
                 </button>
               </div>
             </form>

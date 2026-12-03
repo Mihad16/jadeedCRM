@@ -2,8 +2,15 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.translation import gettext_lazy as _
 from .models import (
+    CountryOfOrigin,
     Customer,
     DamageRecord,
+    OriginBrandProduct,
+    OriginEggGrade,
+    OriginPackagingUnit,
+    OriginStockAdjustment,
+    OriginStockReceipt,
+    OriginSupplier,
     PackagingUnit,
     Product,
     ProductPrice,
@@ -310,6 +317,86 @@ class DailyClosingAdmin(admin.ModelAdmin):
     list_filter = ("status", "closing_date")
     search_fields = ("closing_number", "salesman__first_name", "salesman__last_name", "salesman__email")
     inlines = [DailyClosingStockItemInline]
+
+
+@admin.register(CountryOfOrigin)
+class CountryOfOriginAdmin(admin.ModelAdmin):
+    list_display = ("name", "code", "is_active", "created_at")
+    list_filter = ("is_active",)
+    search_fields = ("name", "code")
+    ordering = ("name",)
+
+
+@admin.register(OriginSupplier)
+class OriginSupplierAdmin(admin.ModelAdmin):
+    list_display = ("supplier_code", "name", "country", "contact_person", "phone", "is_active")
+    list_filter = ("is_active", "country")
+    search_fields = ("supplier_code", "name", "country__name", "phone")
+    ordering = ("country__name", "name")
+
+
+@admin.register(OriginEggGrade)
+class OriginEggGradeAdmin(admin.ModelAdmin):
+    list_display = ("name", "code", "sort_order", "is_active")
+    list_filter = ("is_active",)
+    search_fields = ("name", "code")
+    ordering = ("sort_order", "name")
+
+
+@admin.register(OriginBrandProduct)
+class OriginBrandProductAdmin(admin.ModelAdmin):
+    list_display = ("name", "code", "brand", "catalog_product", "is_active")
+    list_filter = ("is_active",)
+    search_fields = ("name", "code", "brand")
+    ordering = ("name",)
+
+
+@admin.register(OriginPackagingUnit)
+class OriginPackagingUnitAdmin(admin.ModelAdmin):
+    list_display = ("name", "eggs_per_unit", "sort_order", "is_active")
+    list_filter = ("is_active",)
+    search_fields = ("name", "description")
+    ordering = ("sort_order", "eggs_per_unit")
+
+
+@admin.register(OriginStockReceipt)
+class OriginStockReceiptAdmin(admin.ModelAdmin):
+    list_display = (
+        "receipt_number",
+        "warehouse",
+        "country",
+        "supplier",
+        "brand_product",
+        "egg_grade",
+        "quantity",
+        "unit_label",
+        "base_quantity",
+        "adjusted_eggs",
+        "receipt_date",
+        "expiry_date",
+        "batch_reference",
+        "is_reversed",
+        "created_at",
+    )
+    list_filter = ("warehouse", "country", "supplier", "brand_product", "egg_grade", "is_reversed", "receipt_date")
+    search_fields = ("receipt_number", "batch_reference", "po_invoice_reference", "country__name", "supplier__name")
+    readonly_fields = [f.name for f in OriginStockReceipt._meta.fields]
+
+
+@admin.register(OriginStockAdjustment)
+class OriginStockAdjustmentAdmin(admin.ModelAdmin):
+    list_display = (
+        "receipt",
+        "adjustment_type",
+        "previous_quantity",
+        "new_quantity",
+        "delta_quantity",
+        "adjusted_by",
+        "created_at",
+    )
+    list_filter = ("adjustment_type", "created_at")
+    search_fields = ("receipt__receipt_number", "reason")
+    readonly_fields = [f.name for f in OriginStockAdjustment._meta.fields]
 
 
 

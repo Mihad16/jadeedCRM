@@ -48,6 +48,7 @@ export default function SalesmanInventoryPage() {
   const [isIssueModalOpen, setIsIssueModalOpen] = useState(false)
   const [issueSubmitting, setIssueSubmitting] = useState(false)
   const [availableStockInSource, setAvailableStockInSource] = useState(null)
+  const [availableBatchesInSource, setAvailableBatchesInSource] = useState([])
   const [checkingStock, setCheckingStock] = useState(false)
   const [issueForm, setIssueForm] = useState({
     salesman_id: '',
@@ -56,8 +57,10 @@ export default function SalesmanInventoryPage() {
     batch_id: '',
     quantity: '',
     packaging_unit_id: '',
+    transfer_date: new Date().toISOString().split('T')[0],
     reference_number: '',
     notes: '',
+    idempotency_key: '',
   })
 
   // Return Request Modal State
@@ -89,8 +92,8 @@ export default function SalesmanInventoryPage() {
         const usersResp = await authApi.listUsers()
         const salesStaff = (usersResp.results || usersResp).filter((u) => u.role === 'SALESMAN' && u.is_active)
         setSalesmen(salesStaff)
-        if (salesStaff.length > 0 && !selectedSalesmanId) {
-          setSelectedSalesmanId(String(salesStaff[0].id))
+        if (salesStaff.length > 0) {
+          setSelectedSalesmanId((prev) => prev || String(salesStaff[0].id))
         }
       }
     } catch (err) {
@@ -100,7 +103,7 @@ export default function SalesmanInventoryPage() {
         'Failed to load initial salesman distribution dependencies.'
       )
     }
-  }, [isSalesman, user, selectedSalesmanId])
+  }, [isSalesman, user])
 
   // Load stock balances for the selected salesman
   const loadSalesmanData = useCallback(async () => {
@@ -132,29 +135,38 @@ export default function SalesmanInventoryPage() {
     }
   }, [selectedSalesmanId, isSalesman, loadSalesmanData])
 
-  // Check available warehouse stock whenever warehouse or product changes in Issue Modal
+  // Check available warehouse stock whenever warehouse, product, or batch changes in Issue Modal
   useEffect(() => {
     const checkStock = async () => {
       if (!isIssueModalOpen || !issueForm.warehouse_id || !issueForm.product_id) {
         setAvailableStockInSource(null)
+        setAvailableBatchesInSource([])
         return
       }
       setCheckingStock(true)
       try {
-        const balances = await inventoryApi.getWarehouseBalances({
+        const whBalances = await inventoryApi.getWarehouseBalances({
           warehouse_id: issueForm.warehouse_id,
           product_id: issueForm.product_id,
         })
-        const match = balances.find((b) => b.product_id === issueForm.product_id)
-        setAvailableStockInSource(match ? match.balance_eggs : 0)
+        const match = whBalances.find((b) => b.product_id === issueForm.product_id)
+        const batches = match?.batches || []
+        setAvailableBatchesInSource(batches)
+        if (issueForm.batch_id) {
+          const bMatch = batches.find((bt) => bt.batch_id === issueForm.batch_id)
+          setAvailableStockInSource(bMatch ? bMatch.balance_eggs : 0)
+        } else {
+          setAvailableStockInSource(match ? match.balance_eggs : 0)
+        }
       } catch {
         setAvailableStockInSource(null)
+        setAvailableBatchesInSource([])
       } finally {
         setCheckingStock(false)
       }
     }
     checkStock()
-  }, [isIssueModalOpen, issueForm.warehouse_id, issueForm.product_id])
+  }, [isIssueModalOpen, issueForm.warehouse_id, issueForm.product_id, issueForm.batch_id])
 
   // Live conversion for issue form
   const selectedUnitForIssue = packagingUnits.find((u) => u.id === issueForm.packaging_unit_id)
@@ -164,6 +176,10 @@ export default function SalesmanInventoryPage() {
       : 0
 
   const handleOpenIssueModal = () => {
+    const ikey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `TRF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     setIssueForm({
       salesman_id: selectedSalesmanId || salesmen[0]?.id || '',
       warehouse_id: warehouses[0]?.id || '',
@@ -171,8 +187,10 @@ export default function SalesmanInventoryPage() {
       batch_id: '',
       quantity: '',
       packaging_unit_id: packagingUnits.find((u) => u.name === 'CARTON')?.id || packagingUnits[0]?.id || '',
+      transfer_date: new Date().toISOString().split('T')[0],
       reference_number: `DISPATCH-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}`,
       notes: '',
+      idempotency_key: ikey,
     })
     setIsIssueModalOpen(true)
   }
@@ -188,10 +206,27 @@ export default function SalesmanInventoryPage() {
     setErrorMessage('')
     setSuccessMessage('')
     try {
-      await inventoryApi.issueStock(issueForm)
-      setSuccessMessage('Egg stock successfully transferred to salesman van.')
+      const result = await inventoryApi.issueStock({
+        ...issueForm,
+        batch_id: issueForm.batch_id || null,
+      })
+      const whEggs = result.warehouse_balance?.balance_eggs
+      const vanEggs = result.van_balance?.balance_eggs
+      if (whEggs !== undefined && vanEggs !== undefined) {
+        setSuccessMessage(
+          `Transferred ${result.quantity} ${result.packaging_unit_name || 'units'} (${result.base_quantity.toLocaleString()} eggs) to ${result.van_balance.salesman_name}. ` +
+            `Updated Warehouse (${result.warehouse_balance.warehouse_name}): ${whEggs.toLocaleString()} eggs (${result.warehouse_balance.cartons} cartons) | ` +
+            `Updated Van Balance: ${vanEggs.toLocaleString()} eggs (${result.van_balance.cartons} cartons).`
+        )
+      } else {
+        setSuccessMessage('Egg stock successfully transferred to salesman van.')
+      }
       setIsIssueModalOpen(false)
-      loadSalesmanData()
+      if (String(issueForm.salesman_id) !== String(selectedSalesmanId)) {
+        setSelectedSalesmanId(String(issueForm.salesman_id))
+      } else {
+        await loadSalesmanData()
+      }
     } catch (err) {
       const detail = err.response?.data
       if (typeof detail === 'object') {
@@ -509,7 +544,7 @@ export default function SalesmanInventoryPage() {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Product *</label>
                 <select
                   value={issueForm.product_id}
-                  onChange={(e) => setIssueForm({ ...issueForm, product_id: e.target.value })}
+                  onChange={(e) => setIssueForm({ ...issueForm, product_id: e.target.value, batch_id: '' })}
                   required
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
                 >
@@ -520,6 +555,24 @@ export default function SalesmanInventoryPage() {
                   ))}
                 </select>
               </div>
+
+              {availableBatchesInSource.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch (Optional)</label>
+                  <select
+                    value={issueForm.batch_id}
+                    onChange={(e) => setIssueForm({ ...issueForm, batch_id: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
+                  >
+                    <option value="">Any Available Batch (Total Warehouse Product Balance)</option>
+                    {availableBatchesInSource.map((b) => (
+                      <option key={b.batch_id} value={b.batch_id}>
+                        {b.batch_number} — {b.balance_eggs.toLocaleString()} eggs ({b.cartons} cartons)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Source Stock Availability Check */}
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs flex items-center justify-between">
@@ -581,15 +634,27 @@ export default function SalesmanInventoryPage() {
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Dispatch / Delivery Reference</label>
-                <input
-                  type="text"
-                  value={issueForm.reference_number}
-                  onChange={(e) => setIssueForm({ ...issueForm, reference_number: e.target.value })}
-                  placeholder="e.g. DISPATCH-VAN-01"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Transfer Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={issueForm.transfer_date}
+                    onChange={(e) => setIssueForm({ ...issueForm, transfer_date: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Dispatch / Delivery Reference</label>
+                  <input
+                    type="text"
+                    value={issueForm.reference_number}
+                    onChange={(e) => setIssueForm({ ...issueForm, reference_number: e.target.value })}
+                    placeholder="e.g. DISPATCH-VAN-01"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
+                  />
+                </div>
               </div>
 
               <div>

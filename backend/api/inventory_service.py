@@ -152,37 +152,95 @@ def transfer_to_salesman(
     reference_number: str = "",
     notes: str = "",
     created_by: User = None,
+    transfer_date=None,
+    idempotency_key: str | None = None,
 ) -> StockMovement:
     """
     Issues egg stock from warehouse to a salesman's mobile van stock.
-    Atomically verifies stock sufficiency to prevent negative inventory.
+    Atomically validates active entities, locks source & destination StockLocations,
+    verifies sufficient warehouse (and optional batch) stock to prevent negative inventory,
+    enforces idempotency, and records an immutable double-entry StockMovement.
     """
-    if salesman_user.role != UserRole.SALESMAN:
-        raise ValidationError({"salesman_id": "Target recipient must have the SALESMAN role."})
+    if salesman_user.role != UserRole.SALESMAN or not salesman_user.is_active:
+        raise ValidationError({"salesman_id": "Target recipient must be an active SALESMAN user."})
+
+    if not warehouse.is_active:
+        raise ValidationError({"warehouse_id": f"Warehouse '{warehouse.name}' is inactive."})
+
+    if not product.is_active:
+        raise ValidationError({"product_id": f"Product '{product.name}' is inactive."})
+
+    if packaging_unit is not None and not packaging_unit.is_active:
+        raise ValidationError({"packaging_unit_id": f"Packaging unit '{packaging_unit.name}' is inactive."})
+
+    if batch is not None:
+        if batch.warehouse_id != warehouse.id:
+            raise ValidationError(
+                {"batch_id": f"Batch '{batch.batch_number}' does not belong to warehouse '{warehouse.name}'."}
+            )
+        if batch.product_id != product.id:
+            raise ValidationError(
+                {"batch_id": f"Batch '{batch.batch_number}' does not match product '{product.name}'."}
+            )
+
+    if created_by is None:
+        raise ValidationError({"created_by": "Authenticated staff user is required for stock transfers."})
 
     base_quantity = calculate_base_quantity(quantity, packaging_unit)
+    clean_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+    effective_date = transfer_date or timezone.localdate()
 
     with transaction.atomic():
-        wh_loc = StockLocation.get_warehouse_location(warehouse)
-        StockLocation.objects.select_for_update().get(id=wh_loc.id)
-        salesman_loc = StockLocation.get_salesman_location(salesman_user)
-        StockLocation.objects.select_for_update().get(id=salesman_loc.id)
+        if clean_key:
+            existing = StockMovement.objects.filter(idempotency_key=clean_key).first()
+            if existing:
+                return existing
 
-        # Concurrency safety: Verify available stock in source warehouse
-        available = get_available_stock(wh_loc, product=product, batch=batch)
-        if available < base_quantity:
+        wh_loc = StockLocation.get_warehouse_location(warehouse)
+        salesman_loc = StockLocation.get_salesman_location(salesman_user)
+
+        # Lock both locations in deterministic UUID order to prevent race conditions & deadlocks
+        for loc_id in sorted([wh_loc.id, salesman_loc.id]):
+            StockLocation.objects.select_for_update().get(id=loc_id)
+
+        if clean_key:
+            existing = StockMovement.objects.filter(idempotency_key=clean_key).first()
+            if existing:
+                return existing
+
+        # Concurrency safety: Verify available stock in source warehouse (and batch if specified)
+        available_wh = get_available_stock(wh_loc, product=product)
+        if available_wh < base_quantity:
             unit_name = packaging_unit.name if packaging_unit else "eggs"
             raise ValidationError(
                 {
                     "non_field_errors": [
                         f"Insufficient stock in '{warehouse.name}'. "
                         f"Required: {base_quantity} eggs ({quantity} {unit_name}), "
-                        f"Available: {available} eggs."
+                        f"Available: {available_wh} eggs."
                     ]
                 }
             )
 
-        movement = StockMovement.objects.create(
+        if batch is not None:
+            available_batch = get_available_stock(wh_loc, product=product, batch=batch)
+            if available_batch < base_quantity:
+                unit_name = packaging_unit.name if packaging_unit else "eggs"
+                raise ValidationError(
+                    {
+                        "batch_id": (
+                            f"Insufficient stock in batch '{batch.batch_number}'. "
+                            f"Required: {base_quantity} eggs ({quantity} {unit_name}), "
+                            f"Available in batch: {available_batch} eggs."
+                        )
+                    }
+                )
+
+        clean_ref = (reference_number or "").strip()
+        if not clean_ref:
+            clean_ref = f"TRF-{effective_date.strftime('%Y%m%d')}-{str(uuid.uuid4())[:6].upper()}"
+
+        movement = StockMovement(
             product=product,
             batch=batch,
             source_location=wh_loc,
@@ -191,11 +249,46 @@ def transfer_to_salesman(
             quantity=quantity,
             packaging_unit=packaging_unit,
             base_quantity=base_quantity,
-            reference_number=reference_number.strip(),
-            notes=notes.strip(),
+            movement_date=effective_date,
+            reference_number=clean_ref,
+            idempotency_key=clean_key,
+            notes=(notes or "").strip(),
             created_by=created_by,
         )
+        movement.full_clean()
+        movement.save()
         return movement
+
+
+def get_transfer_balance_snapshot(warehouse: Warehouse, salesman_user: User, product: Product) -> dict:
+    """
+    Returns live warehouse and salesman van balances for a product,
+    computed directly from the StockMovement ledger.
+    """
+    wh_loc = StockLocation.get_warehouse_location(warehouse)
+    sm_loc = StockLocation.get_salesman_location(salesman_user)
+    wh_bal = get_location_balance(wh_loc, product=product)
+    van_bal = get_location_balance(sm_loc, product=product)
+    return {
+        "warehouse_balance": {
+            "warehouse_id": str(warehouse.id),
+            "warehouse_name": warehouse.name,
+            "product_id": str(product.id),
+            "product_name": product.name,
+            "balance_eggs": wh_bal,
+            "trays": wh_bal // 30,
+            "cartons": wh_bal // 360,
+        },
+        "van_balance": {
+            "salesman_id": salesman_user.id,
+            "salesman_name": salesman_user.get_full_name() or salesman_user.email,
+            "product_id": str(product.id),
+            "product_name": product.name,
+            "balance_eggs": van_bal,
+            "trays": van_bal // 30,
+            "cartons": van_bal // 360,
+        },
+    }
 
 
 def create_return_request(

@@ -670,6 +670,170 @@ class IsPurchaseOrderPermission(BaseRolePermission):
         return False
 
 
+# ===========================================================================
+# Dynamic Country of Origin, Origin Supplier & Origin Stock Permissions
+# ===========================================================================
+class IsOriginCountryAdminOrReadOnly(BaseRolePermission):
+    """
+    Country of Origin management:
+      - OWNER, MANAGER: Create, edit, activate, deactivate countries.
+      - WAREHOUSE, ACCOUNTANT: Read-only.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.SALESMAN:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+            )
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsOriginSupplierPermission(BaseRolePermission):
+    """
+    Origin Supplier management:
+      - OWNER, MANAGER, ACCOUNTANT: Create, edit, activate, deactivate suppliers.
+      - WAREHOUSE: Read-only.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.SALESMAN:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+            )
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+
+
+class IsOriginEggGradeAdminOrReadOnly(BaseRolePermission):
+    """
+    Configurable Egg Size / Grade management:
+      - OWNER, MANAGER: Create, edit, activate, deactivate egg sizes/grades.
+      - WAREHOUSE, ACCOUNTANT: Read-only.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.SALESMAN:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+            )
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsOriginBrandProductAdminOrReadOnly(BaseRolePermission):
+    """
+    Origin Egg Brand / Product reference configuration:
+      - OWNER, MANAGER: Create, edit, activate, deactivate.
+      - WAREHOUSE, ACCOUNTANT: Read-only.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.SALESMAN:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+            )
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsOriginPackagingUnitAdminOrReadOnly(BaseRolePermission):
+    """
+    Origin Packaging Unit configuration:
+      - OWNER, MANAGER: Create, edit, activate, deactivate.
+      - WAREHOUSE, ACCOUNTANT: Read-only.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.SALESMAN:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+            )
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsOriginStockReceiptPermission(BaseRolePermission):
+    """
+    Origin Stock Shipment intake, viewing, editing & reversal:
+      - OWNER, MANAGER: View, receive, edit (with audit trail), and reverse shipments.
+      - WAREHOUSE: View and receive shipments ONLY (cannot edit or reverse, consistent with IsAdjustmentAdmin).
+      - ACCOUNTANT: Read-only access to shipment records.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.user.role == UserRole.SALESMAN:
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+            )
+        action = getattr(view, "action", None)
+        if request.method == "POST" and action != "reverse":
+            return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.WAREHOUSE)
+        # PUT, PATCH, DELETE, and POST .../reverse/ are strictly OWNER and MANAGER
+        return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+
+
+class IsOriginStockBalanceViewAllowed(BaseRolePermission):
+    """
+    Origin Stock Balance & Audit Trail view:
+      - OWNER, MANAGER, WAREHOUSE, ACCOUNTANT: Read-only access.
+      - SALESMAN: Strictly forbidden (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.WAREHOUSE,
+            UserRole.ACCOUNTANT,
+        )
+
+
 
 
 

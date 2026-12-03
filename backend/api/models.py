@@ -16,6 +16,7 @@ from django.contrib.auth.models import (
     PermissionsMixin,
 )
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
@@ -634,11 +635,24 @@ class StockMovement(models.Model):
     base_quantity = models.PositiveIntegerField(
         help_text=_("Frozen base quantity in individual eggs"),
     )
+    movement_date = models.DateField(
+        default=timezone.localdate,
+        db_index=True,
+        help_text=_("Operational date of the stock movement / transfer"),
+    )
     reference_number = models.CharField(
         max_length=100,
         blank=True,
         default="",
         db_index=True,
+    )
+    idempotency_key = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        db_index=True,
+        help_text=_("Client idempotency key to prevent duplicate submissions"),
     )
     notes = models.TextField(blank=True, default="")
     created_by = models.ForeignKey(
@@ -657,6 +671,19 @@ class StockMovement(models.Model):
         src = self.source_location.name if self.source_location else "N/A"
         dst = self.destination_location.name if self.destination_location else "N/A"
         return f"[{self.movement_type}] {self.base_quantity} eggs: {src} -> {dst}"
+
+    def clean(self):
+        if self.quantity is None or self.quantity <= 0:
+            raise ValidationError({"quantity": _("Quantity must be greater than zero.")})
+        if self.base_quantity is None or self.base_quantity <= 0:
+            raise ValidationError({"base_quantity": _("Base quantity must be greater than zero.")})
+        if self.movement_type == MovementType.TRANSFER:
+            if not self.source_location or self.source_location.location_type != StockLocationType.WAREHOUSE:
+                raise ValidationError({"source_location": _("Transfer source must be a warehouse location.")})
+            if not self.destination_location or self.destination_location.location_type != StockLocationType.SALESMAN:
+                raise ValidationError({"destination_location": _("Transfer destination must be a salesman van location.")})
+            if self.source_location_id == self.destination_location_id:
+                raise ValidationError({"destination_location": _("Source and destination locations must differ.")})
 
 
 class ReturnRequestStatus(models.TextChoices):
@@ -2361,6 +2388,609 @@ class BillPayment(models.Model):
 
     def __str__(self):
         return f"{self.payment_number} -> {self.bill.bill_number}: {self.amount} AED ({self.get_payment_method_display()})"
+
+
+# ===========================================================================
+# Dynamic Country of Origin, Origin Supplier & Origin Egg Stock Module
+# (Completely independent of sales Product catalogue and Salesman inventory)
+# ===========================================================================
+def _normalize_name(value: str) -> str:
+    """Collapse internal whitespace and strip outer spaces for consistent name checks."""
+    return " ".join((value or "").split())
+
+
+class CountryOfOrigin(models.Model):
+    """
+    Dynamically managed Country of Origin (e.g., Turkey, India, etc.).
+    No countries are hardcoded; authorized users can add, edit, activate, or deactivate countries.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, db_index=True)
+    code = models.CharField(max_length=16, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_origin_countries",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Country of Origin")
+        verbose_name_plural = _("Countries of Origin")
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                name="uniq_origin_country_name_ci",
+            ),
+            models.UniqueConstraint(
+                Lower("code"),
+                condition=~models.Q(code=""),
+                name="uniq_origin_country_code_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.code})" if self.code else self.name
+
+    @property
+    def has_history(self):
+        return self.suppliers.exists() or self.stock_receipts.exists()
+
+    def clean(self):
+        self.name = _normalize_name(self.name)
+        self.code = _normalize_name(self.code).upper()
+        if not self.name:
+            raise ValidationError({"name": _("Country name is required.")})
+
+        dup_name = CountryOfOrigin.objects.filter(name__iexact=self.name)
+        if self.pk:
+            dup_name = dup_name.exclude(pk=self.pk)
+        if dup_name.exists():
+            raise ValidationError({"name": _(f"Country '{self.name}' already exists.")})
+
+        if self.code:
+            dup_code = CountryOfOrigin.objects.filter(code__iexact=self.code)
+            if self.pk:
+                dup_code = dup_code.exclude(pk=self.pk)
+            if dup_code.exists():
+                raise ValidationError({"code": _(f"Country code '{self.code}' already exists.")})
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs:
+            self.name = _normalize_name(self.name)
+            self.code = _normalize_name(self.code).upper()
+        super().save(*args, **kwargs)
+
+
+class OriginSupplier(models.Model):
+    """
+    Supplier linked to a Country of Origin.
+    Each country can have multiple suppliers, managed and deactivated independently.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    country = models.ForeignKey(
+        CountryOfOrigin,
+        on_delete=models.PROTECT,
+        related_name="suppliers",
+    )
+    supplier_code = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    name = models.CharField(max_length=255, db_index=True)
+    contact_person = models.CharField(max_length=255, blank=True, default="")
+    phone = models.CharField(max_length=50, blank=True, default="")
+    email = models.EmailField(blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_origin_suppliers",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["country__name", "name"]
+        verbose_name = _("Origin Supplier")
+        verbose_name_plural = _("Origin Suppliers")
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                name="uniq_origin_supplier_name_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.country.name})"
+
+    @property
+    def has_history(self):
+        return self.stock_receipts.exists()
+
+    def clean(self):
+        self.name = _normalize_name(self.name)
+        if not self.name:
+            raise ValidationError({"name": _("Supplier name is required.")})
+
+        dup_name = OriginSupplier.objects.filter(name__iexact=self.name)
+        if self.pk:
+            dup_name = dup_name.exclude(pk=self.pk)
+        if dup_name.exists():
+            raise ValidationError({"name": _(f"Supplier '{self.name}' already exists.")})
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs:
+            self.name = _normalize_name(self.name)
+            if not self.supplier_code:
+                prefix = "OSUP-"
+                existing_nums = []
+                for code in OriginSupplier.objects.filter(supplier_code__startswith=prefix).values_list(
+                    "supplier_code", flat=True
+                ):
+                    tail = code[len(prefix):]
+                    if tail.isdigit():
+                        existing_nums.append(int(tail))
+                next_num = (max(existing_nums) + 1) if existing_nums else 1
+                self.supplier_code = f"{prefix}{next_num:04d}"
+        super().save(*args, **kwargs)
+
+
+class OriginEggGrade(models.Model):
+    """
+    Dynamically configurable Egg Size / Grade for Country of Origin intake.
+    Allows future sizes or grades to be configured without hardcoding them.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=100, db_index=True)
+    code = models.CharField(max_length=30, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_origin_egg_grades",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+        verbose_name = _("Origin Egg Size / Grade")
+        verbose_name_plural = _("Origin Egg Sizes / Grades")
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                name="uniq_origin_egg_grade_name_ci",
+            ),
+            models.UniqueConstraint(
+                Lower("code"),
+                condition=~models.Q(code=""),
+                name="uniq_origin_egg_grade_code_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.code})" if self.code else self.name
+
+    @property
+    def has_history(self):
+        return self.stock_receipts.exists()
+
+    def clean(self):
+        self.name = _normalize_name(self.name)
+        self.code = _normalize_name(self.code).upper()
+        if not self.name:
+            raise ValidationError({"name": _("Egg size / grade name is required.")})
+
+        dup_name = OriginEggGrade.objects.filter(name__iexact=self.name)
+        if self.pk:
+            dup_name = dup_name.exclude(pk=self.pk)
+        if dup_name.exists():
+            raise ValidationError({"name": _(f"Egg size / grade '{self.name}' already exists.")})
+
+        if self.code:
+            dup_code = OriginEggGrade.objects.filter(code__iexact=self.code)
+            if self.pk:
+                dup_code = dup_code.exclude(pk=self.pk)
+            if dup_code.exists():
+                raise ValidationError({"code": _(f"Egg size / grade code '{self.code}' already exists.")})
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs:
+            self.name = _normalize_name(self.name)
+            self.code = _normalize_name(self.code).upper()
+        super().save(*args, **kwargs)
+
+
+class OriginBrandProduct(models.Model):
+    """
+    Configurable Egg Brand / Product references available for Origin Shipment records.
+    Optionally links to a sales Product as a descriptive reference, while remaining
+    completely independent from sales inventory, StockMovement, and pricing.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255, db_index=True)
+    code = models.CharField(max_length=50, blank=True, default="")
+    brand = models.CharField(max_length=150, blank=True, default="")
+    catalog_product = models.ForeignKey(
+        Product,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="origin_brand_references",
+        help_text=_("Optional descriptive link to an existing sales catalogue product (no stock coupling)"),
+    )
+    description = models.TextField(blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_origin_brand_products",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = _("Origin Brand / Product")
+        verbose_name_plural = _("Origin Brands / Products")
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                name="uniq_origin_brand_product_name_ci",
+            ),
+            models.UniqueConstraint(
+                Lower("code"),
+                condition=~models.Q(code=""),
+                name="uniq_origin_brand_product_code_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.code})" if self.code else self.name
+
+    @property
+    def has_history(self):
+        return self.stock_receipts.exists()
+
+    def clean(self):
+        self.name = _normalize_name(self.name)
+        self.code = _normalize_name(self.code).upper()
+        self.brand = _normalize_name(self.brand)
+        if not self.name:
+            raise ValidationError({"name": _("Brand / product name is required.")})
+
+        dup_name = OriginBrandProduct.objects.filter(name__iexact=self.name)
+        if self.pk:
+            dup_name = dup_name.exclude(pk=self.pk)
+        if dup_name.exists():
+            raise ValidationError({"name": _(f"Egg brand / product '{self.name}' already exists.")})
+
+        if self.code:
+            dup_code = OriginBrandProduct.objects.filter(code__iexact=self.code)
+            if self.pk:
+                dup_code = dup_code.exclude(pk=self.pk)
+            if dup_code.exists():
+                raise ValidationError({"code": _(f"Brand / product code '{self.code}' already exists.")})
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs:
+            self.name = _normalize_name(self.name)
+            self.code = _normalize_name(self.code).upper()
+            self.brand = _normalize_name(self.brand)
+        super().save(*args, **kwargs)
+
+
+class OriginPackagingUnit(models.Model):
+    """
+    Configurable packaging units for Origin Stock intake (initially PIECE=1, BOX=12, TRAY=30, CARTON=360).
+    Independent of the sales PackagingUnit enum so future units can be added/edited/deactivated.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=60, db_index=True)
+    eggs_per_unit = models.PositiveIntegerField(
+        help_text=_("Number of individual eggs contained in one unit"),
+    )
+    description = models.CharField(max_length=255, blank=True, default="")
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_origin_packaging_units",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "eggs_per_unit", "name"]
+        verbose_name = _("Origin Packaging Unit")
+        verbose_name_plural = _("Origin Packaging Units")
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                name="uniq_origin_packaging_unit_name_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.eggs_per_unit} eggs)"
+
+    @property
+    def has_history(self):
+        return self.stock_receipts.exists()
+
+    def clean(self):
+        self.name = _normalize_name(self.name).upper()
+        if not self.name:
+            raise ValidationError({"name": _("Packaging unit name is required.")})
+        if self.eggs_per_unit is None or int(self.eggs_per_unit) <= 0:
+            raise ValidationError({"eggs_per_unit": _("Eggs per unit must be greater than zero.")})
+
+        dup_name = OriginPackagingUnit.objects.filter(name__iexact=self.name)
+        if self.pk:
+            dup_name = dup_name.exclude(pk=self.pk)
+        if dup_name.exists():
+            raise ValidationError({"name": _(f"Packaging unit '{self.name}' already exists.")})
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs:
+            self.name = _normalize_name(self.name).upper()
+        super().save(*args, **kwargs)
+
+
+class OriginStockReceipt(models.Model):
+    """
+    Origin stock shipment receipt record by Warehouse, Country, Supplier, Brand/Product, and Egg Size/Grade.
+    Original received quantities (`quantity`, `base_quantity`) are never silently overwritten;
+    edits and reversals update `adjusted_eggs` and log auditable entries in OriginStockAdjustment.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    receipt_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="origin_stock_receipts",
+        help_text=_("Target warehouse reference for this origin stock record"),
+    )
+    country = models.ForeignKey(
+        CountryOfOrigin,
+        on_delete=models.PROTECT,
+        related_name="stock_receipts",
+    )
+    supplier = models.ForeignKey(
+        OriginSupplier,
+        on_delete=models.PROTECT,
+        related_name="stock_receipts",
+    )
+    brand_product = models.ForeignKey(
+        OriginBrandProduct,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_receipts",
+        help_text=_("Descriptive egg brand / product reference"),
+    )
+    egg_grade = models.ForeignKey(
+        OriginEggGrade,
+        on_delete=models.PROTECT,
+        related_name="stock_receipts",
+    )
+    packaging_unit = models.ForeignKey(
+        OriginPackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_receipts",
+    )
+    quantity = models.PositiveIntegerField(
+        help_text=_("Originally entered quantity in the chosen intake unit"),
+    )
+    unit_label = models.CharField(
+        max_length=30,
+        default="EGGS",
+        help_text=_("Original intake unit label (e.g. PIECE, BOX, TRAY, CARTON)"),
+    )
+    eggs_per_unit = models.PositiveIntegerField(
+        default=1,
+        help_text=_("Individual eggs per unit at original receipt"),
+    )
+    base_quantity = models.PositiveIntegerField(
+        help_text=_("Original received quantity in individual eggs (never silently overwritten)"),
+    )
+    adjusted_eggs = models.IntegerField(
+        default=0,
+        help_text=_("Net adjustment delta in individual eggs from auditable edits/reversals"),
+    )
+    current_unit_quantity = models.PositiveIntegerField(
+        default=0,
+        help_text=_("Current unit quantity after edits/reversals"),
+    )
+    current_unit_label = models.CharField(
+        max_length=30,
+        blank=True,
+        default="",
+        help_text=_("Current packaging unit label after edits"),
+    )
+    current_eggs_per_unit = models.PositiveIntegerField(
+        default=1,
+        help_text=_("Current eggs per unit after edits"),
+    )
+    receipt_date = models.DateField(default=timezone.localdate, db_index=True)
+    expiry_date = models.DateField(null=True, blank=True, db_index=True)
+    batch_reference = models.CharField(
+        max_length=120,
+        db_index=True,
+        help_text=_("Batch number or supplier delivery reference"),
+    )
+    po_invoice_reference = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text=_("Optional supplier PO or invoice reference"),
+    )
+    notes = models.TextField(blank=True, default="")
+    is_reversed = models.BooleanField(default=False, db_index=True)
+    reversed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reversed_origin_receipts",
+    )
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        db_index=True,
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_origin_receipts",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-receipt_date", "-created_at"]
+        verbose_name = _("Origin Stock Receipt")
+        verbose_name_plural = _("Origin Stock Receipts")
+
+    def __str__(self):
+        return (
+            f"{self.receipt_number} | {self.country.name} / {self.supplier.name} / "
+            f"{self.egg_grade.name}: {self.current_eggs} eggs"
+        )
+
+    @property
+    def current_eggs(self) -> int:
+        return max(0, int(self.base_quantity) + int(self.adjusted_eggs))
+
+    def clean(self):
+        self.batch_reference = _normalize_name(self.batch_reference)
+        self.po_invoice_reference = _normalize_name(self.po_invoice_reference)
+        if not self.batch_reference:
+            raise ValidationError({"batch_reference": _("Batch number is required.")})
+        if self.quantity is None or self.quantity <= 0:
+            raise ValidationError({"quantity": _("Quantity must be greater than zero.")})
+        if self.eggs_per_unit is None or self.eggs_per_unit <= 0:
+            raise ValidationError({"eggs_per_unit": _("Eggs per unit must be greater than zero.")})
+        if self.supplier_id and self.country_id and self.supplier.country_id != self.country_id:
+            raise ValidationError(
+                {"supplier": _("Selected supplier does not belong to the selected country of origin.")}
+            )
+        if self._state.adding:
+            self.base_quantity = int(self.quantity) * int(self.eggs_per_unit)
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs:
+            self.batch_reference = _normalize_name(self.batch_reference)
+            self.po_invoice_reference = _normalize_name(self.po_invoice_reference)
+            self.unit_label = _normalize_name(self.unit_label or "EGGS").upper()
+            if self._state.adding:
+                self.base_quantity = int(self.quantity) * int(self.eggs_per_unit or 1)
+                if not self.current_unit_label:
+                    self.current_unit_label = self.unit_label
+                if not self.current_eggs_per_unit:
+                    self.current_eggs_per_unit = int(self.eggs_per_unit or 1)
+                if not self.current_unit_quantity:
+                    self.current_unit_quantity = int(self.quantity)
+        if not self.receipt_number:
+            prefix = "OREC-"
+            existing_nums = []
+            for code in OriginStockReceipt.objects.filter(receipt_number__startswith=prefix).values_list(
+                "receipt_number", flat=True
+            ):
+                tail = code[len(prefix):]
+                if tail.isdigit():
+                    existing_nums.append(int(tail))
+            next_num = (max(existing_nums) + 1) if existing_nums else 1
+            self.receipt_number = f"{prefix}{next_num:05d}"
+        super().save(*args, **kwargs)
+
+
+class OriginStockAdjustmentType(models.TextChoices):
+    CORRECTION = "CORRECTION", _("Shipment Edit / Quantity Correction")
+    REVERSAL = "REVERSAL", _("Shipment Reversal")
+    METADATA_EDIT = "METADATA_EDIT", _("Shipment Metadata Correction")
+
+
+class OriginStockAdjustment(models.Model):
+    """
+    Immutable audit trail entry for every edit, quantity correction, or reversal
+    on an OriginStockReceipt. Never silently overwrites stock balances.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    receipt = models.ForeignKey(
+        OriginStockReceipt,
+        on_delete=models.PROTECT,
+        related_name="adjustments",
+    )
+    adjustment_type = models.CharField(
+        max_length=20,
+        choices=OriginStockAdjustmentType.choices,
+        default=OriginStockAdjustmentType.CORRECTION,
+    )
+    previous_quantity = models.IntegerField(
+        help_text=_("Previous effective quantity in individual eggs"),
+    )
+    new_quantity = models.IntegerField(
+        help_text=_("New effective quantity in individual eggs"),
+    )
+    delta_quantity = models.IntegerField(
+        help_text=_("Signed change in individual eggs (new_quantity - previous_quantity)"),
+    )
+    previous_display = models.CharField(max_length=120, blank=True, default="")
+    new_display = models.CharField(max_length=120, blank=True, default="")
+    reason = models.TextField(help_text=_("Mandatory audit reason for the edit/correction/reversal"))
+    changes_summary = models.JSONField(default=dict, blank=True)
+    adjusted_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="origin_stock_adjustments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Origin Stock Adjustment")
+        verbose_name_plural = _("Origin Stock Adjustments")
+
+    def __str__(self):
+        return (
+            f"[{self.adjustment_type}] {self.receipt.receipt_number}: "
+            f"{self.previous_quantity} -> {self.new_quantity} eggs ({self.delta_quantity:+d})"
+        )
 
 
 

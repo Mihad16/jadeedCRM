@@ -16,6 +16,8 @@ from pathlib import Path
 import django
 from django.conf import settings
 from django.db import connection, models
+from django.db.models import Count, IntegerField, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
@@ -72,6 +74,13 @@ from .models import (
     BillCategory,
     BillPayment,
     BillStatus,
+    CountryOfOrigin,
+    OriginBrandProduct,
+    OriginEggGrade,
+    OriginPackagingUnit,
+    OriginStockAdjustment,
+    OriginStockReceipt,
+    OriginSupplier,
     User,
     UserRole,
     Warehouse,
@@ -87,6 +96,13 @@ from .permissions import (
     IsExpensePermission,
     IsFinancialDashboardPermission,
     IsInvoicePermission,
+    IsOriginBrandProductAdminOrReadOnly,
+    IsOriginCountryAdminOrReadOnly,
+    IsOriginEggGradeAdminOrReadOnly,
+    IsOriginPackagingUnitAdminOrReadOnly,
+    IsOriginStockBalanceViewAllowed,
+    IsOriginStockReceiptPermission,
+    IsOriginSupplierPermission,
     IsPaymentPermission,
     IsPriceAdminOrReadOnly,
     IsProductCatalogAdminOrReadOnly,
@@ -106,6 +122,7 @@ from .serializers import (
     BillPaymentInputSerializer,
     BillPaymentSerializer,
     BillSerializer,
+    CountryOfOriginSerializer,
     CashHandoverConfirmInputSerializer,
     CashHandoverCreateInputSerializer,
     CashHandoverSerializer,
@@ -129,6 +146,15 @@ from .serializers import (
     InvoiceItemSerializer,
     InvoiceSerializer,
     OrderLineInputSerializer,
+    OriginBrandProductSerializer,
+    OriginEggGradeSerializer,
+    OriginPackagingUnitSerializer,
+    OriginStockAdjustmentSerializer,
+    OriginStockReceiptCreateSerializer,
+    OriginStockReceiptEditSerializer,
+    OriginStockReceiptReverseSerializer,
+    OriginStockReceiptSerializer,
+    OriginSupplierSerializer,
     PackagingUnitSerializer,
     PaymentAllocateInputSerializer,
     PaymentAllocationSerializer,
@@ -216,9 +242,18 @@ from .inventory_service import (
     create_return_request,
     get_available_stock,
     get_location_balance,
+    get_transfer_balance_snapshot,
     receive_stock,
     record_damage,
     transfer_to_salesman,
+)
+from .origin_service import (
+    edit_origin_shipment,
+    get_origin_stock_balances,
+    receive_origin_stock,
+    resolve_brand_product,
+    reverse_origin_shipment,
+    sync_catalog_products_to_origin_brands,
 )
 
 
@@ -970,9 +1005,13 @@ class StockTransferView(APIView):
             reference_number=data.get("reference_number", ""),
             notes=data.get("notes", ""),
             created_by=request.user,
+            transfer_date=data.get("transfer_date"),
+            idempotency_key=data.get("idempotency_key"),
         )
 
-        return Response(StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
+        payload = StockMovementSerializer(movement).data
+        payload.update(get_transfer_balance_snapshot(warehouse, salesman_user, product))
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class StockAdjustmentView(APIView):
@@ -2537,6 +2576,800 @@ class BillViewSet(viewsets.ModelViewSet):
                 {"error": "Attachment file could not be found on storage."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+
+
+# ===========================================================================
+# Dynamic Country of Origin, Origin Supplier & Origin Egg Stock Views
+# (Completely independent of sales Product catalogue and Salesman inventory)
+# ===========================================================================
+class CountryOfOriginViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + activate/deactivate API for dynamically managed Countries of Origin.
+    Never hardcodes countries; prevents duplicate names and protects historical records.
+    """
+
+    serializer_class = CountryOfOriginSerializer
+    permission_classes = [IsAuthenticated, IsOriginCountryAdminOrReadOnly]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return CountryOfOrigin.objects.none()
+
+        qs = CountryOfOrigin.objects.annotate(
+            supplier_count=Coalesce(
+                Subquery(
+                    OriginSupplier.objects.filter(country=OuterRef("pk"))
+                    .values("country")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+            active_supplier_count=Coalesce(
+                Subquery(
+                    OriginSupplier.objects.filter(country=OuterRef("pk"), is_active=True)
+                    .values("country")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+            receipt_count=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(country=OuterRef("pk"))
+                    .values("country")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+            total_eggs_received=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(country=OuterRef("pk"))
+                    .values("country")
+                    .annotate(s=Sum("base_quantity"))
+                    .values("s")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+        )
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(code__icontains=search)
+                | models.Q(notes__icontains=search)
+            )
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("name")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        country = self.get_object()
+        if country.has_history:
+            country.is_active = False
+            country.save(update_fields=["is_active", "updated_at"])
+            return Response(
+                {
+                    "detail": (
+                        f"Country '{country.name}' has linked suppliers or historical stock records "
+                        "and was deactivated instead of deleted."
+                    )
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(country)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        country = self.get_object()
+        country.is_active = True
+        country.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=country.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        country = self.get_object()
+        country.is_active = False
+        country.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=country.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class OriginSupplierViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + activate/deactivate API for Origin Suppliers linked to Countries of Origin.
+    Allows independent management and deactivation without deleting historical stock records.
+    """
+
+    serializer_class = OriginSupplierSerializer
+    permission_classes = [IsAuthenticated, IsOriginSupplierPermission]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return OriginSupplier.objects.none()
+
+        qs = OriginSupplier.objects.select_related("country").annotate(
+            receipt_count=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(supplier=OuterRef("pk"))
+                    .values("supplier")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+            total_eggs_received=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(supplier=OuterRef("pk"))
+                    .values("supplier")
+                    .annotate(s=Sum("base_quantity"))
+                    .values("s")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+        )
+
+        country_id = self.request.query_params.get("country_id") or self.request.query_params.get("country")
+        if country_id:
+            qs = qs.filter(country_id=country_id)
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(supplier_code__icontains=search)
+                | models.Q(country__name__icontains=search)
+                | models.Q(contact_person__icontains=search)
+                | models.Q(phone__icontains=search)
+            )
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("country__name", "name")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        supplier = self.get_object()
+        if supplier.has_history:
+            supplier.is_active = False
+            supplier.save(update_fields=["is_active", "updated_at"])
+            return Response(
+                {
+                    "detail": (
+                        f"Supplier '{supplier.name}' has historical stock records "
+                        "and was deactivated instead of deleted."
+                    )
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(supplier)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        supplier = self.get_object()
+        supplier.is_active = True
+        supplier.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=supplier.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        supplier = self.get_object()
+        supplier.is_active = False
+        supplier.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=supplier.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class OriginEggGradeViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + activate/deactivate API for dynamically configurable Egg Sizes / Grades.
+    """
+
+    serializer_class = OriginEggGradeSerializer
+    permission_classes = [IsAuthenticated, IsOriginEggGradeAdminOrReadOnly]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return OriginEggGrade.objects.none()
+
+        qs = OriginEggGrade.objects.annotate(
+            receipt_count=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(egg_grade=OuterRef("pk"))
+                    .values("egg_grade")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+            total_eggs_received=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(egg_grade=OuterRef("pk"))
+                    .values("egg_grade")
+                    .annotate(s=Sum("base_quantity"))
+                    .values("s")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+        )
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(code__icontains=search)
+                | models.Q(description__icontains=search)
+            )
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("sort_order", "name")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        grade = self.get_object()
+        if grade.has_history:
+            grade.is_active = False
+            grade.save(update_fields=["is_active", "updated_at"])
+            return Response(
+                {
+                    "detail": (
+                        f"Egg size / grade '{grade.name}' has historical stock records "
+                        "and was deactivated instead of deleted."
+                    )
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(grade)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        grade = self.get_object()
+        grade.is_active = True
+        grade.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=grade.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        grade = self.get_object()
+        grade.is_active = False
+        grade.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=grade.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class OriginBrandProductViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + activate/deactivate API for Origin Egg Brands / Products.
+    Non-destructively syncs active sales catalogue products as descriptive references
+    on list, while allowing independent addition, editing, and deactivation.
+    """
+
+    serializer_class = OriginBrandProductSerializer
+    permission_classes = [IsAuthenticated, IsOriginBrandProductAdminOrReadOnly]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return OriginBrandProduct.objects.none()
+
+        qs = OriginBrandProduct.objects.select_related("catalog_product").annotate(
+            receipt_count=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(brand_product=OuterRef("pk"))
+                    .values("brand_product")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+            total_eggs_received=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(brand_product=OuterRef("pk"))
+                    .values("brand_product")
+                    .annotate(s=Sum("base_quantity"))
+                    .values("s")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+        )
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(code__icontains=search)
+                | models.Q(brand__icontains=search)
+            )
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("name")
+
+    def list(self, request, *args, **kwargs):
+        if request.user.role != UserRole.SALESMAN:
+            sync_catalog_products_to_origin_brands()
+        return super().list(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        brand_prod = self.get_object()
+        if brand_prod.has_history:
+            brand_prod.is_active = False
+            brand_prod.save(update_fields=["is_active", "updated_at"])
+            return Response(
+                {
+                    "detail": (
+                        f"Egg brand / product '{brand_prod.name}' has historical shipment records "
+                        "and was deactivated instead of deleted."
+                    )
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(brand_prod)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        brand_prod = self.get_object()
+        brand_prod.is_active = True
+        brand_prod.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=brand_prod.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        brand_prod = self.get_object()
+        brand_prod.is_active = False
+        brand_prod.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=brand_prod.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class OriginPackagingUnitViewSet(viewsets.ModelViewSet):
+    """
+    CRUD + activate/deactivate API for configurable Origin Packaging Units.
+    """
+
+    serializer_class = OriginPackagingUnitSerializer
+    permission_classes = [IsAuthenticated, IsOriginPackagingUnitAdminOrReadOnly]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return OriginPackagingUnit.objects.none()
+
+        qs = OriginPackagingUnit.objects.annotate(
+            receipt_count=Coalesce(
+                Subquery(
+                    OriginStockReceipt.objects.filter(packaging_unit=OuterRef("pk"))
+                    .values("packaging_unit")
+                    .annotate(c=Count("id"))
+                    .values("c")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
+            ),
+        )
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search) | models.Q(description__icontains=search)
+            )
+
+        is_active = self.request.query_params.get("is_active")
+        if is_active is not None:
+            if is_active.lower() in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif is_active.lower() in ("false", "0"):
+                qs = qs.filter(is_active=False)
+
+        return qs.order_by("sort_order", "eggs_per_unit", "name")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        unit = self.get_object()
+        if unit.has_history:
+            unit.is_active = False
+            unit.save(update_fields=["is_active", "updated_at"])
+            return Response(
+                {
+                    "detail": (
+                        f"Packaging unit '{unit.name}' has historical shipment records "
+                        "and was deactivated instead of deleted."
+                    )
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(unit)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        unit = self.get_object()
+        unit.is_active = True
+        unit.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=unit.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        unit = self.get_object()
+        unit.is_active = False
+        unit.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=unit.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class OriginStockReceiptViewSet(viewsets.ModelViewSet):
+    """
+    Origin Stock Shipment Ledger:
+      - OWNER / MANAGER: list, retrieve, receive, edit (with auditable OriginStockAdjustment), and reverse.
+      - WAREHOUSE: list, retrieve, and receive shipments.
+      - ACCOUNTANT: list and retrieve only.
+      - SALESMAN: 403 denied.
+    Hard-deletion (DELETE) is strictly disabled; use /reverse/ for auditable reversals.
+    """
+
+    permission_classes = [IsAuthenticated, IsOriginStockReceiptPermission]
+    http_method_names = ["get", "post", "patch", "put", "head", "options"]
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return OriginStockReceiptCreateSerializer
+        if self.action in ("update", "partial_update"):
+            return OriginStockReceiptEditSerializer
+        if self.action == "reverse":
+            return OriginStockReceiptReverseSerializer
+        return OriginStockReceiptSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return OriginStockReceipt.objects.none()
+
+        qs = (
+            OriginStockReceipt.objects.select_related(
+                "warehouse",
+                "country",
+                "supplier",
+                "brand_product",
+                "egg_grade",
+                "packaging_unit",
+                "created_by",
+                "reversed_by",
+            )
+            .prefetch_related("adjustments__adjusted_by")
+            .all()
+        )
+
+        warehouse_id = self.request.query_params.get("warehouse_id")
+        if warehouse_id:
+            qs = qs.filter(warehouse_id=warehouse_id)
+
+        country_id = self.request.query_params.get("country_id")
+        if country_id:
+            qs = qs.filter(country_id=country_id)
+
+        supplier_id = self.request.query_params.get("supplier_id")
+        if supplier_id:
+            qs = qs.filter(supplier_id=supplier_id)
+
+        brand_product_id = self.request.query_params.get("brand_product_id")
+        if brand_product_id:
+            qs = qs.filter(brand_product_id=brand_product_id)
+
+        egg_grade_id = self.request.query_params.get("egg_grade_id")
+        if egg_grade_id:
+            qs = qs.filter(egg_grade_id=egg_grade_id)
+
+        batch_reference = self.request.query_params.get("batch_reference", "").strip()
+        if batch_reference:
+            qs = qs.filter(batch_reference__icontains=batch_reference)
+
+        expiry_date = self.request.query_params.get("expiry_date")
+        if expiry_date:
+            qs = qs.filter(expiry_date=expiry_date)
+
+        expiry_from = self.request.query_params.get("expiry_from")
+        if expiry_from:
+            qs = qs.filter(expiry_date__gte=expiry_from)
+
+        expiry_to = self.request.query_params.get("expiry_to")
+        if expiry_to:
+            qs = qs.filter(expiry_date__lte=expiry_to)
+
+        date_from = self.request.query_params.get("date_from")
+        if date_from:
+            qs = qs.filter(receipt_date__gte=date_from)
+
+        date_to = self.request.query_params.get("date_to")
+        if date_to:
+            qs = qs.filter(receipt_date__lte=date_to)
+
+        is_reversed = self.request.query_params.get("is_reversed")
+        if is_reversed is not None:
+            if is_reversed.lower() in ("true", "1"):
+                qs = qs.filter(is_reversed=True)
+            elif is_reversed.lower() in ("false", "0"):
+                qs = qs.filter(is_reversed=False)
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(receipt_number__icontains=search)
+                | models.Q(batch_reference__icontains=search)
+                | models.Q(po_invoice_reference__icontains=search)
+                | models.Q(warehouse__name__icontains=search)
+                | models.Q(country__name__icontains=search)
+                | models.Q(supplier__name__icontains=search)
+                | models.Q(brand_product__name__icontains=search)
+                | models.Q(egg_grade__name__icontains=search)
+                | models.Q(notes__icontains=search)
+            )
+
+        return qs.order_by("-receipt_date", "-created_at")
+
+    def create(self, request, *args, **kwargs):
+        input_serializer = OriginStockReceiptCreateSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        data = input_serializer.validated_data
+
+        try:
+            warehouse = Warehouse.objects.get(id=data["warehouse_id"])
+            country = CountryOfOrigin.objects.get(id=data["country_id"])
+            supplier = OriginSupplier.objects.select_related("country").get(id=data["supplier_id"])
+            egg_grade = OriginEggGrade.objects.get(id=data["egg_grade_id"])
+            packaging_unit = (
+                OriginPackagingUnit.objects.get(id=data["packaging_unit_id"])
+                if data.get("packaging_unit_id")
+                else None
+            )
+        except Warehouse.DoesNotExist:
+            return Response({"warehouse_id": "Selected target warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except CountryOfOrigin.DoesNotExist:
+            return Response({"country_id": "Selected country of origin not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except OriginSupplier.DoesNotExist:
+            return Response({"supplier_id": "Selected supplier not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except OriginEggGrade.DoesNotExist:
+            return Response({"egg_grade_id": "Selected egg size / grade not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except OriginPackagingUnit.DoesNotExist:
+            return Response({"packaging_unit_id": "Selected packaging unit not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        brand_product = resolve_brand_product(
+            brand_product_id=data.get("brand_product_id"),
+            product_id=data.get("product_id"),
+        )
+
+        receipt = receive_origin_stock(
+            warehouse=warehouse,
+            country=country,
+            supplier=supplier,
+            brand_product=brand_product,
+            egg_grade=egg_grade,
+            packaging_unit=packaging_unit,
+            quantity=data["quantity"],
+            unit_label=data.get("unit_label", "EGGS"),
+            eggs_per_unit=data.get("eggs_per_unit", 1),
+            receipt_date=data.get("receipt_date"),
+            expiry_date=data.get("expiry_date"),
+            batch_reference=data["batch_reference"],
+            po_invoice_reference=data.get("po_invoice_reference", ""),
+            notes=data.get("notes", ""),
+            created_by=request.user,
+            idempotency_key=data.get("idempotency_key"),
+        )
+
+        refreshed = self.get_queryset().get(pk=receipt.pk)
+        return Response(
+            OriginStockReceiptSerializer(refreshed).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    def update(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        receipt = self.get_object()
+        edit_serializer = OriginStockReceiptEditSerializer(data=request.data)
+        edit_serializer.is_valid(raise_exception=True)
+        data = edit_serializer.validated_data
+
+        try:
+            warehouse = Warehouse.objects.get(id=data["warehouse_id"]) if "warehouse_id" in data else None
+            country = CountryOfOrigin.objects.get(id=data["country_id"]) if "country_id" in data else None
+            supplier = (
+                OriginSupplier.objects.select_related("country").get(id=data["supplier_id"])
+                if "supplier_id" in data
+                else None
+            )
+            egg_grade = OriginEggGrade.objects.get(id=data["egg_grade_id"]) if "egg_grade_id" in data else None
+            packaging_unit = (
+                OriginPackagingUnit.objects.get(id=data["packaging_unit_id"])
+                if "packaging_unit_id" in data
+                else None
+            )
+        except Warehouse.DoesNotExist:
+            return Response({"warehouse_id": "Selected warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except CountryOfOrigin.DoesNotExist:
+            return Response({"country_id": "Selected country not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except OriginSupplier.DoesNotExist:
+            return Response({"supplier_id": "Selected supplier not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except OriginEggGrade.DoesNotExist:
+            return Response({"egg_grade_id": "Selected egg grade not found."}, status=status.HTTP_400_BAD_REQUEST)
+        except OriginPackagingUnit.DoesNotExist:
+            return Response({"packaging_unit_id": "Selected packaging unit not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        brand_product = None
+        if "brand_product_id" in data or "product_id" in data:
+            brand_product = resolve_brand_product(
+                brand_product_id=data.get("brand_product_id"),
+                product_id=data.get("product_id"),
+            )
+
+        expiry_arg = data["expiry_date"] if "expiry_date" in data else ...
+
+        updated_receipt, _adjustment = edit_origin_shipment(
+            receipt=receipt,
+            reason=data["reason"],
+            edited_by=request.user,
+            warehouse=warehouse,
+            country=country,
+            supplier=supplier,
+            brand_product=brand_product,
+            egg_grade=egg_grade,
+            packaging_unit=packaging_unit,
+            quantity=data.get("quantity"),
+            receipt_date=data.get("receipt_date"),
+            expiry_date=expiry_arg,
+            batch_reference=data.get("batch_reference"),
+            po_invoice_reference=data.get("po_invoice_reference"),
+            notes=data.get("notes"),
+        )
+
+        refreshed = self.get_queryset().get(pk=updated_receipt.pk)
+        return Response(OriginStockReceiptSerializer(refreshed).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        receipt = self.get_object()
+        rev_serializer = OriginStockReceiptReverseSerializer(data=request.data)
+        rev_serializer.is_valid(raise_exception=True)
+
+        updated_receipt, _adjustment = reverse_origin_shipment(
+            receipt=receipt,
+            reason=rev_serializer.validated_data["reason"],
+            reversed_by=request.user,
+        )
+        refreshed = self.get_queryset().get(pk=updated_receipt.pk)
+        return Response(OriginStockReceiptSerializer(refreshed).data, status=status.HTTP_200_OK)
+
+
+class OriginStockAdjustmentViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Read-only audit trail of all Origin Stock shipment edits, quantity corrections, and reversals.
+    """
+
+    serializer_class = OriginStockAdjustmentSerializer
+    permission_classes = [IsAuthenticated, IsOriginStockBalanceViewAllowed]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
+            return OriginStockAdjustment.objects.none()
+
+        qs = OriginStockAdjustment.objects.select_related("receipt", "adjusted_by").all()
+
+        receipt_id = self.request.query_params.get("receipt_id")
+        if receipt_id:
+            qs = qs.filter(receipt_id=receipt_id)
+
+        adj_type = self.request.query_params.get("adjustment_type")
+        if adj_type:
+            qs = qs.filter(adjustment_type=adj_type)
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(receipt__receipt_number__icontains=search)
+                | models.Q(reason__icontains=search)
+                | models.Q(receipt__batch_reference__icontains=search)
+            )
+
+        return qs.order_by("-created_at")
+
+
+class OriginStockBalanceView(APIView):
+    """
+    GET /api/v1/origin/balances/
+    Returns origin stock balances grouped by Warehouse, Country, Supplier, Brand/Product, and Egg Size/Grade,
+    showing received quantity, adjusted quantity, and current origin balance.
+    Supports filtering by warehouse_id, country_id, supplier_id, brand_product_id,
+    egg_grade_id, batch_reference, expiry_date, expiry_from, expiry_to, and include_inactive.
+    """
+
+    permission_classes = [IsAuthenticated, IsOriginStockBalanceViewAllowed]
+
+    def get(self, request):
+        warehouse_id = request.query_params.get("warehouse_id") or None
+        country_id = request.query_params.get("country_id") or None
+        supplier_id = request.query_params.get("supplier_id") or None
+        brand_product_id = request.query_params.get("brand_product_id") or None
+        egg_grade_id = request.query_params.get("egg_grade_id") or None
+        batch_reference = request.query_params.get("batch_reference") or None
+        expiry_date = request.query_params.get("expiry_date") or None
+        expiry_from = request.query_params.get("expiry_from") or None
+        expiry_to = request.query_params.get("expiry_to") or None
+        include_inactive_param = request.query_params.get("include_inactive", "true").lower()
+        include_inactive = include_inactive_param not in ("false", "0")
+
+        data = get_origin_stock_balances(
+            warehouse_id=warehouse_id,
+            country_id=country_id,
+            supplier_id=supplier_id,
+            brand_product_id=brand_product_id,
+            egg_grade_id=egg_grade_id,
+            batch_reference=batch_reference,
+            expiry_date=expiry_date,
+            expiry_from=expiry_from,
+            expiry_to=expiry_to,
+            include_inactive=include_inactive,
+        )
+        return Response(data, status=status.HTTP_200_OK)
 
 
 

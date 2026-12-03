@@ -52,9 +52,17 @@ from .models import (
     BillCategory,
     BillPayment,
     BillStatus,
+    CountryOfOrigin,
+    OriginBrandProduct,
+    OriginEggGrade,
+    OriginPackagingUnit,
+    OriginStockAdjustment,
+    OriginStockReceipt,
+    OriginSupplier,
     User,
     UserRole,
     Warehouse,
+    _normalize_name,
 )
 
 
@@ -653,7 +661,9 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "packaging_unit",
             "packaging_unit_name",
             "base_quantity",
+            "movement_date",
             "reference_number",
+            "idempotency_key",
             "notes",
             "created_by",
             "created_by_name",
@@ -772,8 +782,20 @@ class StockTransferInputSerializer(serializers.Serializer):
     batch_id = serializers.UUIDField(required=False, allow_null=True)
     quantity = serializers.IntegerField(min_value=1)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
-    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
-    notes = serializers.CharField(required=False, allow_blank=True)
+    transfer_date = serializers.DateField(required=False)
+    reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            if "date" in data and "transfer_date" not in data:
+                data["transfer_date"] = data["date"]
+            for nullable in ("batch_id", "packaging_unit_id", "idempotency_key", "transfer_date"):
+                if nullable in data and data[nullable] == "":
+                    data[nullable] = None
+        return super().to_internal_value(data)
 
 
 
@@ -1624,6 +1646,582 @@ class BillCreateInputSerializer(serializers.Serializer):
             if field in data and data[field] == "":
                 data[field] = None
         return super().to_internal_value(data)
+
+
+# ===========================================================================
+# Dynamic Country of Origin, Origin Supplier & Origin Egg Stock Serializers
+# ===========================================================================
+class CountryOfOriginSerializer(serializers.ModelSerializer):
+    """Serializer for dynamically managed Countries of Origin."""
+
+    code = serializers.CharField(required=False, allow_blank=True, max_length=16)
+    supplier_count = serializers.IntegerField(read_only=True, default=0)
+    active_supplier_count = serializers.IntegerField(read_only=True, default=0)
+    receipt_count = serializers.IntegerField(read_only=True, default=0)
+    total_eggs_received = serializers.IntegerField(read_only=True, default=0)
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CountryOfOrigin
+        fields = [
+            "id",
+            "name",
+            "code",
+            "notes",
+            "is_active",
+            "supplier_count",
+            "active_supplier_count",
+            "receipt_count",
+            "total_eggs_received",
+            "created_by_name",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ""
+
+    def validate_name(self, value):
+        clean = _normalize_name(value)
+        if not clean:
+            raise serializers.ValidationError("Country name is required.")
+        qs = CountryOfOrigin.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            if not existing.is_active:
+                raise serializers.ValidationError(
+                    f"Country '{existing.name}' already exists (currently inactive). Please reactivate it instead."
+                )
+            raise serializers.ValidationError(f"Country '{existing.name}' already exists.")
+        return clean
+
+    def validate_code(self, value):
+        clean = _normalize_name(value).upper()
+        if not clean:
+            return ""
+        qs = CountryOfOrigin.objects.filter(code__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            raise serializers.ValidationError(
+                f"Country code '{existing.code}' is already assigned to '{existing.name}'."
+            )
+        return clean
+
+
+class OriginSupplierSerializer(serializers.ModelSerializer):
+    """Serializer for Origin Suppliers linked to a Country of Origin."""
+
+    supplier_code = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    country_name = serializers.CharField(source="country.name", read_only=True)
+    country_code = serializers.CharField(source="country.code", read_only=True)
+    country_is_active = serializers.BooleanField(source="country.is_active", read_only=True)
+    receipt_count = serializers.IntegerField(read_only=True, default=0)
+    total_eggs_received = serializers.IntegerField(read_only=True, default=0)
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OriginSupplier
+        fields = [
+            "id",
+            "country",
+            "country_name",
+            "country_code",
+            "country_is_active",
+            "supplier_code",
+            "name",
+            "contact_person",
+            "phone",
+            "email",
+            "address",
+            "notes",
+            "is_active",
+            "receipt_count",
+            "total_eggs_received",
+            "created_by_name",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ""
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "country_id" in data and "country" not in data:
+            data = dict(data)
+            data["country"] = data.get("country_id")
+        return super().to_internal_value(data)
+
+    def validate_name(self, value):
+        clean = _normalize_name(value)
+        if not clean:
+            raise serializers.ValidationError("Supplier name is required.")
+        qs = OriginSupplier.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            if not existing.is_active:
+                raise serializers.ValidationError(
+                    f"Supplier '{existing.name}' already exists under {existing.country.name} "
+                    f"(currently inactive). Please reactivate it instead."
+                )
+            raise serializers.ValidationError(
+                f"Supplier '{existing.name}' already exists under {existing.country.name}."
+            )
+        return clean
+
+    def validate_supplier_code(self, value):
+        clean = _normalize_name(value).upper()
+        if not clean:
+            return ""
+        qs = OriginSupplier.objects.filter(supplier_code__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f"Supplier code '{clean}' already exists.")
+        return clean
+
+    def validate_country(self, value):
+        # Allow keeping existing country when editing an already-linked supplier,
+        # but require an active country when creating or reassigning.
+        if (not self.instance or self.instance.country_id != value.id) and not value.is_active:
+            raise serializers.ValidationError(
+                f"Country '{value.name}' is inactive. Activate the country before linking new suppliers."
+            )
+        return value
+
+
+class OriginEggGradeSerializer(serializers.ModelSerializer):
+    """Serializer for dynamically configurable Egg Sizes / Grades."""
+
+    code = serializers.CharField(required=False, allow_blank=True, max_length=30)
+    receipt_count = serializers.IntegerField(read_only=True, default=0)
+    total_eggs_received = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = OriginEggGrade
+        fields = [
+            "id",
+            "name",
+            "code",
+            "description",
+            "sort_order",
+            "is_active",
+            "receipt_count",
+            "total_eggs_received",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_name(self, value):
+        clean = _normalize_name(value)
+        if not clean:
+            raise serializers.ValidationError("Egg size / grade name is required.")
+        qs = OriginEggGrade.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            if not existing.is_active:
+                raise serializers.ValidationError(
+                    f"Egg size / grade '{existing.name}' already exists (currently inactive)."
+                )
+            raise serializers.ValidationError(f"Egg size / grade '{existing.name}' already exists.")
+        return clean
+
+    def validate_code(self, value):
+        clean = _normalize_name(value).upper()
+        if not clean:
+            return ""
+        qs = OriginEggGrade.objects.filter(code__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            raise serializers.ValidationError(
+                f"Egg size / grade code '{existing.code}' already exists."
+            )
+        return clean
+
+
+class OriginBrandProductSerializer(serializers.ModelSerializer):
+    """Serializer for configurable Egg Brands / Products available for Origin Shipments."""
+
+    code = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    catalog_product_name = serializers.CharField(source="catalog_product.name", read_only=True, default="")
+    receipt_count = serializers.IntegerField(read_only=True, default=0)
+    total_eggs_received = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = OriginBrandProduct
+        fields = [
+            "id",
+            "name",
+            "code",
+            "brand",
+            "catalog_product",
+            "catalog_product_name",
+            "description",
+            "is_active",
+            "receipt_count",
+            "total_eggs_received",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_name(self, value):
+        clean = _normalize_name(value)
+        if not clean:
+            raise serializers.ValidationError("Egg brand / product name is required.")
+        qs = OriginBrandProduct.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            if not existing.is_active:
+                raise serializers.ValidationError(
+                    f"Egg brand / product '{existing.name}' already exists (currently inactive)."
+                )
+            raise serializers.ValidationError(
+                f"Egg brand / product '{existing.name}' already exists."
+            )
+        return clean
+
+    def validate_code(self, value):
+        clean = _normalize_name(value).upper()
+        if not clean:
+            return ""
+        qs = OriginBrandProduct.objects.filter(code__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            raise serializers.ValidationError(
+                f"Brand / product code '{existing.code}' already exists."
+            )
+        return clean
+
+
+class OriginPackagingUnitSerializer(serializers.ModelSerializer):
+    """Serializer for configurable Origin Packaging Units (PIECE, BOX, TRAY, CARTON, etc.)."""
+
+    receipt_count = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = OriginPackagingUnit
+        fields = [
+            "id",
+            "name",
+            "eggs_per_unit",
+            "description",
+            "sort_order",
+            "is_active",
+            "receipt_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_name(self, value):
+        clean = _normalize_name(value).upper()
+        if not clean:
+            raise serializers.ValidationError("Packaging unit name is required.")
+        qs = OriginPackagingUnit.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            if not existing.is_active:
+                raise serializers.ValidationError(
+                    f"Packaging unit '{existing.name}' already exists (currently inactive)."
+                )
+            raise serializers.ValidationError(f"Packaging unit '{existing.name}' already exists.")
+        return clean
+
+    def validate_eggs_per_unit(self, value):
+        if value is None or int(value) <= 0:
+            raise serializers.ValidationError("Eggs per unit must be greater than zero.")
+        return int(value)
+
+
+class OriginStockAdjustmentSerializer(serializers.ModelSerializer):
+    """Read serializer for auditable shipment edit, correction & reversal entries."""
+
+    receipt_number = serializers.CharField(source="receipt.receipt_number", read_only=True)
+    adjustment_type_display = serializers.CharField(
+        source="get_adjustment_type_display", read_only=True
+    )
+    adjusted_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OriginStockAdjustment
+        fields = [
+            "id",
+            "receipt",
+            "receipt_number",
+            "adjustment_type",
+            "adjustment_type_display",
+            "previous_quantity",
+            "new_quantity",
+            "delta_quantity",
+            "previous_display",
+            "new_display",
+            "reason",
+            "changes_summary",
+            "adjusted_by",
+            "adjusted_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_adjusted_by_name(self, obj) -> str:
+        if obj.adjusted_by:
+            return obj.adjusted_by.get_full_name() or obj.adjusted_by.email
+        return ""
+
+
+class OriginStockReceiptSerializer(serializers.ModelSerializer):
+    """Read serializer for Origin Stock Shipments (preserving received, adjusted & current balances)."""
+
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True, default="")
+    warehouse_is_active = serializers.BooleanField(
+        source="warehouse.is_active", read_only=True, default=True
+    )
+    country_name = serializers.CharField(source="country.name", read_only=True)
+    country_code = serializers.CharField(source="country.code", read_only=True)
+    country_is_active = serializers.BooleanField(source="country.is_active", read_only=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    supplier_code = serializers.CharField(source="supplier.supplier_code", read_only=True)
+    supplier_is_active = serializers.BooleanField(source="supplier.is_active", read_only=True)
+    brand_product_name = serializers.CharField(
+        source="brand_product.name", read_only=True, default=""
+    )
+    brand_product_code = serializers.CharField(
+        source="brand_product.code", read_only=True, default=""
+    )
+    brand_product_brand = serializers.CharField(
+        source="brand_product.brand", read_only=True, default=""
+    )
+    brand_product_is_active = serializers.BooleanField(
+        source="brand_product.is_active", read_only=True, default=True
+    )
+    egg_grade_name = serializers.CharField(source="egg_grade.name", read_only=True)
+    egg_grade_code = serializers.CharField(source="egg_grade.code", read_only=True)
+    egg_grade_is_active = serializers.BooleanField(source="egg_grade.is_active", read_only=True)
+    packaging_unit_name = serializers.CharField(
+        source="packaging_unit.name", read_only=True, default=""
+    )
+    current_eggs = serializers.IntegerField(read_only=True)
+    created_by_name = serializers.SerializerMethodField()
+    reversed_by_name = serializers.SerializerMethodField()
+    adjustments = OriginStockAdjustmentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = OriginStockReceipt
+        fields = [
+            "id",
+            "receipt_number",
+            "warehouse",
+            "warehouse_name",
+            "warehouse_is_active",
+            "country",
+            "country_name",
+            "country_code",
+            "country_is_active",
+            "supplier",
+            "supplier_name",
+            "supplier_code",
+            "supplier_is_active",
+            "brand_product",
+            "brand_product_name",
+            "brand_product_code",
+            "brand_product_brand",
+            "brand_product_is_active",
+            "egg_grade",
+            "egg_grade_name",
+            "egg_grade_code",
+            "egg_grade_is_active",
+            "packaging_unit",
+            "packaging_unit_name",
+            "quantity",
+            "unit_label",
+            "eggs_per_unit",
+            "base_quantity",
+            "adjusted_eggs",
+            "current_eggs",
+            "current_unit_quantity",
+            "current_unit_label",
+            "current_eggs_per_unit",
+            "receipt_date",
+            "expiry_date",
+            "batch_reference",
+            "po_invoice_reference",
+            "notes",
+            "is_reversed",
+            "reversed_by",
+            "reversed_by_name",
+            "reversed_at",
+            "created_by",
+            "created_by_name",
+            "created_at",
+            "updated_at",
+            "adjustments",
+        ]
+        read_only_fields = fields
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ""
+
+    def get_reversed_by_name(self, obj) -> str:
+        if obj.reversed_by:
+            return obj.reversed_by.get_full_name() or obj.reversed_by.email
+        return ""
+
+
+class OriginStockReceiptCreateSerializer(serializers.Serializer):
+    """Input serializer for recording a new Origin Stock Shipment."""
+
+    warehouse_id = serializers.UUIDField()
+    country_id = serializers.UUIDField()
+    supplier_id = serializers.UUIDField()
+    brand_product_id = serializers.UUIDField(required=False, allow_null=True)
+    product_id = serializers.UUIDField(required=False, allow_null=True)
+    egg_grade_id = serializers.UUIDField()
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    unit_label = serializers.CharField(required=False, default="EGGS", max_length=30)
+    eggs_per_unit = serializers.IntegerField(required=False, default=1, min_value=1)
+    receipt_date = serializers.DateField(required=False)
+    expiry_date = serializers.DateField(required=False, allow_null=True)
+    batch_reference = serializers.CharField(max_length=120)
+    po_invoice_reference = serializers.CharField(required=False, allow_blank=True, default="", max_length=120)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=100)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            if "warehouse" in data and "warehouse_id" not in data:
+                data["warehouse_id"] = data["warehouse"]
+            if "country" in data and "country_id" not in data:
+                data["country_id"] = data["country"]
+            if "supplier" in data and "supplier_id" not in data:
+                data["supplier_id"] = data["supplier"]
+            if "brand_product" in data and "brand_product_id" not in data:
+                data["brand_product_id"] = data["brand_product"]
+            if "egg_grade" in data and "egg_grade_id" not in data:
+                data["egg_grade_id"] = data["egg_grade"]
+            if "egg_size_id" in data and "egg_grade_id" not in data:
+                data["egg_grade_id"] = data["egg_size_id"]
+            if "packaging_unit" in data and "packaging_unit_id" not in data:
+                data["packaging_unit_id"] = data["packaging_unit"]
+            if "received_date" in data and "receipt_date" not in data:
+                data["receipt_date"] = data["received_date"]
+            if "date" in data and "receipt_date" not in data:
+                data["receipt_date"] = data["date"]
+            if "batch_number" in data and "batch_reference" not in data:
+                data["batch_reference"] = data["batch_number"]
+            if "reference_number" in data and "po_invoice_reference" not in data:
+                data["po_invoice_reference"] = data["reference_number"]
+            for nullable_field in ("expiry_date", "brand_product_id", "product_id", "packaging_unit_id", "idempotency_key"):
+                if nullable_field in data and data[nullable_field] == "":
+                    data[nullable_field] = None
+        return super().to_internal_value(data)
+
+    def validate_batch_reference(self, value):
+        clean = _normalize_name(value)
+        if not clean:
+            raise serializers.ValidationError("Batch number is required.")
+        return clean
+
+    def validate(self, attrs):
+        if not attrs.get("brand_product_id") and not attrs.get("product_id"):
+            raise serializers.ValidationError(
+                {"brand_product_id": "Egg brand / product is required."}
+            )
+        return attrs
+
+
+class OriginStockReceiptEditSerializer(serializers.Serializer):
+    """Input serializer for OWNER/MANAGER auditable shipment editing."""
+
+    warehouse_id = serializers.UUIDField(required=False)
+    country_id = serializers.UUIDField(required=False)
+    supplier_id = serializers.UUIDField(required=False)
+    brand_product_id = serializers.UUIDField(required=False)
+    product_id = serializers.UUIDField(required=False)
+    egg_grade_id = serializers.UUIDField(required=False)
+    packaging_unit_id = serializers.UUIDField(required=False)
+    quantity = serializers.IntegerField(required=False, min_value=1)
+    receipt_date = serializers.DateField(required=False)
+    expiry_date = serializers.DateField(required=False, allow_null=True)
+    batch_reference = serializers.CharField(required=False, max_length=120)
+    po_invoice_reference = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    reason = serializers.CharField(required=True, allow_blank=False)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            if "warehouse" in data and "warehouse_id" not in data:
+                data["warehouse_id"] = data["warehouse"]
+            if "country" in data and "country_id" not in data:
+                data["country_id"] = data["country"]
+            if "supplier" in data and "supplier_id" not in data:
+                data["supplier_id"] = data["supplier"]
+            if "brand_product" in data and "brand_product_id" not in data:
+                data["brand_product_id"] = data["brand_product"]
+            if "egg_grade" in data and "egg_grade_id" not in data:
+                data["egg_grade_id"] = data["egg_grade"]
+            if "packaging_unit" in data and "packaging_unit_id" not in data:
+                data["packaging_unit_id"] = data["packaging_unit"]
+            if "received_date" in data and "receipt_date" not in data:
+                data["receipt_date"] = data["received_date"]
+            if "batch_number" in data and "batch_reference" not in data:
+                data["batch_reference"] = data["batch_number"]
+            if "reference_number" in data and "po_invoice_reference" not in data:
+                data["po_invoice_reference"] = data["reference_number"]
+            if "expiry_date" in data and data["expiry_date"] == "":
+                data["expiry_date"] = None
+        return super().to_internal_value(data)
+
+    def validate_reason(self, value):
+        clean = (value or "").strip()
+        if not clean:
+            raise serializers.ValidationError("A reason is required for editing a shipment.")
+        return clean
+
+    def validate_batch_reference(self, value):
+        clean = _normalize_name(value)
+        if not clean:
+            raise serializers.ValidationError("Batch number cannot be blank.")
+        return clean
+
+
+class OriginStockReceiptReverseSerializer(serializers.Serializer):
+    """Input serializer for OWNER/MANAGER shipment reversal."""
+
+    reason = serializers.CharField(required=True, allow_blank=False)
+
+    def validate_reason(self, value):
+        clean = (value or "").strip()
+        if not clean:
+            raise serializers.ValidationError("A reason is required to reverse a shipment.")
+        return clean
 
 
 
