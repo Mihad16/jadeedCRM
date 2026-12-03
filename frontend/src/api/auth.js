@@ -45,9 +45,16 @@ export const authApi = {
   /**
    * List users (accessible to OWNER and MANAGER).
    */
-  async listUsers() {
-    const response = await api.get('/users/')
+  async listUsers(params = {}) {
+    const response = await api.get('/users/', { params })
     return response.data
+  },
+
+  /**
+   * Alias for listUsers for consistent API conventions across views.
+   */
+  async getUsers(params = {}) {
+    return this.listUsers(params)
   },
 
   /**

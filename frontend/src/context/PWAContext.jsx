@@ -162,10 +162,21 @@ export function PWAProvider({ children }) {
   )
 }
 
+const DEFAULT_PWA_CONTEXT = {
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  isInstallable: false,
+  isInstalled: false,
+  installApp: async () => {},
+  isInstallModalOpen: false,
+  setIsInstallModalOpen: () => {},
+  updateAvailable: false,
+  applyUpdate: () => {},
+}
+
 export function usePWA() {
   const context = useContext(PWAContext)
   if (!context) {
-    throw new Error('usePWA must be used within a PWAProvider')
+    return DEFAULT_PWA_CONTEXT
   }
   return context
 }

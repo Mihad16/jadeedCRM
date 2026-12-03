@@ -72,7 +72,7 @@ export default function ReturnsAndDamagePage() {
       setPackagingUnits(unitList)
 
       if (!isSalesman) {
-        const usersResp = await authApi.getUsers()
+        const usersResp = await authApi.listUsers()
         const salesStaff = (usersResp.results || usersResp).filter((u) => u.role === 'SALESMAN' && u.is_active)
         setSalesmen(salesStaff)
       }

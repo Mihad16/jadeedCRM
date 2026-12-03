@@ -86,15 +86,19 @@ export default function SalesmanInventoryPage() {
       if (isSalesman) {
         setSelectedSalesmanId(String(user.id))
       } else {
-        const usersResp = await authApi.getUsers()
+        const usersResp = await authApi.listUsers()
         const salesStaff = (usersResp.results || usersResp).filter((u) => u.role === 'SALESMAN' && u.is_active)
         setSalesmen(salesStaff)
         if (salesStaff.length > 0 && !selectedSalesmanId) {
           setSelectedSalesmanId(String(salesStaff[0].id))
         }
       }
-    } catch {
-      setErrorMessage('Failed to load initial salesman distribution dependencies.')
+    } catch (err) {
+      setErrorMessage(
+        err.response?.data?.detail ||
+        err.message ||
+        'Failed to load initial salesman distribution dependencies.'
+      )
     }
   }, [isSalesman, user, selectedSalesmanId])
 

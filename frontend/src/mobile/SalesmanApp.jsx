@@ -9,6 +9,8 @@
  */
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from '../context/AuthContext'
+import { PWAProvider } from '../context/PWAContext'
+import OfflineBanner from '../components/pwa/OfflineBanner'
 import SalesmanLayout from './components/SalesmanLayout'
 import Login from '../pages/Login'
 
@@ -86,9 +88,11 @@ function SalesmanGuard({ children }) {
 
 export default function SalesmanApp() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
+    <PWAProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <OfflineBanner />
+          <Routes>
           {/* Public Login Route */}
           <Route path="/login" element={<Login />} />
 
@@ -139,5 +143,6 @@ export default function SalesmanApp() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
-  )
+  </PWAProvider>
+)
 }
