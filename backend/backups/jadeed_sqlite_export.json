@@ -1,0 +1,1857 @@
+[
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$KX2xoEexx1J11GFMHNwfg7$VYPVlAICyydIQ9nBF15V6xtZhJEQHFqyb04pHA5/E6k=",
+    "last_login": "2026-11-18T23:15:02.422Z",
+    "is_superuser": true,
+    "email": "owner@jadeed.ae",
+    "first_name": "Hamad",
+    "last_name": "Al Nuaimi",
+    "role": "OWNER",
+    "phone_number": "+971501110001",
+    "is_staff": true,
+    "is_active": true,
+    "date_joined": "2026-11-04T18:26:18.949Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$7oZ2ZcG77wrTNYjbexKiKm$NJ+6zZH/vFxnwWlm8qdjRONjCx4r5ZvkNX3Erfq1ubQ=",
+    "last_login": "2026-11-19T00:11:14.054Z",
+    "is_superuser": false,
+    "email": "manager@jadeed.ae",
+    "first_name": "Sultan",
+    "last_name": "Al Shamsi",
+    "role": "MANAGER",
+    "phone_number": "+971502220002",
+    "is_staff": true,
+    "is_active": true,
+    "date_joined": "2026-11-04T18:26:20.088Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$nxlK0Dl6RpzezLP8fN1XYy$B9D8aQtFmZ7c7NRExxd1shiDyZGnBbte6dJUR0GFCxw=",
+    "last_login": "2026-11-19T00:11:14.116Z",
+    "is_superuser": false,
+    "email": "warehouse@jadeed.ae",
+    "first_name": "Bilal",
+    "last_name": "Ahmed",
+    "role": "WAREHOUSE",
+    "phone_number": "+971504440004",
+    "is_staff": false,
+    "is_active": true,
+    "date_joined": "2026-11-04T18:26:22.596Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$8MXokp4tqnCOBqOepLjkkV$uEDZwBoPX8o+7m9D/WPJ4bviujG1lkqbaLwtPE7AJX4=",
+    "last_login": "2026-11-19T00:11:13.535Z",
+    "is_superuser": true,
+    "email": "mihadbornio@me.com",
+    "first_name": "",
+    "last_name": "",
+    "role": "OWNER",
+    "phone_number": "",
+    "is_staff": true,
+    "is_active": true,
+    "date_joined": "2026-11-04T18:28:46.029Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$83Kh5kdKJ3O6MRqYlpA6xZ$/MPFw48Ioffzgreu2u8JM57EeR5EJt7LPYNHoqpvV/U=",
+    "last_login": null,
+    "is_superuser": false,
+    "email": "noafal@jadeed.ae",
+    "first_name": "ahmad",
+    "last_name": "noufal",
+    "role": "SALESMAN",
+    "phone_number": "505000123",
+    "is_staff": false,
+    "is_active": true,
+    "date_joined": "2026-11-19T00:21:43.917Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$ICw512hDejulHYshwh1bNt$MatVeh6tyQwwv3bZHlmkmzZCYPGF4FsQ/FIQpNzCgOU=",
+    "last_login": null,
+    "is_superuser": false,
+    "email": "nafith@jadeed.ae",
+    "first_name": "nafith",
+    "last_name": "napi",
+    "role": "ACCOUNTANT",
+    "phone_number": "971 67392042343134",
+    "is_staff": false,
+    "is_active": true,
+    "date_joined": "2026-11-19T19:21:19.377Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.user",
+  "fields": {
+    "password": "pbkdf2_sha256$1500000$ppF8fB2tL5ZEZvU9DfPdOI$+Xhe0rD4N5DGUg5Lhi8HUUIba1hb+JSOQFYwP5hdkes=",
+    "last_login": null,
+    "is_superuser": false,
+    "email": "mihad@jadeed.ae",
+    "first_name": "Mihad",
+    "last_name": "Bornio",
+    "role": "SALESMAN",
+    "phone_number": "0505551237",
+    "is_staff": false,
+    "is_active": true,
+    "date_joined": "2026-11-29T03:41:34.168Z",
+    "groups": [],
+    "user_permissions": []
+  }
+},
+{
+  "model": "api.customer",
+  "pk": "11d02c86-8f36-4660-abb1-8fabc02c4d62",
+  "fields": {
+    "customer_code": "96",
+    "name": "Mihad madina",
+    "contact_person": "Manger",
+    "phone": "007533",
+    "email": "",
+    "trn": "",
+    "address": "Ajman",
+    "area": "Ajman",
+    "customer_type": "SHOP",
+    "credit_limit": "0.00",
+    "assigned_salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "is_active": true,
+    "created_at": "2026-11-29T04:04:03.675Z",
+    "updated_at": "2026-11-29T04:04:03.675Z"
+  }
+},
+{
+  "model": "api.customer",
+  "pk": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+  "fields": {
+    "customer_code": "1234567123456",
+    "name": "Al Madina",
+    "contact_person": "manager",
+    "phone": "123456789",
+    "email": "",
+    "trn": "",
+    "address": "dubai",
+    "area": "deira",
+    "customer_type": "SUPERMARKET",
+    "credit_limit": "0.00",
+    "assigned_salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "is_active": true,
+    "created_at": "2026-11-19T00:22:49.532Z",
+    "updated_at": "2026-11-19T00:24:20.618Z"
+  }
+},
+{
+  "model": "api.customer",
+  "pk": "c7f212d0-fe45-4bf8-937e-d6b717c2ab99",
+  "fields": {
+    "customer_code": "98765",
+    "name": "day to day",
+    "contact_person": "",
+    "phone": "123456789",
+    "email": "",
+    "trn": "",
+    "address": "",
+    "area": "duabi",
+    "customer_type": "SUPERMARKET",
+    "credit_limit": "0.00",
+    "assigned_salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "is_active": true,
+    "created_at": "2026-11-19T00:24:51.243Z",
+    "updated_at": "2026-11-19T00:24:51.243Z"
+  }
+},
+{
+  "model": "api.supplier",
+  "pk": "5487de52-09af-4fee-acd6-f6f3c27e5f8e",
+  "fields": {
+    "supplier_code": "56",
+    "name": "madin",
+    "contact_person": "manmager",
+    "phone": "9876545",
+    "email": "aboobackermihad@gmail.com",
+    "trn": "76545678987654",
+    "address": "",
+    "city": "dubi",
+    "state": "",
+    "country": "United Arab Emirates",
+    "postcode": "",
+    "supplier_type": "CREDIT",
+    "credit_limit": "0.00",
+    "opening_balance": "0.00",
+    "is_active": true,
+    "created_at": "2026-12-04T12:47:39.853Z",
+    "updated_at": "2026-12-04T12:47:39.853Z"
+  }
+},
+{
+  "model": "api.supplier",
+  "pk": "6e155c85-3c8f-4acb-933f-0810310a3d6d",
+  "fields": {
+    "supplier_code": "678976",
+    "name": "seha",
+    "contact_person": "manger",
+    "phone": "2345876543",
+    "email": "seha@gmail.com",
+    "trn": "87654312345",
+    "address": "",
+    "city": "Dubai",
+    "state": "Dubai",
+    "country": "United Arab Emirates",
+    "postcode": "98767",
+    "supplier_type": "CASH",
+    "credit_limit": "0.00",
+    "opening_balance": "0.00",
+    "is_active": true,
+    "created_at": "2026-11-19T01:05:53.833Z",
+    "updated_at": "2026-11-19T01:05:53.833Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "12cb2509-ea68-4ea5-8b8b-ec89ae1ea185",
+  "fields": {
+    "product_code": "QUL-18X24",
+    "name": "Quil 18×24",
+    "egg_type": "OTHER",
+    "size": "SMALL",
+    "brand": "Quil",
+    "description": "Quil specialty eggs, packed in 18 retail boxes of 24 eggs (432 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.841Z",
+    "updated_at": "2026-11-19T00:21:33.841Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "2448aea3-cec2-4270-a932-e249f409a1b1",
+  "fields": {
+    "product_code": "AAJ-15X24",
+    "name": "Al Ain Jazeera 15×24",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Al Ain Jazeera",
+    "description": "Al Ain Jazeera fresh white table eggs, packed in 15 retail packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.822Z",
+    "updated_at": "2026-11-19T00:21:33.822Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "3b663caf-9523-47c6-9d97-87aa306bf8e6",
+  "fields": {
+    "product_code": "JAD-15X24",
+    "name": "Jadeed 15×24",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Jadeed",
+    "description": "Jadeed premium fresh table eggs, packed in 15 packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.832Z",
+    "updated_at": "2026-11-19T00:21:33.832Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "5576add6-a6ed-4b60-96e3-565502c8e5e0",
+  "fields": {
+    "product_code": "JAD-30X12",
+    "name": "Jadeed 30×12",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Jadeed",
+    "description": "Jadeed premium fresh table eggs, packed in 30 dozen boxes of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.834Z",
+    "updated_at": "2026-11-19T00:21:33.834Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "6d34f9d0-fa01-4bba-b79b-4c0c0007158e",
+  "fields": {
+    "product_code": "ZAK-30X12",
+    "name": "Zahr Al Khaleej 30×12",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Zahr Al Khaleej",
+    "description": "Zahr Al Khaleej fresh table eggs, packed in 30 dozen cartons of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.844Z",
+    "updated_at": "2026-11-19T00:21:33.844Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "86716156-0220-4636-9030-d3dc996a0b07",
+  "fields": {
+    "product_code": "AAJ-30X12",
+    "name": "Al Ain Jazeera 30×12",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Al Ain Jazeera",
+    "description": "Al Ain Jazeera fresh white table eggs, packed in 30 dozen packs of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.826Z",
+    "updated_at": "2026-11-19T00:21:33.826Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "8bf009cc-841a-41e0-b2f5-ba0911081ce7",
+  "fields": {
+    "product_code": "AAJ-6X60",
+    "name": "Al Ain Jazeera 6×60",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Al Ain Jazeera",
+    "description": "Al Ain Jazeera fresh white table eggs, packed in 6 boxes of 60 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.817Z",
+    "updated_at": "2026-11-19T00:21:33.817Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "92498649-f06c-46ea-91a7-91b99cabf24c",
+  "fields": {
+    "product_code": "ZAK-6X60",
+    "name": "Zahr Al Khaleej 6×60",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Zahr Al Khaleej",
+    "description": "Zahr Al Khaleej fresh table eggs, packed in 6 trays of 60 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.849Z",
+    "updated_at": "2026-11-19T00:21:33.849Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "a08ad41d-26ac-46a6-a76f-b6e4c7eabc23",
+  "fields": {
+    "product_code": "SS-6X60",
+    "name": "Super Six 6×60",
+    "egg_type": "WHITE",
+    "size": "LARGE",
+    "brand": "Super Six",
+    "description": "Super Six large commercial table eggs, packed in 6 flats of 60 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.836Z",
+    "updated_at": "2026-11-19T00:21:33.836Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "bb1c3831-73a7-4269-b30d-71757824f8e3",
+  "fields": {
+    "product_code": "JAD-6X6",
+    "name": "Jadeed 6×6",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Jadeed",
+    "description": "Jadeed premium fresh eggs, compact retail pack of 6 boxes of 6 eggs (36 eggs total).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.830Z",
+    "updated_at": "2026-11-19T00:21:33.830Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "c2a333ff-45e7-4c72-8094-83ee2494d541",
+  "fields": {
+    "product_code": "ZAK-15X24",
+    "name": "Zahr Al Khaleej 15×24",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Zahr Al Khaleej",
+    "description": "Zahr Al Khaleej fresh table eggs, packed in 15 retail packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.847Z",
+    "updated_at": "2026-11-19T00:21:33.847Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "e8818c54-e112-41d0-88de-d388721a3578",
+  "fields": {
+    "product_code": "XL-15X24",
+    "name": "Extra Large 15×24",
+    "egg_type": "WHITE",
+    "size": "EXTRA_LARGE",
+    "brand": "Extra Large",
+    "description": "Extra Large premium graded fresh table eggs, 15 packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.838Z",
+    "updated_at": "2026-11-19T00:21:33.838Z"
+  }
+},
+{
+  "model": "api.product",
+  "pk": "ea0408a2-7c02-48b3-a037-76440d8d3815",
+  "fields": {
+    "product_code": "MNH-30X12",
+    "name": "Manhar 30×12",
+    "egg_type": "WHITE",
+    "size": "MEDIUM",
+    "brand": "Manhar",
+    "description": "Manhar fresh farm eggs, packed in 30 dozen boxes of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_at": "2026-11-19T00:21:33.840Z",
+    "updated_at": "2026-11-19T00:21:33.840Z"
+  }
+},
+{
+  "model": "api.packagingunit",
+  "pk": "4f143fed-0d7b-4cae-967a-7eaa608b1b17",
+  "fields": {
+    "name": "PIECE",
+    "eggs_per_unit": 1,
+    "is_active": true
+  }
+},
+{
+  "model": "api.packagingunit",
+  "pk": "68e626a1-8554-4211-b9f7-0c37a3e3abcd",
+  "fields": {
+    "name": "CARTON",
+    "eggs_per_unit": 360,
+    "is_active": true
+  }
+},
+{
+  "model": "api.packagingunit",
+  "pk": "6bf342e8-e1fd-46e0-9fe7-6bf02cad41dd",
+  "fields": {
+    "name": "BOX",
+    "eggs_per_unit": 12,
+    "is_active": true
+  }
+},
+{
+  "model": "api.packagingunit",
+  "pk": "e674f360-28c8-4794-a04b-e60936a049c4",
+  "fields": {
+    "name": "TRAY",
+    "eggs_per_unit": 30,
+    "is_active": true
+  }
+},
+{
+  "model": "api.warehouse",
+  "pk": "e8746873-7d4a-455a-8eab-0c3fa0119e3c",
+  "fields": {
+    "name": "Jadeed al jazeera",
+    "location": "Al jurf 1 Ajman UAE",
+    "is_active": true,
+    "created_at": "2026-11-19T01:03:05.290Z",
+    "updated_at": "2026-11-19T01:03:05.290Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "12941a3a-e2ca-4fe6-b98f-8c9f4b2a9410",
+  "fields": {
+    "name": "Warehouse: Jadeed al jazeera",
+    "location_type": "WAREHOUSE",
+    "warehouse": "e8746873-7d4a-455a-8eab-0c3fa0119e3c",
+    "salesman": null,
+    "is_active": true,
+    "created_at": "2026-11-19T01:03:05.292Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "2a71b41f-6981-4b9c-bf7c-0170497693fd",
+  "fields": {
+    "name": "Customer: Al Madina",
+    "location_type": "CUSTOMER",
+    "warehouse": null,
+    "salesman": null,
+    "is_active": true,
+    "created_at": "2026-11-19T01:31:06.498Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "2d91bcd9-a35f-402b-b817-cff7ae15e816",
+  "fields": {
+    "name": "Van: Mihad Bornio",
+    "location_type": "SALESMAN",
+    "warehouse": null,
+    "salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "is_active": true,
+    "created_at": "2026-11-29T03:42:09.122Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "785addbf-6c36-4d89-9932-7a43753f95e9",
+  "fields": {
+    "name": "Van: ahmad noufal",
+    "location_type": "SALESMAN",
+    "warehouse": null,
+    "salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "is_active": true,
+    "created_at": "2026-11-19T00:25:34.692Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "79b0827e-ea12-4f96-8869-fcf3385ede30",
+  "fields": {
+    "name": "External Suppliers / Adjustments",
+    "location_type": "EXTERNAL",
+    "warehouse": null,
+    "salesman": null,
+    "is_active": true,
+    "created_at": "2026-11-19T01:22:54.292Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "a5afce01-5685-44d1-aeb7-6dfc6b55c010",
+  "fields": {
+    "name": "Customer: Mihad madina",
+    "location_type": "CUSTOMER",
+    "warehouse": null,
+    "salesman": null,
+    "is_active": true,
+    "created_at": "2026-12-03T19:27:50.192Z"
+  }
+},
+{
+  "model": "api.stocklocation",
+  "pk": "b5f2d73c-906e-47fe-9a64-50263e59407e",
+  "fields": {
+    "name": "Damaged / Quarantine Stock",
+    "location_type": "DAMAGED",
+    "warehouse": null,
+    "salesman": null,
+    "is_active": true,
+    "created_at": "2026-11-18T23:28:40.732Z"
+  }
+},
+{
+  "model": "api.stockbatch",
+  "pk": "1a14d1ef-77a9-40f9-ba60-5dc55f638dca",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "warehouse": "e8746873-7d4a-455a-8eab-0c3fa0119e3c",
+    "batch_number": "BATCH-261119-2292",
+    "received_date": "2026-11-19",
+    "expiry_date": "2026-12-10",
+    "notes": "",
+    "created_at": "2026-11-19T01:22:54.286Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "1983ecf1-5699-4620-8df4-1b125c00f60f",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "2d91bcd9-a35f-402b-b817-cff7ae15e816",
+    "destination_location": "2a71b41f-6981-4b9c-bf7c-0170497693fd",
+    "movement_type": "SALE",
+    "quantity": 1,
+    "packaging_unit": "4f143fed-0d7b-4cae-967a-7eaa608b1b17",
+    "base_quantity": 1,
+    "movement_date": "2026-12-04",
+    "reference_number": "MINV-10056789098765432345",
+    "idempotency_key": null,
+    "notes": "Manual Invoice 10056789098765432345 (eoor)",
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-04T08:35:49.516Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "37f0895f-20e4-4cc2-95ed-e939d3fe0dde",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "2d91bcd9-a35f-402b-b817-cff7ae15e816",
+    "destination_location": "a5afce01-5685-44d1-aeb7-6dfc6b55c010",
+    "movement_type": "SALE",
+    "quantity": 2,
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "base_quantity": 60,
+    "movement_date": "2026-12-03",
+    "reference_number": "DIR-SO-20261203-0001",
+    "idempotency_key": null,
+    "notes": "Direct Sale to Mihad madina",
+    "created_by": [
+      "mihad@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:27:50.203Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "49053f20-37e2-460e-a804-8cab2372840c",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "2d91bcd9-a35f-402b-b817-cff7ae15e816",
+    "destination_location": "a5afce01-5685-44d1-aeb7-6dfc6b55c010",
+    "movement_type": "SALE",
+    "quantity": 1,
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "base_quantity": 30,
+    "movement_date": "2026-12-03",
+    "reference_number": "DIR-SO-20261203-0002",
+    "idempotency_key": null,
+    "notes": "Direct Sale to Mihad madina",
+    "created_by": [
+      "mihad@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:32:45.761Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "9e968313-5b48-4083-8f3a-9c7bc4f27cfd",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "12941a3a-e2ca-4fe6-b98f-8c9f4b2a9410",
+    "destination_location": "2d91bcd9-a35f-402b-b817-cff7ae15e816",
+    "movement_type": "TRANSFER",
+    "quantity": 10,
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "base_quantity": 300,
+    "movement_date": "2026-12-03",
+    "reference_number": "DISPATCH-261203",
+    "idempotency_key": "3da68de3-0b5e-439e-9bd5-cce8db8128d2",
+    "notes": "",
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:26:18.958Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "db7b0c3b-1564-4f82-9cde-25740ddc3912",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "12941a3a-e2ca-4fe6-b98f-8c9f4b2a9410",
+    "destination_location": "785addbf-6c36-4d89-9932-7a43753f95e9",
+    "movement_type": "TRANSFER",
+    "quantity": 10,
+    "packaging_unit": "68e626a1-8554-4211-b9f7-0c37a3e3abcd",
+    "base_quantity": 3600,
+    "movement_date": "2026-12-03",
+    "reference_number": "TRF-261119-688",
+    "idempotency_key": null,
+    "notes": "morning",
+    "created_by": [
+      "warehouse@jadeed.ae"
+    ],
+    "created_at": "2026-11-19T01:23:17.384Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "f3d6b3fa-a760-4c3a-aaeb-0324ea1abc30",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "785addbf-6c36-4d89-9932-7a43753f95e9",
+    "destination_location": "2a71b41f-6981-4b9c-bf7c-0170497693fd",
+    "movement_type": "SALE",
+    "quantity": 21,
+    "packaging_unit": null,
+    "base_quantity": 21,
+    "movement_date": "2026-12-03",
+    "reference_number": "DIR-SO-20261119-0003",
+    "idempotency_key": null,
+    "notes": "Direct Sale to Al Madina",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "created_at": "2026-11-19T04:47:46.574Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "f5b79130-14d6-4cdd-baec-efa1be638021",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "785addbf-6c36-4d89-9932-7a43753f95e9",
+    "destination_location": "2a71b41f-6981-4b9c-bf7c-0170497693fd",
+    "movement_type": "SALE",
+    "quantity": 1,
+    "packaging_unit": null,
+    "base_quantity": 1,
+    "movement_date": "2026-12-03",
+    "reference_number": "DIR-SO-20261119-0001",
+    "idempotency_key": null,
+    "notes": "Direct Sale to Al Madina",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "created_at": "2026-11-19T01:31:06.522Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "f645c603-c70c-4d61-a959-4843665265c4",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": "1a14d1ef-77a9-40f9-ba60-5dc55f638dca",
+    "source_location": "79b0827e-ea12-4f96-8869-fcf3385ede30",
+    "destination_location": "12941a3a-e2ca-4fe6-b98f-8c9f4b2a9410",
+    "movement_type": "RECEIPT",
+    "quantity": 50,
+    "packaging_unit": "68e626a1-8554-4211-b9f7-0c37a3e3abcd",
+    "base_quantity": 18000,
+    "movement_date": "2026-12-03",
+    "reference_number": "4354",
+    "idempotency_key": null,
+    "notes": "",
+    "created_by": [
+      "warehouse@jadeed.ae"
+    ],
+    "created_at": "2026-11-19T01:22:54.299Z"
+  }
+},
+{
+  "model": "api.stockmovement",
+  "pk": "fdb303e4-86a2-4713-8821-0e854469293d",
+  "fields": {
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "batch": null,
+    "source_location": "12941a3a-e2ca-4fe6-b98f-8c9f4b2a9410",
+    "destination_location": "79b0827e-ea12-4f96-8869-fcf3385ede30",
+    "movement_type": "ADJUSTMENT",
+    "quantity": 470,
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "base_quantity": 14100,
+    "movement_date": "2026-12-03",
+    "reference_number": "ADJ-RECON-179632",
+    "idempotency_key": null,
+    "notes": "[Physical Count Reconciliation] System: 480 Tray (14400 eggs) -> Actual: 10 Tray (300 eggs) | Diff: -470 Tray (-14100 eggs) | Reason: Physical Cycle Count Discrepancy. [Key: RECON-1796325893968-DSK94W]",
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:24:54.004Z"
+  }
+},
+{
+  "model": "api.salesorder",
+  "pk": "3f0a5065-3c05-4869-ade8-4f2dcd4135f7",
+  "fields": {
+    "order_number": "SO-20261203-0002",
+    "customer": "11d02c86-8f36-4660-abb1-8fabc02c4d62",
+    "salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "sales_type": "DIRECT_SALE",
+    "order_date": "2026-12-03",
+    "status": "DELIVERED",
+    "subtotal": "10.00",
+    "discount_amount": "0.00",
+    "tax_amount": "0.50",
+    "total_amount": "10.50",
+    "notes": "",
+    "created_by": [
+      "mihad@jadeed.ae"
+    ],
+    "approved_by": [
+      "mihad@jadeed.ae"
+    ],
+    "approved_at": "2026-12-03T19:32:45.749Z",
+    "idempotency_key": "8b8f4bc1-ef7d-40b7-b720-b9ddc023ba76",
+    "created_at": "2026-12-03T19:32:45.750Z",
+    "updated_at": "2026-12-03T19:32:45.750Z"
+  }
+},
+{
+  "model": "api.salesorder",
+  "pk": "5ca2ccc4-e5be-4b38-9561-f3f7e6c557a4",
+  "fields": {
+    "order_number": "SO-20261203-0001",
+    "customer": "11d02c86-8f36-4660-abb1-8fabc02c4d62",
+    "salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "sales_type": "DIRECT_SALE",
+    "order_date": "2026-12-03",
+    "status": "DELIVERED",
+    "subtotal": "20.00",
+    "discount_amount": "0.00",
+    "tax_amount": "1.00",
+    "total_amount": "21.00",
+    "notes": "",
+    "created_by": [
+      "mihad@jadeed.ae"
+    ],
+    "approved_by": [
+      "mihad@jadeed.ae"
+    ],
+    "approved_at": "2026-12-03T19:27:50.196Z",
+    "idempotency_key": "40675b1f-f5db-4c31-8ade-8c6b10a0d5ee",
+    "created_at": "2026-12-03T19:27:50.197Z",
+    "updated_at": "2026-12-03T19:27:50.197Z"
+  }
+},
+{
+  "model": "api.salesorder",
+  "pk": "663dce85-5c4d-4b4d-b6c6-c802cd9ba043",
+  "fields": {
+    "order_number": "SO-20261119-0003",
+    "customer": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+    "salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "sales_type": "DIRECT_SALE",
+    "order_date": "2026-11-19",
+    "status": "DELIVERED",
+    "subtotal": "420.00",
+    "discount_amount": "0.00",
+    "tax_amount": "21.00",
+    "total_amount": "441.00",
+    "notes": "",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "approved_by": [
+      "noafal@jadeed.ae"
+    ],
+    "approved_at": "2026-11-19T04:47:46.565Z",
+    "idempotency_key": null,
+    "created_at": "2026-11-19T04:47:46.565Z",
+    "updated_at": "2026-11-19T04:47:46.565Z"
+  }
+},
+{
+  "model": "api.salesorder",
+  "pk": "d45b46c8-bb8b-4969-b970-5aebc92c6fe0",
+  "fields": {
+    "order_number": "SO-20261119-0001",
+    "customer": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+    "salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "sales_type": "DIRECT_SALE",
+    "order_date": "2026-11-19",
+    "status": "DELIVERED",
+    "subtotal": "10.00",
+    "discount_amount": "0.00",
+    "tax_amount": "0.50",
+    "total_amount": "10.50",
+    "notes": "",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "approved_by": [
+      "noafal@jadeed.ae"
+    ],
+    "approved_at": "2026-11-19T01:31:06.509Z",
+    "idempotency_key": null,
+    "created_at": "2026-11-19T01:31:06.511Z",
+    "updated_at": "2026-11-19T01:31:06.511Z"
+  }
+},
+{
+  "model": "api.salesorder",
+  "pk": "fcfc1422-39fd-4ccb-97c2-1ae10fd34f4b",
+  "fields": {
+    "order_number": "SO-20261119-0002",
+    "customer": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+    "salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "sales_type": "ORDER_BASED",
+    "order_date": "2026-11-19",
+    "status": "PREPARING",
+    "subtotal": "11.00",
+    "discount_amount": "0.00",
+    "tax_amount": "0.55",
+    "total_amount": "11.55",
+    "notes": "",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "approved_by": [
+      "owner@jadeed.ae"
+    ],
+    "approved_at": "2026-11-19T04:47:15.547Z",
+    "idempotency_key": null,
+    "created_at": "2026-11-19T04:46:18.563Z",
+    "updated_at": "2026-11-29T04:08:07.128Z"
+  }
+},
+{
+  "model": "api.salesorderitem",
+  "pk": "26c83ee6-615f-4bbe-9cd0-0c0bfceede24",
+  "fields": {
+    "order": "5ca2ccc4-e5be-4b38-9561-f3f7e6c557a4",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "quantity": 2,
+    "base_quantity": 60,
+    "unit_price": "10.00",
+    "discount": "0.00",
+    "tax_rate": "5.00",
+    "tax_amount": "1.00",
+    "line_total": "21.00"
+  }
+},
+{
+  "model": "api.salesorderitem",
+  "pk": "2a9d05dc-98f8-4e39-ae9f-a22609814f5e",
+  "fields": {
+    "order": "663dce85-5c4d-4b4d-b6c6-c802cd9ba043",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "packaging_unit": null,
+    "quantity": 21,
+    "base_quantity": 21,
+    "unit_price": "20.00",
+    "discount": "0.00",
+    "tax_rate": "5.00",
+    "tax_amount": "21.00",
+    "line_total": "441.00"
+  }
+},
+{
+  "model": "api.salesorderitem",
+  "pk": "3f353e96-1654-404f-937a-4d74bdb979d6",
+  "fields": {
+    "order": "fcfc1422-39fd-4ccb-97c2-1ae10fd34f4b",
+    "product": "3b663caf-9523-47c6-9d97-87aa306bf8e6",
+    "packaging_unit": "4f143fed-0d7b-4cae-967a-7eaa608b1b17",
+    "quantity": 1,
+    "base_quantity": 1,
+    "unit_price": "11.00",
+    "discount": "0.00",
+    "tax_rate": "5.00",
+    "tax_amount": "0.55",
+    "line_total": "11.55"
+  }
+},
+{
+  "model": "api.salesorderitem",
+  "pk": "9eb22c57-7a5b-42a7-8567-52ee9118b171",
+  "fields": {
+    "order": "d45b46c8-bb8b-4969-b970-5aebc92c6fe0",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "packaging_unit": null,
+    "quantity": 1,
+    "base_quantity": 1,
+    "unit_price": "10.00",
+    "discount": "0.00",
+    "tax_rate": "5.00",
+    "tax_amount": "0.50",
+    "line_total": "10.50"
+  }
+},
+{
+  "model": "api.salesorderitem",
+  "pk": "c72f7895-0cf9-452d-97e6-b624337f51b2",
+  "fields": {
+    "order": "3f0a5065-3c05-4869-ade8-4f2dcd4135f7",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "quantity": 1,
+    "base_quantity": 30,
+    "unit_price": "10.00",
+    "discount": "0.00",
+    "tax_rate": "5.00",
+    "tax_amount": "0.50",
+    "line_total": "10.50"
+  }
+},
+{
+  "model": "api.delivery",
+  "pk": "1276efe0-d113-490b-874a-f5e934a70031",
+  "fields": {
+    "delivery_number": "DEL-20261203-0001",
+    "order": "5ca2ccc4-e5be-4b38-9561-f3f7e6c557a4",
+    "salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "delivery_date": "2026-12-03",
+    "status": "DELIVERED",
+    "warehouse": null,
+    "notes": "Instant Direct Sale: SO-20261203-0001",
+    "delivered_by": [
+      "mihad@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:27:50.199Z"
+  }
+},
+{
+  "model": "api.delivery",
+  "pk": "3583cd0a-a4dc-42bf-ba52-8bdd20622330",
+  "fields": {
+    "delivery_number": "DEL-20261119-0002",
+    "order": "663dce85-5c4d-4b4d-b6c6-c802cd9ba043",
+    "salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "delivery_date": "2026-11-19",
+    "status": "DELIVERED",
+    "warehouse": null,
+    "notes": "Instant Direct Sale: SO-20261119-0003",
+    "delivered_by": [
+      "noafal@jadeed.ae"
+    ],
+    "created_at": "2026-11-19T04:47:46.568Z"
+  }
+},
+{
+  "model": "api.delivery",
+  "pk": "561813aa-b462-49d6-beab-3f6594cb9996",
+  "fields": {
+    "delivery_number": "DEL-20261119-0001",
+    "order": "d45b46c8-bb8b-4969-b970-5aebc92c6fe0",
+    "salesman": [
+      "noafal@jadeed.ae"
+    ],
+    "delivery_date": "2026-11-19",
+    "status": "DELIVERED",
+    "warehouse": null,
+    "notes": "Instant Direct Sale: SO-20261119-0001",
+    "delivered_by": [
+      "noafal@jadeed.ae"
+    ],
+    "created_at": "2026-11-19T01:31:06.516Z"
+  }
+},
+{
+  "model": "api.delivery",
+  "pk": "fd070bca-0f14-4561-b74e-dcfcc37b7b27",
+  "fields": {
+    "delivery_number": "DEL-20261203-0002",
+    "order": "3f0a5065-3c05-4869-ade8-4f2dcd4135f7",
+    "salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "delivery_date": "2026-12-03",
+    "status": "DELIVERED",
+    "warehouse": null,
+    "notes": "Instant Direct Sale: SO-20261203-0002",
+    "delivered_by": [
+      "mihad@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:32:45.755Z"
+  }
+},
+{
+  "model": "api.deliveryitem",
+  "pk": "1c709d7b-b350-42b0-9d07-fc4392fc8f28",
+  "fields": {
+    "delivery": "3583cd0a-a4dc-42bf-ba52-8bdd20622330",
+    "order_item": "2a9d05dc-98f8-4e39-ae9f-a22609814f5e",
+    "quantity_delivered": 21,
+    "base_quantity_delivered": 21,
+    "movement": "f3d6b3fa-a760-4c3a-aaeb-0324ea1abc30"
+  }
+},
+{
+  "model": "api.deliveryitem",
+  "pk": "4bf00b9f-1242-47b9-bb9e-1d91eee18813",
+  "fields": {
+    "delivery": "561813aa-b462-49d6-beab-3f6594cb9996",
+    "order_item": "9eb22c57-7a5b-42a7-8567-52ee9118b171",
+    "quantity_delivered": 1,
+    "base_quantity_delivered": 1,
+    "movement": "f5b79130-14d6-4cdd-baec-efa1be638021"
+  }
+},
+{
+  "model": "api.deliveryitem",
+  "pk": "9c625eb8-5c1f-4741-ab0d-1165d85530da",
+  "fields": {
+    "delivery": "fd070bca-0f14-4561-b74e-dcfcc37b7b27",
+    "order_item": "c72f7895-0cf9-452d-97e6-b624337f51b2",
+    "quantity_delivered": 1,
+    "base_quantity_delivered": 30,
+    "movement": "49053f20-37e2-460e-a804-8cab2372840c"
+  }
+},
+{
+  "model": "api.deliveryitem",
+  "pk": "e3cffc2a-4b78-42ee-9dd4-2bb3dbc4ba96",
+  "fields": {
+    "delivery": "1276efe0-d113-490b-874a-f5e934a70031",
+    "order_item": "26c83ee6-615f-4bbe-9cd0-0c0bfceede24",
+    "quantity_delivered": 2,
+    "base_quantity_delivered": 60,
+    "movement": "37f0895f-20e4-4cc2-95ed-e939d3fe0dde"
+  }
+},
+{
+  "model": "api.invoice",
+  "pk": "28f26317-c6a3-4ddf-a5f0-5244a094e812",
+  "fields": {
+    "invoice_number": "INV-20261203-0002",
+    "source": "AUTOMATIC",
+    "external_reference": "",
+    "manual_entry_reason": "",
+    "attachment": "",
+    "stock_treatment": "NOT_APPLICABLE",
+    "stock_warehouse": null,
+    "stock_salesman": null,
+    "idempotency_key": null,
+    "customer": "11d02c86-8f36-4660-abb1-8fabc02c4d62",
+    "sales_order": "3f0a5065-3c05-4869-ade8-4f2dcd4135f7",
+    "delivery": "fd070bca-0f14-4561-b74e-dcfcc37b7b27",
+    "invoice_date": "2026-12-03",
+    "company_name": "",
+    "company_address": "",
+    "company_phone": "",
+    "company_email": "",
+    "company_trn": "",
+    "customer_name": "",
+    "customer_phone": "",
+    "customer_address": "",
+    "customer_trn": "",
+    "subtotal": "10.00",
+    "discount_amount": "0.00",
+    "taxable_amount": "10.00",
+    "tax_amount": "0.50",
+    "total_amount": "10.50",
+    "status": "ISSUED",
+    "notes": "",
+    "created_by": [
+      "mihad@jadeed.ae"
+    ],
+    "updated_by": null,
+    "created_at": "2026-12-03T19:32:45.758Z",
+    "updated_at": "2026-12-03T19:32:45.758Z"
+  }
+},
+{
+  "model": "api.invoice",
+  "pk": "88cfc77f-609f-46bb-8c00-c13aeedfed89",
+  "fields": {
+    "invoice_number": "INV-20261119-0002",
+    "source": "AUTOMATIC",
+    "external_reference": "",
+    "manual_entry_reason": "",
+    "attachment": "",
+    "stock_treatment": "NOT_APPLICABLE",
+    "stock_warehouse": null,
+    "stock_salesman": null,
+    "idempotency_key": null,
+    "customer": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+    "sales_order": "663dce85-5c4d-4b4d-b6c6-c802cd9ba043",
+    "delivery": "3583cd0a-a4dc-42bf-ba52-8bdd20622330",
+    "invoice_date": "2026-11-19",
+    "company_name": "",
+    "company_address": "",
+    "company_phone": "",
+    "company_email": "",
+    "company_trn": "",
+    "customer_name": "",
+    "customer_phone": "",
+    "customer_address": "",
+    "customer_trn": "",
+    "subtotal": "420.00",
+    "discount_amount": "0.00",
+    "taxable_amount": "420.00",
+    "tax_amount": "21.00",
+    "total_amount": "441.00",
+    "status": "ISSUED",
+    "notes": "",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "updated_by": null,
+    "created_at": "2026-11-19T04:47:46.571Z",
+    "updated_at": "2026-11-19T04:47:46.571Z"
+  }
+},
+{
+  "model": "api.invoice",
+  "pk": "b001fe1c-59c9-4ab9-8078-e858672916de",
+  "fields": {
+    "invoice_number": "INV-20261203-0001",
+    "source": "AUTOMATIC",
+    "external_reference": "",
+    "manual_entry_reason": "",
+    "attachment": "",
+    "stock_treatment": "NOT_APPLICABLE",
+    "stock_warehouse": null,
+    "stock_salesman": null,
+    "idempotency_key": null,
+    "customer": "11d02c86-8f36-4660-abb1-8fabc02c4d62",
+    "sales_order": "5ca2ccc4-e5be-4b38-9561-f3f7e6c557a4",
+    "delivery": "1276efe0-d113-490b-874a-f5e934a70031",
+    "invoice_date": "2026-12-03",
+    "company_name": "",
+    "company_address": "",
+    "company_phone": "",
+    "company_email": "",
+    "company_trn": "",
+    "customer_name": "",
+    "customer_phone": "",
+    "customer_address": "",
+    "customer_trn": "",
+    "subtotal": "20.00",
+    "discount_amount": "0.00",
+    "taxable_amount": "20.00",
+    "tax_amount": "1.00",
+    "total_amount": "21.00",
+    "status": "ISSUED",
+    "notes": "",
+    "created_by": [
+      "mihad@jadeed.ae"
+    ],
+    "updated_by": null,
+    "created_at": "2026-12-03T19:27:50.201Z",
+    "updated_at": "2026-12-03T19:27:50.201Z"
+  }
+},
+{
+  "model": "api.invoice",
+  "pk": "b1637f96-73c7-4c62-a073-c625e9d289d5",
+  "fields": {
+    "invoice_number": "10056789098765432345",
+    "source": "MANUAL",
+    "external_reference": "",
+    "manual_entry_reason": "eoor",
+    "attachment": "",
+    "stock_treatment": "DEDUCT_NOW",
+    "stock_warehouse": null,
+    "stock_salesman": [
+      "mihad@jadeed.ae"
+    ],
+    "idempotency_key": "36ce60f8-4119-47c3-b47a-5f96a81e8254",
+    "customer": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+    "sales_order": null,
+    "delivery": null,
+    "invoice_date": "2026-12-04",
+    "company_name": "Jadeed Al Jazeera Egg Trading LLC",
+    "company_address": "Al Aweer Fruit & Vegetable Market Zone C, Dubai, UAE",
+    "company_phone": "+971 4 333 4567",
+    "company_email": "sales@jadeedaljazeera.ae",
+    "company_trn": "100234567800003",
+    "customer_name": "Al Madina",
+    "customer_phone": "123456789",
+    "customer_address": "deira, dubai",
+    "customer_trn": "",
+    "subtotal": "9.72",
+    "discount_amount": "0.00",
+    "taxable_amount": "9.72",
+    "tax_amount": "0.49",
+    "total_amount": "10.21",
+    "status": "ISSUED",
+    "notes": "",
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "updated_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-04T08:35:49.499Z",
+    "updated_at": "2026-12-04T08:35:49.499Z"
+  }
+},
+{
+  "model": "api.invoice",
+  "pk": "fec4079e-086a-47ae-b992-cc803ddac5e6",
+  "fields": {
+    "invoice_number": "INV-20261119-0001",
+    "source": "AUTOMATIC",
+    "external_reference": "",
+    "manual_entry_reason": "",
+    "attachment": "",
+    "stock_treatment": "NOT_APPLICABLE",
+    "stock_warehouse": null,
+    "stock_salesman": null,
+    "idempotency_key": null,
+    "customer": "c3d255c8-ea45-46af-9a85-5a5515b6507a",
+    "sales_order": "d45b46c8-bb8b-4969-b970-5aebc92c6fe0",
+    "delivery": "561813aa-b462-49d6-beab-3f6594cb9996",
+    "invoice_date": "2026-11-19",
+    "company_name": "",
+    "company_address": "",
+    "company_phone": "",
+    "company_email": "",
+    "company_trn": "",
+    "customer_name": "",
+    "customer_phone": "",
+    "customer_address": "",
+    "customer_trn": "",
+    "subtotal": "10.00",
+    "discount_amount": "0.00",
+    "taxable_amount": "10.00",
+    "tax_amount": "0.50",
+    "total_amount": "10.50",
+    "status": "ISSUED",
+    "notes": "",
+    "created_by": [
+      "noafal@jadeed.ae"
+    ],
+    "updated_by": null,
+    "created_at": "2026-11-19T01:31:06.519Z",
+    "updated_at": "2026-11-19T01:31:06.519Z"
+  }
+},
+{
+  "model": "api.invoiceitem",
+  "pk": "135bb972-dafb-48cd-91fc-8603cd50454e",
+  "fields": {
+    "invoice": "b1637f96-73c7-4c62-a073-c625e9d289d5",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "product_name": "Al Ain Jazeera 15×24",
+    "product_code": "AAJ-15X24",
+    "egg_type": "White Eggs",
+    "size": "Medium",
+    "country_of_origin": null,
+    "country_of_origin_name": "",
+    "packaging_unit": "4f143fed-0d7b-4cae-967a-7eaa608b1b17",
+    "packaging_unit_name": "Piece",
+    "eggs_per_unit": 1,
+    "quantity": 1,
+    "base_quantity": 1,
+    "unit_price": "9.72",
+    "discount": "0.00",
+    "taxable_amount": "9.72",
+    "tax_rate": "5.00",
+    "tax_amount": "0.49",
+    "line_total": "10.21",
+    "cost_price": null,
+    "is_cost_estimated": true
+  }
+},
+{
+  "model": "api.invoiceitem",
+  "pk": "9f4754e1-1681-4432-bf1b-fd47406ad879",
+  "fields": {
+    "invoice": "fec4079e-086a-47ae-b992-cc803ddac5e6",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "product_name": "Al Ain Jazeera 15×24",
+    "product_code": "AAJ-15X24",
+    "egg_type": "",
+    "size": "",
+    "country_of_origin": null,
+    "country_of_origin_name": "",
+    "packaging_unit": null,
+    "packaging_unit_name": "Pieces",
+    "eggs_per_unit": null,
+    "quantity": 1,
+    "base_quantity": 1,
+    "unit_price": "10.00",
+    "discount": "0.00",
+    "taxable_amount": "10.00",
+    "tax_rate": "5.00",
+    "tax_amount": "0.50",
+    "line_total": "10.50",
+    "cost_price": null,
+    "is_cost_estimated": true
+  }
+},
+{
+  "model": "api.invoiceitem",
+  "pk": "b97a1a1a-e4d3-4b23-9b5c-6ba3bcbce048",
+  "fields": {
+    "invoice": "b001fe1c-59c9-4ab9-8078-e858672916de",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "product_name": "Al Ain Jazeera 15×24",
+    "product_code": "AAJ-15X24",
+    "egg_type": "",
+    "size": "",
+    "country_of_origin": null,
+    "country_of_origin_name": "",
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "packaging_unit_name": "Tray",
+    "eggs_per_unit": null,
+    "quantity": 2,
+    "base_quantity": 60,
+    "unit_price": "10.00",
+    "discount": "0.00",
+    "taxable_amount": "20.00",
+    "tax_rate": "5.00",
+    "tax_amount": "1.00",
+    "line_total": "21.00",
+    "cost_price": null,
+    "is_cost_estimated": true
+  }
+},
+{
+  "model": "api.invoiceitem",
+  "pk": "de0236c1-370a-41f4-a172-1251b61f0312",
+  "fields": {
+    "invoice": "28f26317-c6a3-4ddf-a5f0-5244a094e812",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "product_name": "Al Ain Jazeera 15×24",
+    "product_code": "AAJ-15X24",
+    "egg_type": "",
+    "size": "",
+    "country_of_origin": null,
+    "country_of_origin_name": "",
+    "packaging_unit": "e674f360-28c8-4794-a04b-e60936a049c4",
+    "packaging_unit_name": "Tray",
+    "eggs_per_unit": null,
+    "quantity": 1,
+    "base_quantity": 30,
+    "unit_price": "10.00",
+    "discount": "0.00",
+    "taxable_amount": "10.00",
+    "tax_rate": "5.00",
+    "tax_amount": "0.50",
+    "line_total": "10.50",
+    "cost_price": null,
+    "is_cost_estimated": true
+  }
+},
+{
+  "model": "api.invoiceitem",
+  "pk": "e02c84ac-2fd4-49cf-81b4-51211e9177f4",
+  "fields": {
+    "invoice": "88cfc77f-609f-46bb-8c00-c13aeedfed89",
+    "product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "product_name": "Al Ain Jazeera 15×24",
+    "product_code": "AAJ-15X24",
+    "egg_type": "",
+    "size": "",
+    "country_of_origin": null,
+    "country_of_origin_name": "",
+    "packaging_unit": null,
+    "packaging_unit_name": "Pieces",
+    "eggs_per_unit": null,
+    "quantity": 21,
+    "base_quantity": 21,
+    "unit_price": "20.00",
+    "discount": "0.00",
+    "taxable_amount": "420.00",
+    "tax_rate": "5.00",
+    "tax_amount": "21.00",
+    "line_total": "441.00",
+    "cost_price": null,
+    "is_cost_estimated": true
+  }
+},
+{
+  "model": "api.invoiceauditlog",
+  "pk": "8e9d1e53-32b8-4035-a591-9b6911a54b9f",
+  "fields": {
+    "invoice": "b1637f96-73c7-4c62-a073-c625e9d289d5",
+    "action": "CREATED",
+    "actor": [
+      "owner@jadeed.ae"
+    ],
+    "reason": "eoor",
+    "changes": {
+      "source": "MANUAL",
+      "invoice_number": "10056789098765432345",
+      "invoice_date": "2026-12-04",
+      "stock_treatment": "DEDUCT_NOW",
+      "payment_mode": "CREDIT",
+      "payment_number": null,
+      "total_amount": "10.21"
+    },
+    "created_at": "2026-12-04T08:35:49.524Z"
+  }
+},
+{
+  "model": "api.bill",
+  "pk": "831d824c-adeb-4e28-809e-4af1106e4724",
+  "fields": {
+    "bill_number": "BIL-20261204-0001",
+    "supplier": null,
+    "vendor_name": "Adnoc",
+    "vendor_trn": "499 499",
+    "category": "FUEL",
+    "bill_date": "2026-12-04",
+    "due_date": null,
+    "description": "ful",
+    "purchase_order": null,
+    "goods_receipt": null,
+    "amount_before_vat": "204.81",
+    "vat_rate": "5.00",
+    "vat_amount": "10.24",
+    "total_amount": "215.05",
+    "status": "UNPAID",
+    "attachment": "",
+    "notes": "",
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-04T08:29:36.237Z",
+    "updated_at": "2026-12-04T08:29:36.237Z"
+  }
+},
+{
+  "model": "api.countryoforigin",
+  "pk": "75b8acba-1411-4df2-8168-3b879624b9ad",
+  "fields": {
+    "name": "india",
+    "code": "IN",
+    "notes": "",
+    "is_active": true,
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T18:24:34.120Z",
+    "updated_at": "2026-12-03T18:24:34.120Z"
+  }
+},
+{
+  "model": "api.originsupplier",
+  "pk": "483104b6-0d97-450a-a6ba-6554e053c565",
+  "fields": {
+    "country": "75b8acba-1411-4df2-8168-3b879624b9ad",
+    "supplier_code": "OSUP-0001",
+    "name": "sehz`",
+    "contact_person": "",
+    "phone": "",
+    "email": "",
+    "address": "",
+    "notes": "",
+    "is_active": true,
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:06:26.545Z",
+    "updated_at": "2026-12-03T19:06:26.545Z"
+  }
+},
+{
+  "model": "api.originegggrade",
+  "pk": "6f846338-de11-49a0-a101-bfaa099a9ccf",
+  "fields": {
+    "name": "l",
+    "code": "",
+    "description": "",
+    "sort_order": 1,
+    "is_active": true,
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:06:36.853Z",
+    "updated_at": "2026-12-03T19:06:36.853Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "3289a2d6-9f29-4719-9298-3168c242360a",
+  "fields": {
+    "name": "Zahr Al Khaleej 15×24",
+    "code": "ZAK-15X24",
+    "brand": "Zahr Al Khaleej",
+    "catalog_product": "c2a333ff-45e7-4c72-8094-83ee2494d541",
+    "description": "Zahr Al Khaleej fresh table eggs, packed in 15 retail packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.166Z",
+    "updated_at": "2026-12-03T18:51:26.166Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "40396670-62a8-4768-9e08-55c1b5b3a4cd",
+  "fields": {
+    "name": "Quil 18×24",
+    "code": "QUL-18X24",
+    "brand": "Quil",
+    "catalog_product": "12cb2509-ea68-4ea5-8b8b-ec89ae1ea185",
+    "description": "Quil specialty eggs, packed in 18 retail boxes of 24 eggs (432 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.162Z",
+    "updated_at": "2026-12-03T18:51:26.162Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "721542ea-43c8-4ac2-94ac-77325159c0e0",
+  "fields": {
+    "name": "Super Six 6×60",
+    "code": "SS-6X60",
+    "brand": "Super Six",
+    "catalog_product": "a08ad41d-26ac-46a6-a76f-b6e4c7eabc23",
+    "description": "Super Six large commercial table eggs, packed in 6 flats of 60 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.164Z",
+    "updated_at": "2026-12-03T18:51:26.164Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "72d9cbfc-6e84-44e7-9118-b87008ef32f8",
+  "fields": {
+    "name": "Jadeed 15×24",
+    "code": "JAD-15X24",
+    "brand": "Jadeed",
+    "catalog_product": "3b663caf-9523-47c6-9d97-87aa306bf8e6",
+    "description": "Jadeed premium fresh table eggs, packed in 15 packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.144Z",
+    "updated_at": "2026-12-03T18:51:26.144Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "776ae175-7920-45fb-bad9-e0c8d30f34e1",
+  "fields": {
+    "name": "Al Ain Jazeera 15×24",
+    "code": "AAJ-15X24",
+    "brand": "Al Ain Jazeera",
+    "catalog_product": "2448aea3-cec2-4270-a932-e249f409a1b1",
+    "description": "Al Ain Jazeera fresh white table eggs, packed in 15 retail packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.071Z",
+    "updated_at": "2026-12-03T18:51:26.071Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "7e443f8f-4989-4f41-a74e-5f7ad581b2b9",
+  "fields": {
+    "name": "Extra Large 15×24",
+    "code": "XL-15X24",
+    "brand": "Extra Large",
+    "catalog_product": "e8818c54-e112-41d0-88de-d388721a3578",
+    "description": "Extra Large premium graded fresh table eggs, 15 packs of 24 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.123Z",
+    "updated_at": "2026-12-03T18:51:26.123Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "983af3dd-84b3-4888-b437-046f88349fa8",
+  "fields": {
+    "name": "Al Ain Jazeera 6×60",
+    "code": "AAJ-6X60",
+    "brand": "Al Ain Jazeera",
+    "catalog_product": "8bf009cc-841a-41e0-b2f5-ba0911081ce7",
+    "description": "Al Ain Jazeera fresh white table eggs, packed in 6 boxes of 60 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.100Z",
+    "updated_at": "2026-12-03T18:51:26.100Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "abae3c38-a5c6-4320-9777-2fd89e8998f7",
+  "fields": {
+    "name": "Jadeed 30×12",
+    "code": "JAD-30X12",
+    "brand": "Jadeed",
+    "catalog_product": "5576add6-a6ed-4b60-96e3-565502c8e5e0",
+    "description": "Jadeed premium fresh table eggs, packed in 30 dozen boxes of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.147Z",
+    "updated_at": "2026-12-03T18:51:26.147Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "bbaa51cb-4347-450c-a6b5-63d92105513e",
+  "fields": {
+    "name": "Manhar 30×12",
+    "code": "MNH-30X12",
+    "brand": "Manhar",
+    "catalog_product": "ea0408a2-7c02-48b3-a037-76440d8d3815",
+    "description": "Manhar fresh farm eggs, packed in 30 dozen boxes of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.160Z",
+    "updated_at": "2026-12-03T18:51:26.160Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "d26b0a81-7151-4c5b-92db-da1efb62a438",
+  "fields": {
+    "name": "Jadeed 6×6",
+    "code": "JAD-6X6",
+    "brand": "Jadeed",
+    "catalog_product": "bb1c3831-73a7-4269-b30d-71757824f8e3",
+    "description": "Jadeed premium fresh eggs, compact retail pack of 6 boxes of 6 eggs (36 eggs total).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.151Z",
+    "updated_at": "2026-12-03T18:51:26.151Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "dbdd694f-1925-4080-aed1-a30ef8282566",
+  "fields": {
+    "name": "Al Ain Jazeera 30×12",
+    "code": "AAJ-30X12",
+    "brand": "Al Ain Jazeera",
+    "catalog_product": "86716156-0220-4636-9030-d3dc996a0b07",
+    "description": "Al Ain Jazeera fresh white table eggs, packed in 30 dozen packs of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.098Z",
+    "updated_at": "2026-12-03T18:51:26.098Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "e44a7cf0-52c6-4910-8291-691fba1f86f1",
+  "fields": {
+    "name": "Zahr Al Khaleej 6×60",
+    "code": "ZAK-6X60",
+    "brand": "Zahr Al Khaleej",
+    "catalog_product": "92498649-f06c-46ea-91a7-91b99cabf24c",
+    "description": "Zahr Al Khaleej fresh table eggs, packed in 6 trays of 60 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.177Z",
+    "updated_at": "2026-12-03T18:51:26.177Z"
+  }
+},
+{
+  "model": "api.originbrandproduct",
+  "pk": "fa6d7c8e-b5e1-4440-9915-eba44d643108",
+  "fields": {
+    "name": "Zahr Al Khaleej 30×12",
+    "code": "ZAK-30X12",
+    "brand": "Zahr Al Khaleej",
+    "catalog_product": "6d34f9d0-fa01-4bba-b79b-4c0c0007158e",
+    "description": "Zahr Al Khaleej fresh table eggs, packed in 30 dozen cartons of 12 eggs (360 eggs per carton).",
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:51:26.170Z",
+    "updated_at": "2026-12-03T18:51:26.170Z"
+  }
+},
+{
+  "model": "api.originpackagingunit",
+  "pk": "56727d35-cda3-4f2e-847d-eef92278fa75",
+  "fields": {
+    "name": "PIECE",
+    "eggs_per_unit": 1,
+    "description": "Individual Egg (1 egg)",
+    "sort_order": 1,
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:40:23.468Z",
+    "updated_at": "2026-12-03T18:40:23.468Z"
+  }
+},
+{
+  "model": "api.originpackagingunit",
+  "pk": "a3c2b8f6-2507-4524-b329-c6175c2d87fc",
+  "fields": {
+    "name": "CARTON",
+    "eggs_per_unit": 360,
+    "description": "Carton (360 eggs)",
+    "sort_order": 4,
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:40:23.470Z",
+    "updated_at": "2026-12-03T18:40:23.471Z"
+  }
+},
+{
+  "model": "api.originpackagingunit",
+  "pk": "dae8c25c-7101-48e2-966e-b4625e845ba6",
+  "fields": {
+    "name": "TRAY",
+    "eggs_per_unit": 30,
+    "description": "Tray (30 eggs)",
+    "sort_order": 3,
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:40:23.470Z",
+    "updated_at": "2026-12-03T18:40:23.470Z"
+  }
+},
+{
+  "model": "api.originpackagingunit",
+  "pk": "dc8f465c-b3dc-4cb8-9547-ee1fcb4bea2c",
+  "fields": {
+    "name": "BOX",
+    "eggs_per_unit": 12,
+    "description": "Box (12 eggs)",
+    "sort_order": 2,
+    "is_active": true,
+    "created_by": null,
+    "created_at": "2026-12-03T18:40:23.469Z",
+    "updated_at": "2026-12-03T18:40:23.469Z"
+  }
+},
+{
+  "model": "api.originstockreceipt",
+  "pk": "a4bcdb8c-2847-4e79-8d57-afa1d2db4999",
+  "fields": {
+    "receipt_number": "OREC-00001",
+    "warehouse": "e8746873-7d4a-455a-8eab-0c3fa0119e3c",
+    "country": "75b8acba-1411-4df2-8168-3b879624b9ad",
+    "supplier": "483104b6-0d97-450a-a6ba-6554e053c565",
+    "brand_product": "776ae175-7920-45fb-bad9-e0c8d30f34e1",
+    "egg_grade": "6f846338-de11-49a0-a101-bfaa099a9ccf",
+    "packaging_unit": "dae8c25c-7101-48e2-966e-b4625e845ba6",
+    "quantity": 1,
+    "unit_label": "TRAY",
+    "eggs_per_unit": 30,
+    "base_quantity": 30,
+    "adjusted_eggs": 0,
+    "current_unit_quantity": 1,
+    "current_unit_label": "TRAY",
+    "current_eggs_per_unit": 30,
+    "receipt_date": "2026-12-03",
+    "expiry_date": null,
+    "batch_reference": "567",
+    "po_invoice_reference": "",
+    "notes": "",
+    "is_reversed": false,
+    "reversed_by": null,
+    "reversed_at": null,
+    "idempotency_key": "a09cc617-fb4f-413c-8ce5-bc481de0ac64",
+    "created_by": [
+      "owner@jadeed.ae"
+    ],
+    "created_at": "2026-12-03T19:06:47.901Z",
+    "updated_at": "2026-12-03T19:06:47.901Z"
+  }
+}
+]
