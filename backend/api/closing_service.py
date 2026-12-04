@@ -63,9 +63,9 @@ def get_daily_sales_reconciliation(salesman: User, closing_date) -> dict:
     """
     # 1. Issued Invoices associated with this salesman
     invoices_qs = Invoice.objects.filter(
-        models.Q(sales_order__salesman=salesman) | models.Q(created_by=salesman),
+        models.Q(sales_order__salesman=salesman) | models.Q(stock_salesman=salesman) | models.Q(created_by=salesman),
         invoice_date=closing_date,
-    ).exclude(status=InvoiceStatus.CANCELLED)
+    ).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
 
     total_sales = Decimal("0.00")
     credit_sales = Decimal("0.00")

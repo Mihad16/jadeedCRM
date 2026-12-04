@@ -46,9 +46,13 @@ export default function SuppliersPage() {
     contact_person: '',
     phone: '',
     email: '',
+    trn: '',
+    city: '',
     address: '',
     is_active: true,
   })
+  const [formErrors, setFormErrors] = useState({})
+  const [modalError, setModalError] = useState('')
 
   // Load Suppliers
   const fetchSuppliers = useCallback(async () => {
@@ -83,9 +87,13 @@ export default function SuppliersPage() {
       contact_person: '',
       phone: '',
       email: '',
+      trn: '',
+      city: '',
       address: '',
       is_active: true,
     })
+    setFormErrors({})
+    setModalError('')
     setIsFormModalOpen(true)
     setErrorMessage('')
     setSuccessMessage('')
@@ -96,50 +104,110 @@ export default function SuppliersPage() {
     setIsEditing(true)
     setFormData({
       id: sup.id,
-      supplier_code: sup.supplier_code,
-      name: sup.name,
+      supplier_code: sup.supplier_code || '',
+      name: sup.name || '',
       contact_person: sup.contact_person || '',
-      phone: sup.phone,
+      phone: sup.phone || '',
       email: sup.email || '',
+      trn: sup.trn || '',
+      city: sup.city || '',
       address: sup.address || '',
       is_active: sup.is_active,
     })
+    setFormErrors({})
+    setModalError('')
     setIsFormModalOpen(true)
     setErrorMessage('')
     setSuccessMessage('')
   }
 
+  const updateField = (field, value) => {
+    setFormData((prev) => ({ ...prev, [field]: value }))
+    if (formErrors[field]) {
+      setFormErrors((prev) => {
+        const next = { ...prev }
+        delete next[field]
+        return next
+      })
+    }
+    if (modalError) setModalError('')
+  }
+
   // Handle Form Submit
   const handleFormSubmit = async (e) => {
     e.preventDefault()
-    setSubmitting(true)
     setErrorMessage('')
+    setModalError('')
+
+    const nextErrors = {}
+    if (!formData.name.trim()) {
+      nextErrors.name = 'Supplier name is required.'
+    }
+    if (!formData.phone.trim()) {
+      nextErrors.phone = 'Phone number is required.'
+    }
+    if (!formData.city.trim()) {
+      nextErrors.city = 'City is required.'
+    }
+    if (isEditing && !formData.supplier_code.trim()) {
+      nextErrors.supplier_code = 'Supplier code cannot be blank.'
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFormErrors(nextErrors)
+      setModalError('Please enter all required supplier fields before submitting.')
+      return
+    }
+
+    setFormErrors({})
+    setSubmitting(true)
 
     try {
-      const payload = { ...formData }
-      if (!payload.supplier_code) delete payload.supplier_code
+      const payload = {
+        name: formData.name.trim(),
+        contact_person: formData.contact_person.trim(),
+        phone: formData.phone.trim(),
+        email: formData.email.trim(),
+        trn: formData.trn.trim(),
+        city: formData.city.trim(),
+        address: formData.address.trim(),
+        is_active: formData.is_active,
+      }
+      const trimmedCode = formData.supplier_code.trim()
+      if (trimmedCode) {
+        payload.supplier_code = trimmedCode
+      }
 
       if (isEditing) {
         await supplierApi.updateSupplier(formData.id, payload)
-        setSuccessMessage(`Supplier "${formData.name}" updated successfully.`)
+        setSuccessMessage(`Supplier "${payload.name}" updated successfully.`)
       } else {
         await supplierApi.createSupplier(payload)
-        setSuccessMessage(`Supplier "${formData.name}" registered successfully.`)
+        setSuccessMessage(`Supplier "${payload.name}" registered successfully.`)
       }
       setIsFormModalOpen(false)
       fetchSuppliers()
     } catch (err) {
       const data = err.response?.data
       let msg = 'Failed to save supplier.'
+      const apiFieldErrors = {}
       if (data) {
-        if (typeof data === 'string') msg = data
-        else if (data.detail) msg = data.detail
-        else {
+        if (typeof data === 'string') {
+          msg = data
+        } else if (data.detail) {
+          msg = data.detail
+        } else {
+          for (const [key, val] of Object.entries(data)) {
+            apiFieldErrors[key] = Array.isArray(val) ? val[0] : String(val)
+          }
           const firstKey = Object.keys(data)[0]
-          msg = `${firstKey}: ${Array.isArray(data[firstKey]) ? data[firstKey][0] : data[firstKey]}`
+          msg = `${firstKey}: ${apiFieldErrors[firstKey]}`
         }
       }
-      setErrorMessage(msg)
+      if (Object.keys(apiFieldErrors).length > 0) {
+        setFormErrors(apiFieldErrors)
+      }
+      setModalError(msg)
     } finally {
       setSubmitting(false)
     }
@@ -204,7 +272,7 @@ export default function SuppliersPage() {
           <Search size={16} className="absolute left-3 top-3 text-slate-400" />
           <input
             type="text"
-            placeholder="Search by supplier farm name, contact person, code or phone..."
+            placeholder="Search by supplier farm name, contact person, code, city, TRN or phone..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
@@ -233,7 +301,7 @@ export default function SuppliersPage() {
                   <th className="px-5 py-3">Code & Supplier</th>
                   <th className="px-5 py-3">Contact Person</th>
                   <th className="px-5 py-3">Phone & Email</th>
-                  <th className="px-5 py-3">Location / Address</th>
+                  <th className="px-5 py-3">City & Address</th>
                   <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
@@ -244,6 +312,9 @@ export default function SuppliersPage() {
                     <td className="px-5 py-3.5">
                       <div className="font-semibold text-slate-900">{s.name}</div>
                       <div className="text-xs font-mono text-slate-500">{s.supplier_code}</div>
+                      {s.trn && (
+                        <div className="text-[11px] font-mono text-slate-400">TRN: {s.trn}</div>
+                      )}
                     </td>
                     <td className="px-5 py-3.5 text-xs text-slate-700">
                       {s.contact_person || <span className="text-slate-400">—</span>}
@@ -261,10 +332,15 @@ export default function SuppliersPage() {
                       )}
                     </td>
                     <td className="px-5 py-3.5 text-xs text-slate-600">
-                      <div className="flex items-center gap-1 text-slate-600">
-                        <MapPin size={11} className="text-slate-400 shrink-0" />
-                        <span className="truncate max-w-[200px]">{s.address || '—'}</span>
+                      <div className="flex items-center gap-1 font-medium text-slate-700">
+                        <MapPin size={11} className="text-green-600 shrink-0" />
+                        <span>{s.city || '—'}</span>
                       </div>
+                      {s.address && (
+                        <div className="text-slate-400 truncate max-w-[200px] mt-0.5 pl-4">
+                          {s.address}
+                        </div>
+                      )}
                     </td>
                     <td className="px-5 py-3.5">
                       {s.is_active ? (
@@ -329,19 +405,31 @@ export default function SuppliersPage() {
               Enter poultry farm or egg supplier contact and location information.
             </p>
 
-            <form onSubmit={handleFormSubmit} className="space-y-4">
+            <form onSubmit={handleFormSubmit} noValidate className="space-y-4">
+              {modalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                  <AlertCircle size={16} className="shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Supplier Code (Optional)
+                    {isEditing ? 'Supplier Code *' : 'Supplier Code (Optional)'}
                   </label>
                   <input
                     type="text"
                     value={formData.supplier_code}
-                    onChange={(e) => setFormData({ ...formData, supplier_code: e.target.value })}
+                    onChange={(e) => updateField('supplier_code', e.target.value)}
                     placeholder="Auto-generated if blank (e.g. SUP-0001)"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      formErrors.supplier_code ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
                   />
+                  {formErrors.supplier_code && (
+                    <p className="text-xs text-red-600 mt-1">{formErrors.supplier_code}</p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -351,10 +439,15 @@ export default function SuppliersPage() {
                     type="text"
                     required
                     value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    onChange={(e) => updateField('name', e.target.value)}
                     placeholder="e.g. Al Ain Poultry Farms"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      formErrors.name ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
                   />
+                  {formErrors.name && (
+                    <p className="text-xs text-red-600 mt-1">{formErrors.name}</p>
+                  )}
                 </div>
               </div>
 
@@ -366,7 +459,7 @@ export default function SuppliersPage() {
                   <input
                     type="text"
                     value={formData.contact_person}
-                    onChange={(e) => setFormData({ ...formData, contact_person: e.target.value })}
+                    onChange={(e) => updateField('contact_person', e.target.value)}
                     placeholder="e.g. Dr. Tariq"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
                   />
@@ -379,24 +472,72 @@ export default function SuppliersPage() {
                     type="text"
                     required
                     value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                    onChange={(e) => updateField('phone', e.target.value)}
                     placeholder="+971 3 ..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      formErrors.phone ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
                   />
+                  {formErrors.phone && (
+                    <p className="text-xs text-red-600 mt-1">{formErrors.phone}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    City *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formData.city}
+                    onChange={(e) => updateField('city', e.target.value)}
+                    placeholder="e.g. Al Ain, Dubai, Sharjah"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      formErrors.city ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
+                  />
+                  {formErrors.city && (
+                    <p className="text-xs text-red-600 mt-1">{formErrors.city}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    value={formData.email}
+                    onChange={(e) => updateField('email', e.target.value)}
+                    placeholder="orders@alainpoultry.ae"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      formErrors.email ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
+                  />
+                  {formErrors.email && (
+                    <p className="text-xs text-red-600 mt-1">{formErrors.email}</p>
+                  )}
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email Address
+                  Supplier TRN (Optional — UAE VAT)
                 </label>
                 <input
-                  type="email"
-                  value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  placeholder="orders@alainpoultry.ae"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  type="text"
+                  value={formData.trn}
+                  onChange={(e) => updateField('trn', e.target.value)}
+                  placeholder="15-digit UAE Tax Registration Number"
+                  className={`w-full px-3 py-2 border rounded-lg text-sm font-mono focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                    formErrors.trn ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                  }`}
                 />
+                {formErrors.trn && (
+                  <p className="text-xs text-red-600 mt-1">{formErrors.trn}</p>
+                )}
               </div>
 
               <div>
@@ -406,7 +547,7 @@ export default function SuppliersPage() {
                 <input
                   type="text"
                   value={formData.address}
-                  onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                  onChange={(e) => updateField('address', e.target.value)}
                   placeholder="Al Hayer Road, Al Ain, UAE"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
                 />
@@ -488,6 +629,18 @@ export default function SuppliersPage() {
                   <p className="text-sm font-medium text-slate-800">
                     {viewingSupplier.email || '—'}
                   </p>
+                </div>
+
+                <div>
+                  <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">UAE VAT TRN</p>
+                  <p className="text-sm font-mono font-medium text-slate-800">
+                    {viewingSupplier.trn || 'Not provided'}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">City</p>
+                  <p className="text-sm font-medium text-slate-800">{viewingSupplier.city || '—'}</p>
                 </div>
 
                 <div>

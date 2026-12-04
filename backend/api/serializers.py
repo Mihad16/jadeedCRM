@@ -2,6 +2,7 @@
 Serializers for Jadeed Al Jazeera CRM authentication & user management.
 """
 
+import json
 from decimal import Decimal
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
@@ -24,8 +25,12 @@ from .models import (
     ExpenseCategory,
     ExpenseStatus,
     Invoice,
+    InvoiceAuditAction,
+    InvoiceAuditLog,
     InvoiceItem,
+    InvoiceSource,
     InvoiceStatus,
+    ManualStockTreatment,
     MovementType,
     OrderStatus,
     PackagingUnit,
@@ -357,6 +362,7 @@ class CustomerSerializer(serializers.ModelSerializer):
             "contact_person",
             "phone",
             "email",
+            "trn",
             "address",
             "area",
             "customer_type",
@@ -412,7 +418,40 @@ class CustomerSerializer(serializers.ModelSerializer):
 class SupplierSerializer(serializers.ModelSerializer):
     """Serializer for Supplier records."""
 
-    supplier_code = serializers.CharField(required=False, allow_blank=True)
+    supplier_code = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    name = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=255,
+        error_messages={
+            "required": "Supplier name is required.",
+            "blank": "Supplier name cannot be blank.",
+            "null": "Supplier name is required.",
+        },
+    )
+    phone = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=50,
+        error_messages={
+            "required": "Phone number is required.",
+            "blank": "Phone number cannot be blank.",
+            "null": "Phone number is required.",
+        },
+    )
+    city = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=100,
+        error_messages={
+            "required": "City is required.",
+            "blank": "City cannot be blank.",
+            "null": "City is required.",
+        },
+    )
+    supplier_type_display = serializers.CharField(
+        source="get_supplier_type_display", read_only=True
+    )
 
     class Meta:
         model = Supplier
@@ -423,12 +462,89 @@ class SupplierSerializer(serializers.ModelSerializer):
             "contact_person",
             "phone",
             "email",
+            "trn",
             "address",
+            "city",
+            "state",
+            "country",
+            "postcode",
+            "supplier_type",
+            "supplier_type_display",
+            "credit_limit",
+            "opening_balance",
             "is_active",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    _OPTIONAL_STRING_FIELDS = (
+        "contact_person",
+        "email",
+        "trn",
+        "address",
+        "state",
+        "postcode",
+    )
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            normalized = data.copy()
+            for field in self._OPTIONAL_STRING_FIELDS:
+                if field in normalized and normalized[field] is None:
+                    normalized[field] = ""
+            if "country" in normalized and (
+                normalized["country"] is None or str(normalized["country"]).strip() == ""
+            ):
+                normalized["country"] = "United Arab Emirates"
+            if "supplier_code" in normalized and normalized["supplier_code"] is None:
+                normalized["supplier_code"] = ""
+            data = normalized
+        return super().to_internal_value(data)
+
+    def validate_name(self, value):
+        clean = value.strip()
+        if not clean:
+            raise serializers.ValidationError("Supplier name cannot be blank.")
+        return clean
+
+    def validate_phone(self, value):
+        clean = value.strip()
+        if not clean:
+            raise serializers.ValidationError("Phone number cannot be blank.")
+        return clean
+
+    def validate_city(self, value):
+        clean = value.strip()
+        if not clean:
+            raise serializers.ValidationError("City cannot be blank.")
+        return clean
+
+    def validate_supplier_code(self, value):
+        clean = value.strip()
+        if not clean:
+            if self.instance:
+                raise serializers.ValidationError("Supplier code cannot be blank.")
+            return ""
+        qs = Supplier.objects.filter(supplier_code__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f"Supplier code '{clean}' already exists.")
+        return clean
+
+    def validate_trn(self, value):
+        return value.strip()
+
+    def validate_credit_limit(self, value):
+        if value < 0:
+            raise serializers.ValidationError("Credit limit cannot be negative.")
+        return value
+
+    def validate_opening_balance(self, value):
+        if value < 0:
+            raise serializers.ValidationError("Opening balance cannot be negative.")
+        return value
 
     def validate(self, attrs):
         if not attrs.get("supplier_code") and not self.instance:
@@ -997,8 +1113,13 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
             'product',
             'product_name',
             'product_code',
+            'egg_type',
+            'size',
+            'country_of_origin',
+            'country_of_origin_name',
             'packaging_unit',
             'packaging_unit_name',
+            'eggs_per_unit',
             'quantity',
             'base_quantity',
             'unit_price',
@@ -1011,29 +1132,96 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class InvoiceSerializer(serializers.ModelSerializer):
-    """Commercial tax invoice serializer."""
+class InvoiceAuditLogSerializer(serializers.ModelSerializer):
+    actor_name = serializers.SerializerMethodField()
+    action_display = serializers.CharField(source='get_action_display', read_only=True)
 
-    customer_name = serializers.CharField(source='customer.name', read_only=True)
-    customer_phone = serializers.CharField(source='customer.phone', read_only=True)
+    class Meta:
+        model = InvoiceAuditLog
+        fields = ['id', 'action', 'action_display', 'actor', 'actor_name', 'reason', 'changes', 'created_at']
+        read_only_fields = fields
+
+    def get_actor_name(self, obj) -> str:
+        if obj.actor:
+            return obj.actor.get_full_name() or obj.actor.email
+        return ''
+
+
+class InvoicePaymentAllocationSummarySerializer(serializers.ModelSerializer):
+    payment_number = serializers.CharField(source='payment.payment_number', read_only=True)
+    payment_date = serializers.DateField(source='payment.payment_date', read_only=True)
+    payment_method = serializers.CharField(source='payment.payment_method', read_only=True)
+    payment_method_display = serializers.CharField(source='payment.get_payment_method_display', read_only=True)
+    payment_status = serializers.CharField(source='payment.status', read_only=True)
+    reference_number = serializers.CharField(source='payment.reference_number', read_only=True)
+
+    class Meta:
+        model = PaymentAllocation
+        fields = [
+            'id',
+            'payment',
+            'payment_number',
+            'payment_date',
+            'payment_method',
+            'payment_method_display',
+            'payment_status',
+            'reference_number',
+            'allocated_amount',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+
+class InvoiceSerializer(serializers.ModelSerializer):
+    """Commercial tax invoice serializer (Automatic & Manual)."""
+
+    customer_name = serializers.SerializerMethodField()
+    customer_phone = serializers.SerializerMethodField()
     customer_area = serializers.CharField(source='customer.area', read_only=True)
+    customer_address = serializers.SerializerMethodField()
+    customer_trn = serializers.SerializerMethodField()
     order_number = serializers.CharField(source='sales_order.order_number', read_only=True)
     delivery_number = serializers.CharField(source='delivery.delivery_number', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
-    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    source_display = serializers.CharField(source='get_source_display', read_only=True)
+    stock_treatment_display = serializers.CharField(source='get_stock_treatment_display', read_only=True)
+    stock_warehouse_name = serializers.CharField(source='stock_warehouse.name', read_only=True)
+    stock_salesman_name = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+    updated_by_name = serializers.SerializerMethodField()
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     outstanding_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     items = InvoiceItemSerializer(many=True, read_only=True)
+    audit_logs = InvoiceAuditLogSerializer(many=True, read_only=True)
+    payment_allocations = InvoicePaymentAllocationSummarySerializer(source='allocations', many=True, read_only=True)
 
     class Meta:
         model = Invoice
         fields = [
             'id',
             'invoice_number',
+            'source',
+            'source_display',
+            'external_reference',
+            'manual_entry_reason',
+            'attachment',
+            'stock_treatment',
+            'stock_treatment_display',
+            'stock_warehouse',
+            'stock_warehouse_name',
+            'stock_salesman',
+            'stock_salesman_name',
             'customer',
             'customer_name',
             'customer_phone',
             'customer_area',
+            'customer_address',
+            'customer_trn',
+            'company_name',
+            'company_address',
+            'company_phone',
+            'company_email',
+            'company_trn',
             'sales_order',
             'order_number',
             'delivery',
@@ -1051,11 +1239,46 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'notes',
             'created_by',
             'created_by_name',
+            'updated_by',
+            'updated_by_name',
             'items',
+            'audit_logs',
+            'payment_allocations',
             'created_at',
             'updated_at',
         ]
         read_only_fields = fields
+
+    def get_customer_name(self, obj) -> str:
+        return obj.customer_name or (obj.customer.name if obj.customer else '')
+
+    def get_customer_phone(self, obj) -> str:
+        return obj.customer_phone or (obj.customer.phone if obj.customer else '')
+
+    def get_customer_address(self, obj) -> str:
+        if obj.customer_address:
+            return obj.customer_address
+        if obj.customer:
+            return f"{obj.customer.area}, {obj.customer.address}".strip(', ')
+        return ''
+
+    def get_customer_trn(self, obj) -> str:
+        return obj.customer_trn or (obj.customer.trn if obj.customer else '')
+
+    def get_stock_salesman_name(self, obj) -> str:
+        if obj.stock_salesman:
+            return obj.stock_salesman.get_full_name() or obj.stock_salesman.email
+        return ''
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ''
+
+    def get_updated_by_name(self, obj) -> str:
+        if obj.updated_by:
+            return obj.updated_by.get_full_name() or obj.updated_by.email
+        return ''
 
 
 # ---------------------------------------------------------------------------
@@ -1095,6 +1318,106 @@ class DirectSaleInputSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True)
     idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
     items = OrderLineInputSerializer(many=True)
+
+
+class ManualInvoiceLineInputSerializer(serializers.Serializer):
+    product_id = serializers.UUIDField()
+    country_of_origin_id = serializers.UUIDField(required=False, allow_null=True)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    discount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=Decimal('0.00'))
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False, default=Decimal('5.00'))
+
+
+class ManualInvoiceCreateInputSerializer(serializers.Serializer):
+    invoice_number = serializers.CharField(max_length=50)
+    invoice_date = serializers.DateField()
+    customer_id = serializers.UUIDField()
+    manual_entry_reason = serializers.CharField()
+    stock_treatment = serializers.ChoiceField(
+        choices=[ManualStockTreatment.DEDUCT_NOW, ManualStockTreatment.ALREADY_DEDUCTED]
+    )
+    warehouse_id = serializers.UUIDField(required=False, allow_null=True)
+    salesman_id = serializers.IntegerField(required=False, allow_null=True)
+    sales_order_id = serializers.UUIDField(required=False, allow_null=True)
+    delivery_id = serializers.UUIDField(required=False, allow_null=True)
+    confirm_already_deducted = serializers.BooleanField(required=False, default=False)
+    payment_mode = serializers.ChoiceField(
+        choices=['CREDIT', 'UNPAID', 'CASH', 'CARD', 'BANK_TRANSFER', 'ALREADY_RECORDED'],
+        required=False,
+        default='CREDIT',
+    )
+    paid_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
+    payment_date = serializers.DateField(required=False, allow_null=True)
+    payment_reference = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    existing_payment_id = serializers.UUIDField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default='')
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
+    items = ManualInvoiceLineInputSerializer(many=True)
+
+    def to_internal_value(self, data):
+        # Support multipart/form-data where items may be JSON-encoded and empty strings represent nulls
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        # Handle QueryDict single-value extraction cleanly
+        if hasattr(mutable, 'dict'):
+            raw = mutable.dict()
+        else:
+            raw = dict(mutable)
+
+        if isinstance(raw.get('items'), str):
+            try:
+                raw['items'] = json.loads(raw['items'])
+            except (ValueError, TypeError):
+                raise serializers.ValidationError({'items': 'Invalid JSON payload for invoice items.'})
+
+        for nullable_field in (
+            'warehouse_id',
+            'salesman_id',
+            'sales_order_id',
+            'delivery_id',
+            'paid_amount',
+            'payment_date',
+            'existing_payment_id',
+            'idempotency_key',
+        ):
+            if nullable_field in raw and raw[nullable_field] == '':
+                raw[nullable_field] = None
+
+        return super().to_internal_value(raw)
+
+
+class ManualInvoiceUpdateInputSerializer(serializers.Serializer):
+    invoice_number = serializers.CharField(max_length=50, required=False)
+    invoice_date = serializers.DateField(required=False)
+    manual_entry_reason = serializers.CharField(required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    customer_trn = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    edit_reason = serializers.CharField()
+    items = ManualInvoiceLineInputSerializer(many=True, required=False)
+
+    def to_internal_value(self, data):
+        raw = data.dict() if hasattr(data, 'dict') else dict(data)
+        if isinstance(raw.get('items'), str):
+            try:
+                raw['items'] = json.loads(raw['items'])
+            except (ValueError, TypeError):
+                raise serializers.ValidationError({'items': 'Invalid JSON payload for invoice items.'})
+        return super().to_internal_value(raw)
+
+
+class ManualReconcileInputSerializer(serializers.Serializer):
+    external_reference = serializers.CharField(max_length=100)
+    reason = serializers.CharField()
+
+
+class CompanyTaxProfileUpdateSerializer(serializers.Serializer):
+    company_name = serializers.CharField(max_length=255, required=False)
+    company_address = serializers.CharField(required=False, allow_blank=True)
+    company_phone = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    company_email = serializers.EmailField(required=False, allow_blank=True)
+    company_trn = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    is_trn_verified = serializers.BooleanField(required=False)
 
 
 # ===========================================================================

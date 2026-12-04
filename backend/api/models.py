@@ -198,6 +198,12 @@ class Customer(models.Model):
     contact_person = models.CharField(max_length=255, blank=True, default="")
     phone = models.CharField(max_length=50)
     email = models.EmailField(blank=True, default="")
+    trn = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=_("Customer Tax Registration Number (TRN) for UAE VAT"),
+    )
     address = models.TextField(blank=True, default="")
     area = models.CharField(
         max_length=150,
@@ -248,6 +254,11 @@ class Customer(models.Model):
         return False
 
 
+class SupplierType(models.TextChoices):
+    CASH = "CASH", _("Cash Supplier")
+    CREDIT = "CREDIT", _("Credit Supplier")
+
+
 class Supplier(models.Model):
     """
     Poultry farms and egg suppliers providing bulk inventory shipments.
@@ -259,7 +270,54 @@ class Supplier(models.Model):
     contact_person = models.CharField(max_length=255, blank=True, default="")
     phone = models.CharField(max_length=50)
     email = models.EmailField(blank=True, default="")
+    trn = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=_("Tax Registration Number (TRN) for UAE VAT"),
+    )
     address = models.TextField(blank=True, default="")
+    city = models.CharField(
+        max_length=100,
+        help_text=_("City or Area (e.g. Al Ain, Dhaid, Dubai)"),
+    )
+    state = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Emirate or State (e.g. Dubai, Abu Dhabi, Sharjah)"),
+    )
+    country = models.CharField(
+        max_length=100,
+        blank=True,
+        default="United Arab Emirates",
+        help_text=_("Supplier Country"),
+    )
+    postcode = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=_("Postal Code or P.O. Box"),
+    )
+    supplier_type = models.CharField(
+        max_length=20,
+        choices=SupplierType.choices,
+        default=SupplierType.CREDIT,
+        db_index=True,
+        help_text=_("Cash Supplier (immediate settlement) or Credit Supplier (credit terms)"),
+    )
+    credit_limit = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Maximum allowed credit limit in AED"),
+    )
+    opening_balance = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text=_("Opening payable balance in AED"),
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -1115,14 +1173,79 @@ class InvoiceStatus(models.TextChoices):
     CANCELLED = "CANCELLED", _("Cancelled")
 
 
+class InvoiceSource(models.TextChoices):
+    AUTOMATIC = "AUTOMATIC", _("Automatic")
+    MANUAL = "MANUAL", _("Manual")
+
+
+class ManualStockTreatment(models.TextChoices):
+    NOT_APPLICABLE = "NOT_APPLICABLE", _("Automatic / Standard")
+    DEDUCT_NOW = "DEDUCT_NOW", _("New Sale – Deduct Stock Now")
+    ALREADY_DEDUCTED = "ALREADY_DEDUCTED", _("Already Recorded / Deducted – Do Not Deduct Again")
+
+
 class Invoice(models.Model):
     """
     Commercial Tax Invoice issued to customer for egg supplies.
+    Supports both automatic (order delivery / direct van sale) and manual entry.
     Contains immutable totals and lines for audit and FTA record compliance.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     invoice_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    source = models.CharField(
+        max_length=20,
+        choices=InvoiceSource.choices,
+        default=InvoiceSource.AUTOMATIC,
+        db_index=True,
+    )
+    external_reference = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text=_("Optional handwritten/paper invoice reference reconciled onto an existing sale"),
+    )
+    manual_entry_reason = models.TextField(
+        blank=True,
+        default="",
+        help_text=_("Reason or audit justification for manual invoice entry or reconciliation"),
+    )
+    attachment = models.FileField(
+        upload_to="invoices/",
+        null=True,
+        blank=True,
+        help_text=_("Optional handwritten invoice photo or PDF scan"),
+    )
+    stock_treatment = models.CharField(
+        max_length=30,
+        choices=ManualStockTreatment.choices,
+        default=ManualStockTreatment.NOT_APPLICABLE,
+    )
+    stock_warehouse = models.ForeignKey(
+        Warehouse,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="manual_invoices",
+        help_text=_("Source warehouse when manual invoice deducts warehouse stock"),
+    )
+    stock_salesman = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="manual_stock_invoices",
+        help_text=_("Salesman van when manual invoice deducts van stock or attributes route sale"),
+    )
+    idempotency_key = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=_("Client idempotency key to prevent duplicate manual invoice submissions"),
+    )
     customer = models.ForeignKey(
         Customer,
         on_delete=models.PROTECT,
@@ -1143,6 +1266,16 @@ class Invoice(models.Model):
         related_name="invoices",
     )
     invoice_date = models.DateField(default=timezone.localdate)
+    # Historical seller & customer snapshots
+    company_name = models.CharField(max_length=255, blank=True, default="")
+    company_address = models.TextField(blank=True, default="")
+    company_phone = models.CharField(max_length=50, blank=True, default="")
+    company_email = models.CharField(max_length=255, blank=True, default="")
+    company_trn = models.CharField(max_length=50, blank=True, default="")
+    customer_name = models.CharField(max_length=255, blank=True, default="")
+    customer_phone = models.CharField(max_length=50, blank=True, default="")
+    customer_address = models.TextField(blank=True, default="")
+    customer_trn = models.CharField(max_length=50, blank=True, default="")
     subtotal = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -1179,6 +1312,13 @@ class Invoice(models.Model):
         User,
         on_delete=models.PROTECT,
         related_name="created_invoices",
+    )
+    updated_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="updated_invoices",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -1235,6 +1375,16 @@ class InvoiceItem(models.Model):
     )
     product_name = models.CharField(max_length=255)
     product_code = models.CharField(max_length=50)
+    egg_type = models.CharField(max_length=30, blank=True, default="")
+    size = models.CharField(max_length=30, blank=True, default="")
+    country_of_origin = models.ForeignKey(
+        "CountryOfOrigin",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invoice_items",
+    )
+    country_of_origin_name = models.CharField(max_length=120, blank=True, default="")
     packaging_unit = models.ForeignKey(
         PackagingUnit,
         null=True,
@@ -1242,6 +1392,7 @@ class InvoiceItem(models.Model):
         on_delete=models.SET_NULL,
     )
     packaging_unit_name = models.CharField(max_length=50)
+    eggs_per_unit = models.PositiveIntegerField(null=True, blank=True)
     quantity = models.PositiveIntegerField()
     base_quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
@@ -1268,6 +1419,85 @@ class InvoiceItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity} {self.packaging_unit_name} of {self.product_name} ({self.line_total} AED)"
+
+
+class InvoiceAuditAction(models.TextChoices):
+    CREATED = "CREATED", _("Created")
+    UPDATED = "UPDATED", _("Updated")
+    RECONCILED = "RECONCILED", _("Reconciled Manual Reference")
+
+
+class InvoiceAuditLog(models.Model):
+    """
+    Immutable audit history for invoice creation, manual edits, and reconciliation actions.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.CASCADE,
+        related_name="audit_logs",
+    )
+    action = models.CharField(
+        max_length=30,
+        choices=InvoiceAuditAction.choices,
+        default=InvoiceAuditAction.CREATED,
+    )
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="invoice_audit_logs",
+    )
+    reason = models.TextField(blank=True, default="")
+    changes = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Invoice Audit Log")
+        verbose_name_plural = _("Invoice Audit Logs")
+
+    def __str__(self):
+        return f"[{self.action}] {self.invoice.invoice_number} by {self.actor.email}"
+
+
+class CompanyTaxProfile(models.Model):
+    """
+    Configurable company identity and verified UAE VAT TRN profile.
+    Falls back to Django settings when no explicit record exists.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company_name = models.CharField(max_length=255)
+    company_address = models.TextField(blank=True, default="")
+    company_phone = models.CharField(max_length=50, blank=True, default="")
+    company_email = models.EmailField(blank=True, default="")
+    company_trn = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=_("Verified UAE FTA Tax Registration Number (15 digits)"),
+    )
+    is_trn_verified = models.BooleanField(
+        default=False,
+        help_text=_("Indicates an authorized Owner/Accountant verified the company TRN"),
+    )
+    updated_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="updated_company_tax_profiles",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Company Tax Profile")
+        verbose_name_plural = _("Company Tax Profiles")
+
+    def __str__(self):
+        return f"{self.company_name} (TRN: {self.company_trn or 'UNSET'})"
 
 
 # ===========================================================================

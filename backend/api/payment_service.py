@@ -643,6 +643,8 @@ def get_owner_dashboard_metrics(start_date=None, end_date=None) -> dict:
 
     # 1. Sales Revenue
     sales_total = invoices_filtered.aggregate(models.Sum("total_amount"))["total_amount__sum"] or Decimal("0.00")
+    sales_tax_total = invoices_filtered.aggregate(models.Sum("tax_amount"))["tax_amount__sum"] or Decimal("0.00")
+    invoices_count = invoices_filtered.count()
     sales_today = (
         invoices_all.filter(invoice_date=today).aggregate(models.Sum("total_amount"))["total_amount__sum"]
         or Decimal("0.00")
@@ -746,6 +748,9 @@ def get_owner_dashboard_metrics(start_date=None, end_date=None) -> dict:
         },
         "sales": {
             "total": float(sales_total),
+            "total_invoiced": float(sales_total),
+            "tax_collected": float(sales_tax_total),
+            "invoices_count": invoices_count,
             "today": float(sales_today),
             "month": float(sales_month),
         },
@@ -765,6 +770,7 @@ def get_owner_dashboard_metrics(start_date=None, end_date=None) -> dict:
         },
         "inventory": {
             "total_eggs_in_stock": total_eggs,
+            "estimated_stock_value": float(estimated_stock_value),
             "estimated_stock_value_aed": float(estimated_stock_value),
             "cost_basis_note": "Calculated at baseline cost of 0.35 AED per egg (10.50 AED/tray)",
         },

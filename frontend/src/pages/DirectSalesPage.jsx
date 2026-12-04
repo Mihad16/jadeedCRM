@@ -241,6 +241,11 @@ export default function DirectSalesPage() {
       return
     }
 
+    if (items.some((i) => !i.unitPrice || parseFloat(i.unitPrice) <= 0)) {
+      setErrorMessage('Please enter a valid selling price greater than zero for each line.')
+      return
+    }
+
     if (anyStockInsufficient) {
       setErrorMessage('Cannot complete sale: requested quantity exceeds physical van stock on hand.')
       return
@@ -350,8 +355,16 @@ export default function DirectSalesPage() {
               <span className="font-medium text-slate-800">{invoice.customer_name}</span>
             </div>
             <div className="border-t border-slate-200 pt-2 flex justify-between font-bold text-base">
-              <span>Total Paid:</span>
+              <span>Invoice Total:</span>
               <span className="text-emerald-700">AED {parseFloat(invoice.total_amount).toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between text-xs text-slate-600">
+              <span>Paid:</span>
+              <span>AED {parseFloat(invoice.total_paid || 0).toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between text-xs font-semibold text-amber-700">
+              <span>Balance Due ({invoice.status_display || invoice.status}):</span>
+              <span>AED {parseFloat(invoice.outstanding_balance ?? invoice.total_amount).toFixed(2)}</span>
             </div>
             <div className="text-xs text-slate-400 text-right">
               Includes AED {parseFloat(invoice.tax_amount).toFixed(2)} UAE 5% VAT

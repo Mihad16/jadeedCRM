@@ -36,6 +36,7 @@ import {
   Info,
 } from 'lucide-react'
 import { financeApi } from '../api/finance'
+import { salesApi } from '../api/sales'
 
 // Helper currency formatter
 function formatAED(val) {
@@ -50,6 +51,7 @@ export default function FinanceOverviewPage() {
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [data, setData] = useState(null)
+  const [salesConfig, setSalesConfig] = useState(null)
   const [loading, setLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
   const [showMethodology, setShowMethodology] = useState(false)
@@ -64,8 +66,12 @@ export default function FinanceOverviewPage() {
         if (customStart) params.start_date = customStart
         if (customEnd) params.end_date = customEnd
       }
-      const res = await financeApi.getFinanceOverview(params)
+      const [res, cfg] = await Promise.all([
+        financeApi.getFinanceOverview(params),
+        salesApi.getSalesConfig().catch(() => null),
+      ])
       setData(res)
+      if (cfg) setSalesConfig(cfg)
     } catch (err) {
       console.error(err)
       setErrorMessage(
@@ -449,7 +455,9 @@ export default function FinanceOverviewPage() {
               FTA 5% Standard Rate
             </span>
           </div>
-          <span className="text-xs text-slate-400">TRN: 100234567800003</span>
+          <span className="text-xs text-slate-500 font-mono">
+            TRN: {salesConfig?.company_trn || 'Not configured'}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

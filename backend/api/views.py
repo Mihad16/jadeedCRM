@@ -47,7 +47,9 @@ from .models import (
     ExpenseStatus,
     Invoice,
     InvoiceItem,
+    InvoiceSource,
     InvoiceStatus,
+    ManualStockTreatment,
     MovementType,
     OrderStatus,
     PackagingUnit,
@@ -122,6 +124,7 @@ from .serializers import (
     BillPaymentInputSerializer,
     BillPaymentSerializer,
     BillSerializer,
+    CompanyTaxProfileUpdateSerializer,
     CountryOfOriginSerializer,
     CashHandoverConfirmInputSerializer,
     CashHandoverCreateInputSerializer,
@@ -145,6 +148,9 @@ from .serializers import (
     ExpenseSerializer,
     InvoiceItemSerializer,
     InvoiceSerializer,
+    ManualInvoiceCreateInputSerializer,
+    ManualInvoiceUpdateInputSerializer,
+    ManualReconcileInputSerializer,
     OrderLineInputSerializer,
     OriginBrandProductSerializer,
     OriginEggGradeSerializer,
@@ -202,6 +208,7 @@ from .payment_service import (
 )
 from .report_service import (
     export_collections_csv,
+    export_daily_sales_csv,
     export_outstanding_receivables_csv,
     export_statement_csv,
     export_statement_pdf,
@@ -211,10 +218,15 @@ from .sales_service import (
     calculate_line_amounts,
     create_delivery,
     create_direct_sale,
+    create_manual_invoice,
     create_sales_order,
     generate_invoice_for_delivery,
     generate_invoice_pdf,
+    get_company_tax_profile,
     prepare_sales_order,
+    reconcile_manual_reference,
+    update_company_tax_profile,
+    update_manual_invoice,
 )
 from .closing_service import (
     create_or_update_daily_closing,
@@ -529,6 +541,8 @@ class SupplierViewSet(viewsets.ModelViewSet):
                 | models.Q(supplier_code__icontains=search)
                 | models.Q(phone__icontains=search)
                 | models.Q(contact_person__icontains=search)
+                | models.Q(city__icontains=search)
+                | models.Q(trn__icontains=search)
             )
 
         is_active = self.request.query_params.get("is_active")
@@ -1433,42 +1447,200 @@ class DeliveryViewSet(viewsets.ReadOnlyModelViewSet):
         return qs
 
 
-class InvoiceViewSet(viewsets.ReadOnlyModelViewSet):
+class InvoiceViewSet(viewsets.ModelViewSet):
     """
-    Commercial Tax Invoices.
-    Immutable snapshots of sales transactions conforming to UAE VAT.
+    Commercial Tax Invoices (Automatic & Manual).
+    Supports listing, filtering, manual invoice creation, controlled manual invoice updates,
+    Scenario C manual reference reconciliation, attachment viewing, and UAE VAT PDF generation.
+    Finalized invoices cannot be deleted.
     """
 
     serializer_class = InvoiceSerializer
     permission_classes = [IsInvoicePermission]
+    parser_classes = [JSONParser, FormParser, MultiPartParser]
+    http_method_names = ["get", "post", "patch", "head", "options"]
 
     def get_queryset(self):
         user = self.request.user
         qs = (
-            Invoice.objects.select_related("customer", "sales_order", "delivery", "created_by")
-            .prefetch_related("items__product", "items__packaging_unit")
-            .order_by("-created_at")
+            Invoice.objects.select_related(
+                "customer",
+                "sales_order",
+                "delivery",
+                "stock_warehouse",
+                "stock_salesman",
+                "created_by",
+                "updated_by",
+            )
+            .prefetch_related(
+                "items__product",
+                "items__packaging_unit",
+                "items__country_of_origin",
+                "audit_logs__actor",
+                "allocations__payment",
+            )
+            .order_by("-invoice_date", "-created_at")
         )
         if user.is_authenticated and user.role == UserRole.SALESMAN:
-            qs = qs.filter(models.Q(sales_order__salesman=user) | models.Q(customer__assigned_salesman=user))
+            qs = qs.filter(
+                models.Q(sales_order__salesman=user)
+                | models.Q(stock_salesman=user)
+                | models.Q(customer__assigned_salesman=user)
+            )
 
-        customer_id = self.request.query_params.get("customer_id")
+        customer_id = self.request.query_params.get("customer_id") or self.request.query_params.get("customer")
         if customer_id:
             qs = qs.filter(customer_id=customer_id)
 
         status_param = self.request.query_params.get("status")
         if status_param:
-            qs = qs.filter(status=status_param.upper())
+            statuses = [s.strip().upper() for s in status_param.split(",") if s.strip()]
+            if len(statuses) == 1:
+                qs = qs.filter(status=statuses[0])
+            elif len(statuses) > 1:
+                qs = qs.filter(status__in=statuses)
+
+        source_param = self.request.query_params.get("source")
+        if source_param:
+            qs = qs.filter(source=source_param.strip().upper())
+
+        from_date = self.request.query_params.get("from_date")
+        if from_date:
+            qs = qs.filter(invoice_date__gte=from_date)
+
+        to_date = self.request.query_params.get("to_date")
+        if to_date:
+            qs = qs.filter(invoice_date__lte=to_date)
 
         search = self.request.query_params.get("search")
         if search:
             qs = qs.filter(
                 models.Q(invoice_number__icontains=search)
+                | models.Q(external_reference__icontains=search)
                 | models.Q(customer__name__icontains=search)
+                | models.Q(customer_name__icontains=search)
                 | models.Q(sales_order__order_number__icontains=search)
             )
 
         return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = ManualInvoiceCreateInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        attachment = request.FILES.get("attachment")
+
+        invoice = create_manual_invoice(
+            invoice_number=data["invoice_number"],
+            invoice_date=data["invoice_date"],
+            customer=data["customer_id"],
+            items_data=data["items"],
+            manual_entry_reason=data["manual_entry_reason"],
+            stock_treatment=data["stock_treatment"],
+            created_by=request.user,
+            warehouse=data.get("warehouse_id"),
+            salesman=data.get("salesman_id"),
+            sales_order=data.get("sales_order_id"),
+            delivery=data.get("delivery_id"),
+            payment_mode=data.get("payment_mode", "CREDIT"),
+            paid_amount=data.get("paid_amount"),
+            payment_date=data.get("payment_date"),
+            payment_reference=data.get("payment_reference", ""),
+            existing_payment_id=data.get("existing_payment_id"),
+            notes=data.get("notes", ""),
+            attachment=attachment,
+            idempotency_key=data.get("idempotency_key"),
+            confirm_already_deducted=data.get("confirm_already_deducted", False),
+        )
+        return Response(self.get_serializer(invoice).data, status=status.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        serializer = ManualInvoiceUpdateInputSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        attachment = request.FILES.get("attachment")
+        updated = update_manual_invoice(
+            invoice=invoice,
+            data=serializer.validated_data,
+            updated_by=request.user,
+            attachment=attachment,
+        )
+        return Response(self.get_serializer(updated).data, status=status.HTTP_200_OK)
+
+    def destroy(self, request, *args, **kwargs):
+        return Response(
+            {"error": "Finalized tax invoices cannot be deleted."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    @action(detail=False, methods=["get"], url_path="check-number")
+    def check_number(self, request):
+        """Checks whether a manual invoice number is unique across all invoices."""
+        raw_num = " ".join((request.query_params.get("invoice_number") or "").split())
+        exclude_id = request.query_params.get("exclude_id")
+        if not raw_num:
+            return Response({"available": False, "message": "Enter an invoice number to verify."})
+
+        qs = Invoice.objects.filter(
+            models.Q(invoice_number__iexact=raw_num) | models.Q(external_reference__iexact=raw_num)
+        )
+        if exclude_id:
+            qs = qs.exclude(id=exclude_id)
+        existing = qs.first()
+        if existing:
+            return Response({
+                "available": False,
+                "existing_invoice_id": str(existing.id),
+                "existing_invoice_number": existing.invoice_number,
+                "message": (
+                    f"Duplicate: '{raw_num}' already exists on {existing.invoice_number} "
+                    f"({existing.get_source_display()}, {existing.invoice_date})."
+                ),
+            })
+        return Response({"available": True, "message": f"'{raw_num}' is available."})
+
+    @action(detail=True, methods=["post"], url_path="reconcile-manual")
+    def reconcile_manual(self, request, pk=None):
+        """
+        Scenario C: Safely link a handwritten/manual reference & scan onto an existing
+        CRM invoice without creating duplicate sales, stock movements, or payments.
+        """
+        invoice = self.get_object()
+        serializer = ManualReconcileInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        attachment = request.FILES.get("attachment")
+        updated = reconcile_manual_reference(
+            invoice=invoice,
+            external_reference=serializer.validated_data["external_reference"],
+            reason=serializer.validated_data["reason"],
+            actor=request.user,
+            attachment=attachment,
+        )
+        return Response(self.get_serializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], url_path="attachment")
+    def attachment(self, request, pk=None):
+        """Download or view uploaded handwritten invoice photo/PDF."""
+        invoice = self.get_object()
+        if not invoice.attachment:
+            return Response(
+                {"error": "No handwritten invoice attachment uploaded for this invoice."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            content_type, _ = mimetypes.guess_type(invoice.attachment.name)
+            filename = Path(invoice.attachment.name).name
+            response = FileResponse(
+                invoice.attachment.open("rb"),
+                content_type=content_type or "application/octet-stream",
+            )
+            response["Content-Disposition"] = f'inline; filename="{filename}"'
+            return response
+        except FileNotFoundError:
+            return Response(
+                {"error": "Attachment file could not be found on storage."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
@@ -1535,24 +1707,25 @@ class DirectSaleView(APIView):
 class SalesConfigView(APIView):
     """
     GET /api/v1/sales/config/
-    Returns company tax profile and defaults (TRN, Tax Rate, Currency, Address).
+    PATCH /api/v1/sales/config/ (Owner / Accountant only)
+    Returns or updates company tax profile and defaults (TRN, Tax Rate, Currency, Address).
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        return Response(
-            {
-                "company_name": getattr(settings, "COMPANY_NAME", "Jadeed Al Jazeera Egg Trading LLC"),
-                "company_address": getattr(settings, "COMPANY_ADDRESS", "Warehouse 12, Al Aweer Wholesale Market, Dubai, UAE"),
-                "company_phone": getattr(settings, "COMPANY_PHONE", "+971 4 000 0000"),
-                "company_email": getattr(settings, "COMPANY_EMAIL", "accounts@jadeedaljazeera.ae"),
-                "company_trn": getattr(settings, "COMPANY_TRN", "100234567800003"),
-                "default_tax_rate": getattr(settings, "DEFAULT_TAX_RATE", 5.00),
-                "currency": getattr(settings, "DEFAULT_CURRENCY", "AED"),
-            },
-            status=status.HTTP_200_OK,
-        )
+        return Response(get_company_tax_profile(), status=status.HTTP_200_OK)
+
+    def patch(self, request):
+        if request.user.role not in (UserRole.OWNER, UserRole.ACCOUNTANT):
+            return Response(
+                {"error": "Only Owners and Accountants can update company tax settings."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = CompanyTaxProfileUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_company_tax_profile(serializer.validated_data, updated_by=request.user)
+        return Response(updated, status=status.HTTP_200_OK)
 
 
 class SalesDashboardSummaryView(APIView):
@@ -1565,14 +1738,23 @@ class SalesDashboardSummaryView(APIView):
 
     def get(self, request):
         user = request.user
+        if user.role == UserRole.WAREHOUSE:
+            return Response(
+                {"error": "Warehouse staff are not permitted to access sales revenue metrics."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         orders_qs = SalesOrder.objects.all()
-        invoices_qs = Invoice.objects.all()
+        invoices_qs = Invoice.objects.exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
 
         if user.role == UserRole.SALESMAN:
             orders_qs = orders_qs.filter(models.Q(salesman=user) | models.Q(customer__assigned_salesman=user))
-            invoices_qs = invoices_qs.filter(models.Q(sales_order__salesman=user) | models.Q(customer__assigned_salesman=user))
+            invoices_qs = invoices_qs.filter(
+                models.Q(sales_order__salesman=user)
+                | models.Q(stock_salesman=user)
+                | models.Q(customer__assigned_salesman=user)
+            )
 
-        today = datetime.date.today()
+        today = timezone.localdate()
         month_start = today.replace(day=1)
 
         total_orders = orders_qs.count()
@@ -2050,6 +2232,14 @@ class ReportsExportView(APIView):
             csv_data = export_outstanding_receivables_csv()
             response = HttpResponse(csv_data, content_type="text/csv")
             response["Content-Disposition"] = 'attachment; filename="Outstanding_Receivables_Report.csv"'
+            return response
+        elif report_type in ("daily-sales", "daily_sales"):
+            start_date = request.query_params.get("start_date")
+            end_date = request.query_params.get("end_date")
+            source = request.query_params.get("source")
+            csv_data = export_daily_sales_csv(start_date=start_date, end_date=end_date, source=source)
+            response = HttpResponse(csv_data, content_type="text/csv")
+            response["Content-Disposition"] = 'attachment; filename="Daily_Sales_Invoices_Report.csv"'
             return response
         else:
             return Response({"error": f"Unknown report type '{report_type}'."}, status=status.HTTP_400_BAD_REQUEST)

@@ -417,16 +417,19 @@ class IsDeliveryPermission(BaseRolePermission):
 
 class IsInvoicePermission(BaseRolePermission):
     """
-    Commercial Tax Invoice policy:
-      - OWNER, MANAGER, ACCOUNTANT: Full access.
-      - SALESMAN: Read-only for their assigned customers' invoices.
+    Commercial Tax Invoice policy (Automatic & Manual):
+      - OWNER, MANAGER, ACCOUNTANT: View, create manual invoices, edit manual invoices, reconcile.
+      - SALESMAN: Read-only for their own / assigned customers' invoices.
       - WAREHOUSE: Denied.
+      - DELETE: Strictly forbidden for all roles to preserve finalized tax & accounting records.
     """
 
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
         if request.user.role == UserRole.WAREHOUSE:
+            return False
+        if request.method == "DELETE":
             return False
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return True
@@ -435,6 +438,8 @@ class IsInvoicePermission(BaseRolePermission):
     def has_object_permission(self, request, view, obj):
         if not super().has_permission(request, view):
             return False
+        if request.method == "DELETE":
+            return False
         if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
             return True
         if request.user.role == UserRole.SALESMAN:
@@ -442,6 +447,7 @@ class IsInvoicePermission(BaseRolePermission):
                 return False
             return (
                 (obj.sales_order and obj.sales_order.salesman_id == request.user.id)
+                or obj.stock_salesman_id == request.user.id
                 or obj.customer.assigned_salesman_id == request.user.id
             )
         return False

@@ -11,14 +11,18 @@ Implements:
 """
 
 from decimal import Decimal, ROUND_HALF_UP
+import datetime
 import io
+from pathlib import Path
 import uuid
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from .models import (
+    CompanyTaxProfile,
+    CountryOfOrigin,
     Customer,
     DailyClosing,
     DailyClosingStatus,
@@ -26,11 +30,17 @@ from .models import (
     DeliveryItem,
     DeliveryStatus,
     Invoice,
+    InvoiceAuditAction,
+    InvoiceAuditLog,
     InvoiceItem,
+    InvoiceSource,
     InvoiceStatus,
+    ManualStockTreatment,
     MovementType,
     OrderStatus,
     PackagingUnit,
+    Payment,
+    PaymentMethod,
     Product,
     ProductPrice,
     SalesOrder,
@@ -43,9 +53,90 @@ from .models import (
     Warehouse,
 )
 from .inventory_service import calculate_base_quantity, get_available_stock, get_location_balance
+from .pdf_service import NumberedCanvas, get_company_logo_flowable
 
 # Default UAE VAT rate
 DEFAULT_VAT_RATE = Decimal(getattr(settings, "DEFAULT_TAX_RATE", "5.00"))
+ALLOWED_INVOICE_ATTACHMENT_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+MAX_INVOICE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def get_company_tax_profile() -> dict:
+    """
+    Returns active company profile and TRN configuration.
+    Prefers persisted CompanyTaxProfile when present, falling back to Django settings/.env.
+    """
+    profile = CompanyTaxProfile.objects.order_by("-updated_at").first()
+    env_trn = getattr(settings, "COMPANY_TRN", "100234567800003")
+    if profile:
+        return {
+            "company_name": profile.company_name or getattr(settings, "COMPANY_NAME", "Jadeed Al Jazeera Egg Trading LLC"),
+            "company_address": profile.company_address or getattr(settings, "COMPANY_ADDRESS", "Al Aweer Fruit & Vegetable Market Zone C, Dubai, UAE"),
+            "company_phone": profile.company_phone or getattr(settings, "COMPANY_PHONE", "+971 4 333 4567"),
+            "company_email": profile.company_email or getattr(settings, "COMPANY_EMAIL", "sales@jadeedaljazeera.ae"),
+            "company_trn": profile.company_trn or env_trn,
+            "is_trn_verified": bool(profile.is_trn_verified),
+            "default_tax_rate": getattr(settings, "DEFAULT_TAX_RATE", "5.00"),
+            "currency": getattr(settings, "DEFAULT_CURRENCY", "AED"),
+        }
+    return {
+        "company_name": getattr(settings, "COMPANY_NAME", "Jadeed Al Jazeera Egg Trading LLC"),
+        "company_address": getattr(settings, "COMPANY_ADDRESS", "Al Aweer Fruit & Vegetable Market Zone C, Dubai, UAE"),
+        "company_phone": getattr(settings, "COMPANY_PHONE", "+971 4 333 4567"),
+        "company_email": getattr(settings, "COMPANY_EMAIL", "sales@jadeedaljazeera.ae"),
+        "company_trn": env_trn,
+        "is_trn_verified": False,
+        "default_tax_rate": getattr(settings, "DEFAULT_TAX_RATE", "5.00"),
+        "currency": getattr(settings, "DEFAULT_CURRENCY", "AED"),
+    }
+
+
+def update_company_tax_profile(data: dict, updated_by: User) -> dict:
+    """Updates or creates the persisted CompanyTaxProfile for verified TRN & company info."""
+    profile = CompanyTaxProfile.objects.order_by("-updated_at").first()
+    defaults = get_company_tax_profile()
+    if not profile:
+        profile = CompanyTaxProfile(
+            company_name=defaults["company_name"],
+            company_address=defaults["company_address"],
+            company_phone=defaults["company_phone"],
+            company_email=defaults["company_email"],
+            company_trn=defaults["company_trn"],
+        )
+
+    for field in ("company_name", "company_address", "company_phone", "company_email", "company_trn"):
+        if field in data and data[field] is not None:
+            setattr(profile, field, str(data[field]).strip())
+
+    if "is_trn_verified" in data:
+        profile.is_trn_verified = bool(data["is_trn_verified"])
+    elif "company_trn" in data and str(data["company_trn"]).strip():
+        profile.is_trn_verified = True
+
+    profile.updated_by = updated_by
+    profile.save()
+    return get_company_tax_profile()
+
+
+def validate_invoice_attachment(attachment) -> None:
+    """Validates optional handwritten invoice photo/PDF attachment."""
+    if not attachment:
+        return
+    ext = Path(getattr(attachment, "name", "") or "").suffix.lower()
+    if ext not in ALLOWED_INVOICE_ATTACHMENT_EXTENSIONS:
+        raise ValidationError(
+            {
+                "attachment": (
+                    f"Unsupported file type '{ext or 'unknown'}'. "
+                    "Allowed formats: PDF, JPG, JPEG, PNG, WEBP."
+                )
+            }
+        )
+    size = getattr(attachment, "size", 0) or 0
+    if size > MAX_INVOICE_ATTACHMENT_BYTES:
+        raise ValidationError(
+            {"attachment": "Attachment file size cannot exceed 10 MB."}
+        )
 
 
 def generate_business_code(prefix: str, model_class, field_name: str) -> str:
@@ -469,15 +560,28 @@ def generate_invoice_for_delivery(
     """
     customer = delivery.order.customer
     invoice_number = generate_business_code("INV", Invoice, "invoice_number")
+    company_profile = get_company_tax_profile()
+    actor = created_by or delivery.salesman
 
     invoice = Invoice.objects.create(
         invoice_number=invoice_number,
+        source=InvoiceSource.AUTOMATIC,
+        stock_treatment=ManualStockTreatment.NOT_APPLICABLE,
         customer=customer,
         sales_order=delivery.order,
         delivery=delivery,
         invoice_date=delivery.delivery_date,
+        company_name=company_profile["company_name"],
+        company_address=company_profile["company_address"],
+        company_phone=company_profile["company_phone"],
+        company_email=company_profile["company_email"],
+        company_trn=company_profile["company_trn"],
+        customer_name=customer.name,
+        customer_phone=customer.phone,
+        customer_address=f"{customer.area}, {customer.address}".strip(", "),
+        customer_trn=customer.trn or "",
         status=InvoiceStatus.ISSUED,
-        created_by=created_by or delivery.salesman,
+        created_by=actor,
     )
 
     subtotal = Decimal("0.00")
@@ -496,6 +600,7 @@ def generate_invoice_for_delivery(
         )
 
         pkg_name = order_item.packaging_unit.get_name_display() if order_item.packaging_unit else "Pieces"
+        eggs_per_unit = order_item.packaging_unit.eggs_per_unit if order_item.packaging_unit else 1
         cost_price, is_est = resolve_current_unit_cost(order_item.product, order_item.packaging_unit, invoice.invoice_date)
 
         InvoiceItem.objects.create(
@@ -503,8 +608,11 @@ def generate_invoice_for_delivery(
             product=order_item.product,
             product_name=order_item.product.name,
             product_code=order_item.product.product_code,
+            egg_type=order_item.product.get_egg_type_display(),
+            size=order_item.product.get_size_display(),
             packaging_unit=order_item.packaging_unit,
             packaging_unit_name=pkg_name,
+            eggs_per_unit=eggs_per_unit,
             quantity=qty_delivered,
             base_quantity=base_qty_delivered,
             unit_price=order_item.unit_price,
@@ -537,6 +645,15 @@ def generate_invoice_for_delivery(
             "total_amount",
         ]
     )
+
+    if actor:
+        InvoiceAuditLog.objects.create(
+            invoice=invoice,
+            action=InvoiceAuditAction.CREATED,
+            actor=actor,
+            reason=f"Automatic tax invoice generated from delivery {delivery.delivery_number}.",
+            changes={"source": InvoiceSource.AUTOMATIC, "delivery_number": delivery.delivery_number},
+        )
 
     return invoice
 
@@ -713,12 +830,25 @@ def create_direct_sale(
 
             # 4. Create Invoice
             invoice_number = generate_business_code("INV", Invoice, "invoice_number")
+            company_profile = get_company_tax_profile()
+            actor = created_by or salesman
             invoice = Invoice.objects.create(
                 invoice_number=invoice_number,
+                source=InvoiceSource.AUTOMATIC,
+                stock_treatment=ManualStockTreatment.NOT_APPLICABLE,
                 customer=customer,
                 sales_order=order,
                 delivery=delivery,
                 invoice_date=timezone.localdate(),
+                company_name=company_profile["company_name"],
+                company_address=company_profile["company_address"],
+                company_phone=company_profile["company_phone"],
+                company_email=company_profile["company_email"],
+                company_trn=company_profile["company_trn"],
+                customer_name=customer.name,
+                customer_phone=customer.phone,
+                customer_address=f"{customer.area}, {customer.address}".strip(", "),
+                customer_trn=customer.trn or "",
                 subtotal=subtotal,
                 discount_amount=total_discount,
                 taxable_amount=subtotal - total_discount,
@@ -726,7 +856,7 @@ def create_direct_sale(
                 total_amount=total_amount,
                 status=InvoiceStatus.ISSUED,
                 notes=notes.strip(),
-                created_by=created_by or salesman,
+                created_by=actor,
             )
 
             # 5. Create Order Items, Stock Movement, Delivery Items & Invoice Items
@@ -754,7 +884,7 @@ def create_direct_sale(
                     base_quantity=line["base_quantity"],
                     reference_number=f"DIR-{order_number}",
                     notes=f"Direct Sale to {customer.name}",
-                    created_by=created_by or salesman,
+                    created_by=actor,
                 )
 
                 DeliveryItem.objects.create(
@@ -766,6 +896,7 @@ def create_direct_sale(
                 )
 
                 pkg_name = line["packaging_unit"].get_name_display() if line["packaging_unit"] else "Pieces"
+                eggs_per_unit = line["packaging_unit"].eggs_per_unit if line["packaging_unit"] else 1
                 cost_price, is_est = resolve_current_unit_cost(line["product"], line["packaging_unit"], invoice.invoice_date)
 
                 InvoiceItem.objects.create(
@@ -773,8 +904,11 @@ def create_direct_sale(
                     product=line["product"],
                     product_name=line["product"].name,
                     product_code=line["product"].product_code,
+                    egg_type=line["product"].get_egg_type_display(),
+                    size=line["product"].get_size_display(),
                     packaging_unit=line["packaging_unit"],
                     packaging_unit_name=pkg_name,
+                    eggs_per_unit=eggs_per_unit,
                     quantity=line["quantity"],
                     base_quantity=line["base_quantity"],
                     unit_price=line["unit_price"],
@@ -785,6 +919,15 @@ def create_direct_sale(
                     line_total=line["line_total"],
                     cost_price=cost_price,
                     is_cost_estimated=is_est,
+                )
+
+            if actor:
+                InvoiceAuditLog.objects.create(
+                    invoice=invoice,
+                    action=InvoiceAuditAction.CREATED,
+                    actor=actor,
+                    reason=f"Automatic tax invoice generated from direct van sale {order_number}.",
+                    changes={"source": InvoiceSource.AUTOMATIC, "order_number": order_number},
                 )
 
             # 6. Post-deduction check: strictly prevent negative inventory
@@ -807,12 +950,731 @@ def create_direct_sale(
 
 
 # ---------------------------------------------------------------------------
+# Manual Sales Invoice Workflow (Handwritten / Offline / Reconciled)
+# ---------------------------------------------------------------------------
+def _parse_invoice_date(value) -> datetime.date:
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.date.fromisoformat(value.strip())
+        except ValueError:
+            raise ValidationError({"invoice_date": "Invalid invoice date format. Expected YYYY-MM-DD."})
+    raise ValidationError({"invoice_date": "Original invoice date is required."})
+
+
+def _check_duplicate_invoice_number(invoice_number: str, exclude_id=None) -> str:
+    clean_num = " ".join((invoice_number or "").split())
+    if not clean_num:
+        raise ValidationError({"invoice_number": "Manual invoice number is required."})
+    if len(clean_num) > 50:
+        raise ValidationError({"invoice_number": "Invoice number cannot exceed 50 characters."})
+
+    inv_qs = Invoice.objects.filter(
+        models.Q(invoice_number__iexact=clean_num) | models.Q(external_reference__iexact=clean_num)
+    )
+    if exclude_id:
+        inv_qs = inv_qs.exclude(id=exclude_id)
+    existing = inv_qs.first()
+    if existing:
+        raise ValidationError(
+            {
+                "invoice_number": (
+                    f"Invoice number '{clean_num}' already exists on invoice "
+                    f"{existing.invoice_number} ({existing.get_source_display()}, {existing.invoice_date}). "
+                    "Duplicate invoice numbers are not permitted."
+                )
+            }
+        )
+    return clean_num
+
+
+def create_manual_invoice(
+    *,
+    invoice_number: str,
+    invoice_date,
+    customer: Customer | str | uuid.UUID,
+    items_data: list,
+    manual_entry_reason: str,
+    stock_treatment: str,
+    created_by: User,
+    warehouse: Warehouse | str | uuid.UUID | None = None,
+    salesman: User | int | None = None,
+    sales_order: SalesOrder | str | uuid.UUID | None = None,
+    delivery: Delivery | str | uuid.UUID | None = None,
+    payment_mode: str = "CREDIT",
+    paid_amount=None,
+    payment_date=None,
+    payment_reference: str = "",
+    existing_payment_id: str | uuid.UUID | None = None,
+    notes: str = "",
+    attachment=None,
+    idempotency_key: str | None = None,
+    confirm_already_deducted: bool = False,
+) -> Invoice:
+    """
+    Creates a Manual Sales Invoice integrated with existing CRM invoices, inventory, and payments.
+    Enforces:
+      - Role authorization (OWNER / MANAGER / ACCOUNTANT)
+      - Strict duplicate invoice number rejection across Automatic & Manual invoices
+      - Explicit stock treatment: DEDUCT_NOW (posts StockMovement once) or ALREADY_DEDUCTED (no duplicate movement)
+      - Optional linkage to an existing SalesOrder/Delivery without duplicating existing active invoices
+      - Exact 5% UAE VAT Decimal arithmetic (ROUND_HALF_UP)
+      - Optional single atomic Payment + PaymentAllocation creation or existing payment linkage
+      - Immutable InvoiceAuditLog entry
+    """
+    if not created_by or created_by.role not in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+        raise ValidationError({"detail": "Only Owners, Managers, or Accountants can create manual invoices."})
+
+    clean_key = idempotency_key.strip() if idempotency_key and isinstance(idempotency_key, str) else None
+    if clean_key:
+        existing_by_key = Invoice.objects.filter(idempotency_key=clean_key).first()
+        if existing_by_key:
+            return existing_by_key
+
+    clean_num = _check_duplicate_invoice_number(invoice_number)
+    parsed_date = _parse_invoice_date(invoice_date)
+
+    reason_text = (manual_entry_reason or "").strip()
+    if not reason_text:
+        raise ValidationError({"manual_entry_reason": "Please provide a reason for manual invoice entry."})
+
+    validate_invoice_attachment(attachment)
+
+    if not isinstance(customer, Customer):
+        customer = Customer.objects.filter(id=customer).first()
+        if not customer:
+            raise ValidationError({"customer_id": "Selected customer was not found."})
+    if not customer.is_active:
+        raise ValidationError({"customer_id": "Cannot issue manual invoices for deactivated customers."})
+
+    if not items_data or len(items_data) == 0:
+        raise ValidationError({"items": "At least one egg product line item is required."})
+
+    if stock_treatment not in (ManualStockTreatment.DEDUCT_NOW, ManualStockTreatment.ALREADY_DEDUCTED):
+        raise ValidationError(
+            {
+                "stock_treatment": (
+                    "Please explicitly confirm whether stock should be deducted now (DEDUCT_NOW) "
+                    "or was already recorded/deducted (ALREADY_DEDUCTED)."
+                )
+            }
+        )
+
+    if warehouse and not isinstance(warehouse, Warehouse):
+        warehouse = Warehouse.objects.filter(id=warehouse, is_active=True).first()
+        if not warehouse:
+            raise ValidationError({"warehouse_id": "Selected warehouse was not found or is inactive."})
+
+    if salesman and not isinstance(salesman, User):
+        salesman = User.objects.filter(id=salesman, is_active=True).first()
+        if not salesman:
+            raise ValidationError({"salesman_id": "Selected salesman was not found or is inactive."})
+
+    if sales_order and not isinstance(sales_order, SalesOrder):
+        sales_order = SalesOrder.objects.filter(id=sales_order).first()
+        if not sales_order:
+            raise ValidationError({"sales_order_id": "Linked sales order was not found."})
+
+    if delivery and not isinstance(delivery, Delivery):
+        delivery = Delivery.objects.filter(id=delivery).first()
+        if not delivery:
+            raise ValidationError({"delivery_id": "Linked delivery was not found."})
+
+    if delivery and not sales_order:
+        sales_order = delivery.order
+
+    if sales_order and sales_order.customer_id != customer.id:
+        raise ValidationError({"sales_order_id": "Linked sales order belongs to a different customer."})
+    if delivery and delivery.order.customer_id != customer.id:
+        raise ValidationError({"delivery_id": "Linked delivery belongs to a different customer."})
+
+    # Validate stock treatment rules
+    if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+        if sales_order or delivery:
+            raise ValidationError(
+                {
+                    "stock_treatment": (
+                        "Cannot deduct stock again when linking an existing Sales Order or Delivery. "
+                        "Use ALREADY_DEDUCTED or reconcile onto the existing sale."
+                    )
+                }
+            )
+        if not warehouse and not salesman:
+            raise ValidationError(
+                {
+                    "stock_treatment": (
+                        "Please select a Warehouse or Salesman Van from which to deduct egg stock."
+                    )
+                }
+            )
+        if warehouse and salesman:
+            raise ValidationError(
+                {"stock_treatment": "Choose either a Warehouse OR a Salesman Van for stock deduction, not both."}
+            )
+        if salesman and DailyClosing.objects.filter(
+            salesman=salesman, closing_date=parsed_date, status=DailyClosingStatus.APPROVED
+        ).exists():
+            raise ValidationError(
+                {
+                    "non_field_errors": [
+                        f"Cannot deduct van stock for {parsed_date} because Daily Closing for "
+                        f"{salesman.get_full_name() or salesman.email} is already APPROVED."
+                    ]
+                }
+            )
+    else:
+        # ALREADY_DEDUCTED: Prevent silent ambiguity and duplicate invoicing of existing sales
+        if not sales_order and not delivery and not confirm_already_deducted:
+            raise ValidationError(
+                {
+                    "confirm_already_deducted": (
+                        "Please confirm that stock was already deducted elsewhere or link the existing sale "
+                        "before saving without a stock movement."
+                    )
+                }
+            )
+        if sales_order:
+            existing_order_inv = (
+                Invoice.objects.filter(sales_order=sales_order)
+                .exclude(status=InvoiceStatus.CANCELLED)
+                .first()
+            )
+            if existing_order_inv:
+                raise ValidationError(
+                    {
+                        "sales_order_id": (
+                            f"Sales Order {sales_order.order_number} already has active invoice "
+                            f"{existing_order_inv.invoice_number}. To avoid duplicate sales, VAT, and receivables, "
+                            f"use 'Reconcile Handwritten Reference' on {existing_order_inv.invoice_number} instead."
+                        )
+                    }
+                )
+        if delivery:
+            existing_del_inv = (
+                Invoice.objects.filter(delivery=delivery)
+                .exclude(status=InvoiceStatus.CANCELLED)
+                .first()
+            )
+            if existing_del_inv:
+                raise ValidationError(
+                    {
+                        "delivery_id": (
+                            f"Delivery {delivery.delivery_number} already has active invoice "
+                            f"{existing_del_inv.invoice_number}. Reconcile on the existing invoice instead."
+                        )
+                    }
+                )
+
+    payment_mode_clean = (payment_mode or "CREDIT").upper()
+    if payment_mode_clean not in ("CREDIT", "UNPAID", "CASH", "CARD", "BANK_TRANSFER", "ALREADY_RECORDED"):
+        raise ValidationError({"payment_mode": f"Invalid payment mode '{payment_mode}'."})
+
+    try:
+        with transaction.atomic():
+            source_loc = None
+            if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+                if warehouse:
+                    source_loc = StockLocation.get_warehouse_location(warehouse)
+                else:
+                    source_loc = StockLocation.get_salesman_location(salesman)
+                StockLocation.objects.select_for_update().get(id=source_loc.id)
+
+            customer_loc = StockLocation.get_customer_location(customer)
+
+            validated_lines = []
+            required_eggs_by_product = {}
+
+            for idx, line in enumerate(items_data, start=1):
+                product = Product.objects.filter(id=line["product_id"]).first()
+                if not product:
+                    raise ValidationError({"items": f"Line {idx}: Product not found."})
+                if not product.is_active:
+                    raise ValidationError({"items": f"Line {idx}: Product '{product.name}' is inactive."})
+
+                packaging_unit = None
+                if line.get("packaging_unit_id"):
+                    packaging_unit = PackagingUnit.objects.filter(id=line["packaging_unit_id"]).first()
+                    if not packaging_unit:
+                        raise ValidationError({"items": f"Line {idx}: Packaging unit not found."})
+
+                origin_country = None
+                if line.get("country_of_origin_id"):
+                    origin_country = CountryOfOrigin.objects.filter(id=line["country_of_origin_id"]).first()
+                    if not origin_country:
+                        raise ValidationError({"items": f"Line {idx}: Selected country of origin not found."})
+
+                quantity = int(line["quantity"])
+                if quantity <= 0:
+                    raise ValidationError({"items": f"Line {idx}: Quantity must be greater than zero."})
+
+                base_quantity = calculate_base_quantity(quantity, packaging_unit)
+                required_eggs_by_product[product.id] = (
+                    required_eggs_by_product.get(product.id, 0) + base_quantity
+                )
+
+                unit_price_val = line.get("unit_price")
+                if unit_price_val is not None and str(unit_price_val).strip() != "":
+                    unit_price = Decimal(str(unit_price_val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                else:
+                    unit_price = get_current_unit_price(product, packaging_unit)
+                if unit_price <= Decimal("0.00"):
+                    raise ValidationError(
+                        {"items": f"Line {idx}: Selling price must be greater than zero for '{product.name}'."}
+                    )
+
+                discount_val = Decimal(str(line.get("discount") or "0.00")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if discount_val < Decimal("0.00"):
+                    raise ValidationError({"items": f"Line {idx}: Discount cannot be negative."})
+
+                tax_rate_val = Decimal(str(line.get("tax_rate", str(DEFAULT_VAT_RATE)))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                gross, disc, taxable, tax, line_total = calculate_line_amounts(
+                    quantity, unit_price, discount_val, tax_rate_val
+                )
+
+                validated_lines.append({
+                    "product": product,
+                    "packaging_unit": packaging_unit,
+                    "country_of_origin": origin_country,
+                    "quantity": quantity,
+                    "base_quantity": base_quantity,
+                    "unit_price": unit_price,
+                    "discount": disc,
+                    "taxable": taxable,
+                    "tax_rate": tax_rate_val,
+                    "tax_amount": tax,
+                    "line_total": line_total,
+                    "gross": gross,
+                })
+
+            # Combined stock sufficiency check before posting any StockMovement
+            if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+                for prod_id, needed_eggs in required_eggs_by_product.items():
+                    prod_obj = Product.objects.get(id=prod_id)
+                    available_eggs = get_available_stock(source_loc, prod_obj)
+                    if available_eggs < needed_eggs:
+                        raise ValidationError(
+                            {
+                                "items": (
+                                    f"Insufficient stock at '{source_loc.name}' for '{prod_obj.name}'. "
+                                    f"Required: {needed_eggs} eggs, Available: {available_eggs} eggs."
+                                )
+                            }
+                        )
+
+            subtotal = sum((l["gross"] for l in validated_lines), Decimal("0.00"))
+            total_discount = sum((l["discount"] for l in validated_lines), Decimal("0.00"))
+            total_taxable = sum((l["taxable"] for l in validated_lines), Decimal("0.00"))
+            total_tax = sum((l["tax_amount"] for l in validated_lines), Decimal("0.00"))
+            total_amount = sum((l["line_total"] for l in validated_lines), Decimal("0.00"))
+
+            company_profile = get_company_tax_profile()
+
+            invoice = Invoice.objects.create(
+                invoice_number=clean_num,
+                source=InvoiceSource.MANUAL,
+                manual_entry_reason=reason_text,
+                attachment=attachment,
+                stock_treatment=stock_treatment,
+                stock_warehouse=warehouse,
+                stock_salesman=salesman,
+                idempotency_key=clean_key,
+                customer=customer,
+                sales_order=sales_order,
+                delivery=delivery,
+                invoice_date=parsed_date,
+                company_name=company_profile["company_name"],
+                company_address=company_profile["company_address"],
+                company_phone=company_profile["company_phone"],
+                company_email=company_profile["company_email"],
+                company_trn=company_profile["company_trn"],
+                customer_name=customer.name,
+                customer_phone=customer.phone,
+                customer_address=f"{customer.area}, {customer.address}".strip(", "),
+                customer_trn=customer.trn or "",
+                subtotal=subtotal,
+                discount_amount=total_discount,
+                taxable_amount=total_taxable,
+                tax_amount=total_tax,
+                total_amount=total_amount,
+                status=InvoiceStatus.ISSUED,
+                notes=(notes or "").strip(),
+                created_by=created_by,
+                updated_by=created_by,
+            )
+
+            for l in validated_lines:
+                pkg_name = l["packaging_unit"].get_name_display() if l["packaging_unit"] else "Pieces"
+                eggs_per_unit = l["packaging_unit"].eggs_per_unit if l["packaging_unit"] else 1
+                cost_price, is_est = resolve_current_unit_cost(l["product"], l["packaging_unit"], parsed_date)
+
+                InvoiceItem.objects.create(
+                    invoice=invoice,
+                    product=l["product"],
+                    product_name=l["product"].name,
+                    product_code=l["product"].product_code,
+                    egg_type=l["product"].get_egg_type_display(),
+                    size=l["product"].get_size_display(),
+                    country_of_origin=l["country_of_origin"],
+                    country_of_origin_name=l["country_of_origin"].name if l["country_of_origin"] else "",
+                    packaging_unit=l["packaging_unit"],
+                    packaging_unit_name=pkg_name,
+                    eggs_per_unit=eggs_per_unit,
+                    quantity=l["quantity"],
+                    base_quantity=l["base_quantity"],
+                    unit_price=l["unit_price"],
+                    discount=l["discount"],
+                    taxable_amount=l["taxable"],
+                    tax_rate=l["tax_rate"],
+                    tax_amount=l["tax_amount"],
+                    line_total=l["line_total"],
+                    cost_price=cost_price,
+                    is_cost_estimated=is_est,
+                )
+
+                if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+                    StockMovement.objects.create(
+                        product=l["product"],
+                        source_location=source_loc,
+                        destination_location=customer_loc,
+                        movement_type=MovementType.SALE,
+                        quantity=l["quantity"],
+                        packaging_unit=l["packaging_unit"],
+                        base_quantity=l["base_quantity"],
+                        reference_number=f"MINV-{clean_num}",
+                        notes=f"Manual Invoice {clean_num} ({reason_text[:120]})",
+                        created_by=created_by,
+                    )
+
+            if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+                for prod_id in required_eggs_by_product:
+                    prod_obj = Product.objects.get(id=prod_id)
+                    if get_location_balance(source_loc, product=prod_obj) < 0:
+                        raise ValidationError(
+                            {"items": f"Concurrent stock conflict for '{prod_obj.name}'."}
+                        )
+
+            # Payment integration (reuse existing payment_service, never duplicate)
+            payment_created_num = None
+            if payment_mode_clean in (PaymentMethod.CASH, PaymentMethod.CARD, PaymentMethod.BANK_TRANSFER):
+                from .payment_service import record_payment
+
+                if paid_amount is None or str(paid_amount).strip() == "":
+                    pay_amt = total_amount
+                else:
+                    pay_amt = Decimal(str(paid_amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+                if pay_amt <= Decimal("0.00"):
+                    raise ValidationError({"paid_amount": "Paid amount must be greater than zero for cash/card/bank payments."})
+                if pay_amt > total_amount:
+                    raise ValidationError(
+                        {"paid_amount": f"Paid amount ({pay_amt} AED) cannot exceed invoice total ({total_amount} AED)."}
+                    )
+
+                tx_pay_date = payment_date or parsed_date
+                if isinstance(tx_pay_date, str):
+                    try:
+                        tx_pay_date = datetime.date.fromisoformat(tx_pay_date.strip())
+                    except ValueError:
+                        raise ValidationError({"payment_date": "Invalid payment date format. Expected YYYY-MM-DD."})
+
+                pay_obj = record_payment(
+                    customer=customer,
+                    amount=pay_amt,
+                    payment_method=payment_mode_clean,
+                    received_by=created_by,
+                    payment_date=tx_pay_date,
+                    reference_number=(payment_reference or clean_num).strip(),
+                    notes=f"Collection recorded with Manual Invoice {clean_num}",
+                    idempotency_key=f"MINV-PAY-{clean_key}" if clean_key else None,
+                    invoice_allocations=[{"invoice_id": str(invoice.id), "amount": str(pay_amt)}],
+                )
+                payment_created_num = pay_obj.payment_number
+                invoice.refresh_from_db()
+
+            elif payment_mode_clean == "ALREADY_RECORDED" and existing_payment_id:
+                from .payment_service import allocate_payment
+
+                existing_pay = Payment.objects.filter(id=existing_payment_id, customer=customer).first()
+                if not existing_pay:
+                    raise ValidationError({"existing_payment_id": "Selected existing payment was not found for this customer."})
+                alloc_amt = min(existing_pay.unallocated_amount, total_amount)
+                if alloc_amt <= Decimal("0.00"):
+                    raise ValidationError({"existing_payment_id": "Selected payment has no remaining unallocated balance."})
+                allocate_payment(existing_pay, [{"invoice_id": str(invoice.id), "amount": str(alloc_amt)}])
+                payment_created_num = existing_pay.payment_number
+                invoice.refresh_from_db()
+
+            InvoiceAuditLog.objects.create(
+                invoice=invoice,
+                action=InvoiceAuditAction.CREATED,
+                actor=created_by,
+                reason=reason_text,
+                changes={
+                    "source": InvoiceSource.MANUAL,
+                    "invoice_number": clean_num,
+                    "invoice_date": str(parsed_date),
+                    "stock_treatment": stock_treatment,
+                    "payment_mode": payment_mode_clean,
+                    "payment_number": payment_created_num,
+                    "total_amount": str(total_amount),
+                },
+            )
+            return invoice
+    except IntegrityError:
+        if clean_key:
+            existing_by_key = Invoice.objects.filter(idempotency_key=clean_key).first()
+            if existing_by_key:
+                return existing_by_key
+        raise ValidationError(
+            {"invoice_number": f"Invoice number '{clean_num}' already exists. Please use a unique invoice number."}
+        )
+
+
+def update_manual_invoice(
+    invoice: Invoice,
+    data: dict,
+    updated_by: User,
+    attachment=None,
+) -> Invoice:
+    """
+    Controlled edit of a Manual Sales Invoice by authorized roles (Owner/Manager/Accountant).
+    Automatic invoices cannot be edited. Every change is logged in InvoiceAuditLog.
+    """
+    if not updated_by or updated_by.role not in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+        raise ValidationError({"detail": "Only Owners, Managers, or Accountants can edit manual invoices."})
+    if invoice.source != InvoiceSource.MANUAL:
+        raise ValidationError({"detail": "Automatic system invoices are immutable and cannot be edited."})
+    if invoice.status == InvoiceStatus.CANCELLED:
+        raise ValidationError({"detail": "Cancelled invoices cannot be edited."})
+
+    edit_reason = (data.get("edit_reason") or "").strip()
+    if not edit_reason:
+        raise ValidationError({"edit_reason": "A documented reason is required when editing a manual invoice."})
+
+    validate_invoice_attachment(attachment)
+
+    with transaction.atomic():
+        locked_inv = Invoice.objects.select_for_update().get(id=invoice.id)
+        diffs = {}
+
+        if "invoice_number" in data and data["invoice_number"] is not None:
+            new_num = _check_duplicate_invoice_number(data["invoice_number"], exclude_id=locked_inv.id)
+            if new_num != locked_inv.invoice_number:
+                diffs["invoice_number"] = {"from": locked_inv.invoice_number, "to": new_num}
+                locked_inv.invoice_number = new_num
+
+        if "invoice_date" in data and data["invoice_date"] is not None:
+            new_date = _parse_invoice_date(data["invoice_date"])
+            if new_date != locked_inv.invoice_date:
+                diffs["invoice_date"] = {"from": str(locked_inv.invoice_date), "to": str(new_date)}
+                locked_inv.invoice_date = new_date
+
+        if "notes" in data and data["notes"] is not None:
+            new_notes = str(data["notes"]).strip()
+            if new_notes != locked_inv.notes:
+                diffs["notes"] = {"from": locked_inv.notes, "to": new_notes}
+                locked_inv.notes = new_notes
+
+        if "manual_entry_reason" in data and data["manual_entry_reason"] is not None:
+            new_reason = str(data["manual_entry_reason"]).strip()
+            if new_reason and new_reason != locked_inv.manual_entry_reason:
+                diffs["manual_entry_reason"] = {"from": locked_inv.manual_entry_reason, "to": new_reason}
+                locked_inv.manual_entry_reason = new_reason
+
+        if "customer_trn" in data and data["customer_trn"] is not None:
+            new_trn = str(data["customer_trn"]).strip()
+            if new_trn != locked_inv.customer_trn:
+                diffs["customer_trn"] = {"from": locked_inv.customer_trn, "to": new_trn}
+                locked_inv.customer_trn = new_trn
+
+        if attachment:
+            diffs["attachment"] = {"from": locked_inv.attachment.name if locked_inv.attachment else "", "to": attachment.name}
+            locked_inv.attachment = attachment
+
+        if "items" in data and data["items"] is not None:
+            if locked_inv.stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+                raise ValidationError(
+                    {
+                        "items": (
+                            "Line items cannot be edited after stock has already been deducted by this manual invoice."
+                        )
+                    }
+                )
+            items_data = data["items"]
+            if not items_data:
+                raise ValidationError({"items": "Invoice must contain at least one item."})
+
+            new_lines = []
+            for idx, line in enumerate(items_data, start=1):
+                product = Product.objects.filter(id=line["product_id"]).first()
+                if not product:
+                    raise ValidationError({"items": f"Line {idx}: Product not found."})
+                packaging_unit = None
+                if line.get("packaging_unit_id"):
+                    packaging_unit = PackagingUnit.objects.filter(id=line["packaging_unit_id"]).first()
+                origin_country = None
+                if line.get("country_of_origin_id"):
+                    origin_country = CountryOfOrigin.objects.filter(id=line["country_of_origin_id"]).first()
+                quantity = int(line["quantity"])
+                if quantity <= 0:
+                    raise ValidationError({"items": f"Line {idx}: Quantity must be greater than zero."})
+                unit_price = Decimal(str(line["unit_price"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if unit_price <= Decimal("0.00"):
+                    raise ValidationError({"items": f"Line {idx}: Unit price must be greater than zero."})
+                discount_val = Decimal(str(line.get("discount") or "0.00")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                tax_rate_val = Decimal(str(line.get("tax_rate", str(DEFAULT_VAT_RATE)))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                gross, disc, taxable, tax, line_total = calculate_line_amounts(
+                    quantity, unit_price, discount_val, tax_rate_val
+                )
+                new_lines.append({
+                    "product": product,
+                    "packaging_unit": packaging_unit,
+                    "country_of_origin": origin_country,
+                    "quantity": quantity,
+                    "base_quantity": calculate_base_quantity(quantity, packaging_unit),
+                    "unit_price": unit_price,
+                    "discount": disc,
+                    "taxable": taxable,
+                    "tax_rate": tax_rate_val,
+                    "tax_amount": tax,
+                    "line_total": line_total,
+                    "gross": gross,
+                })
+
+            new_subtotal = sum((l["gross"] for l in new_lines), Decimal("0.00"))
+            new_discount = sum((l["discount"] for l in new_lines), Decimal("0.00"))
+            new_taxable = sum((l["taxable"] for l in new_lines), Decimal("0.00"))
+            new_tax = sum((l["tax_amount"] for l in new_lines), Decimal("0.00"))
+            new_total = sum((l["line_total"] for l in new_lines), Decimal("0.00"))
+
+            if new_total < locked_inv.total_paid:
+                raise ValidationError(
+                    {
+                        "items": (
+                            f"Updated invoice total ({new_total} AED) cannot be less than "
+                            f"already confirmed payments ({locked_inv.total_paid} AED)."
+                        )
+                    }
+                )
+
+            diffs["total_amount"] = {"from": str(locked_inv.total_amount), "to": str(new_total)}
+            locked_inv.items.all().delete()
+            for l in new_lines:
+                pkg_name = l["packaging_unit"].get_name_display() if l["packaging_unit"] else "Pieces"
+                eggs_per_unit = l["packaging_unit"].eggs_per_unit if l["packaging_unit"] else 1
+                cost_price, is_est = resolve_current_unit_cost(l["product"], l["packaging_unit"], locked_inv.invoice_date)
+                InvoiceItem.objects.create(
+                    invoice=locked_inv,
+                    product=l["product"],
+                    product_name=l["product"].name,
+                    product_code=l["product"].product_code,
+                    egg_type=l["product"].get_egg_type_display(),
+                    size=l["product"].get_size_display(),
+                    country_of_origin=l["country_of_origin"],
+                    country_of_origin_name=l["country_of_origin"].name if l["country_of_origin"] else "",
+                    packaging_unit=l["packaging_unit"],
+                    packaging_unit_name=pkg_name,
+                    eggs_per_unit=eggs_per_unit,
+                    quantity=l["quantity"],
+                    base_quantity=l["base_quantity"],
+                    unit_price=l["unit_price"],
+                    discount=l["discount"],
+                    taxable_amount=l["taxable"],
+                    tax_rate=l["tax_rate"],
+                    tax_amount=l["tax_amount"],
+                    line_total=l["line_total"],
+                    cost_price=cost_price,
+                    is_cost_estimated=is_est,
+                )
+
+            locked_inv.subtotal = new_subtotal
+            locked_inv.discount_amount = new_discount
+            locked_inv.taxable_amount = new_taxable
+            locked_inv.tax_amount = new_tax
+            locked_inv.total_amount = new_total
+            paid_amt = locked_inv.total_paid
+            if paid_amt >= new_total and new_total > Decimal("0.00"):
+                locked_inv.status = InvoiceStatus.PAID
+            elif paid_amt > Decimal("0.00"):
+                locked_inv.status = InvoiceStatus.PARTIALLY_PAID
+            else:
+                locked_inv.status = InvoiceStatus.ISSUED
+
+        locked_inv.updated_by = updated_by
+        locked_inv.save()
+
+        InvoiceAuditLog.objects.create(
+            invoice=locked_inv,
+            action=InvoiceAuditAction.UPDATED,
+            actor=updated_by,
+            reason=edit_reason,
+            changes=diffs,
+        )
+        return locked_inv
+
+
+def reconcile_manual_reference(
+    invoice: Invoice,
+    external_reference: str,
+    reason: str,
+    actor: User,
+    attachment=None,
+) -> Invoice:
+    """
+    Scenario C: Safely reconciles a handwritten/paper invoice reference & scan onto
+    an existing CRM invoice without creating duplicate sales, stock movements, or payments.
+    """
+    if not actor or actor.role not in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
+        raise ValidationError({"detail": "Only Owners, Managers, or Accountants can reconcile invoices."})
+    if invoice.status == InvoiceStatus.CANCELLED:
+        raise ValidationError({"detail": "Cannot reconcile a cancelled invoice."})
+
+    clean_ref = _check_duplicate_invoice_number(external_reference, exclude_id=invoice.id)
+    clean_reason = (reason or "").strip()
+    if not clean_reason:
+        raise ValidationError({"reason": "A reconciliation reason is required."})
+
+    validate_invoice_attachment(attachment)
+
+    with transaction.atomic():
+        locked_inv = Invoice.objects.select_for_update().get(id=invoice.id)
+        prev_ref = locked_inv.external_reference
+        locked_inv.external_reference = clean_ref
+        locked_inv.manual_entry_reason = clean_reason
+        if attachment:
+            locked_inv.attachment = attachment
+        locked_inv.updated_by = actor
+        locked_inv.save()
+
+        InvoiceAuditLog.objects.create(
+            invoice=locked_inv,
+            action=InvoiceAuditAction.RECONCILED,
+            actor=actor,
+            reason=clean_reason,
+            changes={
+                "external_reference": {"from": prev_ref, "to": clean_ref},
+                "attachment": attachment.name if attachment else None,
+            },
+        )
+        return locked_inv
+
+
+# ---------------------------------------------------------------------------
 # Professional ReportLab PDF Invoice Generator
 # ---------------------------------------------------------------------------
 def generate_invoice_pdf(invoice: Invoice) -> bytes:
     """
-    Renders a compliant, high-resolution commercial Tax Invoice PDF
-    using ReportLab.
+    Renders a UAE VAT compliant, high-resolution commercial Tax Invoice PDF
+    using ReportLab. Supports both Automatic and Manual Tax Invoices.
     """
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -834,25 +1696,16 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
         leftMargin=14 * mm,
         rightMargin=14 * mm,
         topMargin=12 * mm,
-        bottomMargin=12 * mm,
+        bottomMargin=14 * mm,
     )
 
     styles = getSampleStyleSheet()
 
-    # Custom styles
-    company_title_style = ParagraphStyle(
-        "CompanyTitle",
-        parent=styles["Normal"],
-        fontSize=15,
-        leading=18,
-        fontName="Helvetica-Bold",
-        textColor=colors.HexColor("#1e293b"),
-    )
     invoice_header_style = ParagraphStyle(
         "InvoiceHeader",
         parent=styles["Normal"],
-        fontSize=18,
-        leading=22,
+        fontSize=17,
+        leading=20,
         fontName="Helvetica-Bold",
         textColor=colors.HexColor("#166534"),
         alignment=2,  # Right aligned
@@ -867,9 +1720,18 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
     table_header_style = ParagraphStyle(
         "TableHeader",
         parent=styles["Normal"],
-        fontSize=8,
-        leading=10,
+        fontSize=7.5,
+        leading=9.5,
         fontName="Helvetica-Bold",
+        textColor=colors.white,
+    )
+    table_header_right_style = ParagraphStyle(
+        "TableHeaderRight",
+        parent=styles["Normal"],
+        fontSize=7.5,
+        leading=9.5,
+        fontName="Helvetica-Bold",
+        alignment=2,
         textColor=colors.white,
     )
     table_body_style = ParagraphStyle(
@@ -890,17 +1752,40 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
 
     story = []
 
-    # 1. Header: Company Info + Invoice Label
-    company_name = getattr(settings, "COMPANY_NAME", "JADEED AL JAZEERA EGG TRADING LLC")
-    company_address = getattr(settings, "COMPANY_ADDRESS", "Al Aweer Fruit & Vegetable Market Zone C, Dubai, UAE")
-    company_phone = getattr(settings, "COMPANY_PHONE", "+971 4 333 4567")
-    company_email = getattr(settings, "COMPANY_EMAIL", "sales@jadeedaljazeera.ae")
-    company_trn = getattr(settings, "COMPANY_TRN", "100234567800003")
+    # 1. Header: Company Logo + Configured/Verified Company Info + Invoice Label
+    company_profile = get_company_tax_profile()
+    company_name = company_profile["company_name"]
+    company_address = company_profile["company_address"]
+    company_phone = company_profile["company_phone"]
+    company_email = company_profile["company_email"]
+    company_trn = company_profile["company_trn"]
 
+    logo = get_company_logo_flowable(width_mm=15, height_mm=15)
+    company_info_html = (
+        f"<b>{company_name}</b><br/>{company_address}<br/>"
+        f"Phone: {company_phone} • Email: {company_email}<br/>"
+        f"<b>TRN:</b> {company_trn}"
+    )
+    if logo:
+        brand_col = Table([[logo, Paragraph(company_info_html, meta_style)]], colWidths=[18 * mm, 92 * mm])
+        brand_col.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ]))
+    else:
+        brand_col = Paragraph(company_info_html, meta_style)
+
+    source_badge = "MANUAL TAX INVOICE" if invoice.source == InvoiceSource.MANUAL else "TAX INVOICE"
     header_data = [
         [
-            Paragraph(f"<b>{company_name}</b><br/>{company_address}<br/>Phone: {company_phone} • Email: {company_email}<br/><b>TRN:</b> {company_trn}", meta_style),
-            Paragraph("<b>TAX INVOICE</b><br/><font size=10 color='#475569'>فاتورة ضريبية</font>", invoice_header_style),
+            brand_col,
+            Paragraph(
+                f"<b>{source_badge}</b><br/><font size=8.5 color='#475569'>UAE VAT (5%) Standard Supply</font>",
+                invoice_header_style,
+            ),
         ]
     ]
     header_table = Table(header_data, colWidths=[110 * mm, 72 * mm])
@@ -911,7 +1796,7 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
         ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
     story.append(header_table)
-    story.append(Spacer(1, 4 * mm))
+    story.append(Spacer(1, 3.5 * mm))
 
     # Divider bar
     divider = Table([[""]], colWidths=[182 * mm], rowHeights=[2])
@@ -924,21 +1809,37 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
 
     # 2. Bill To & Invoice Meta
     cust = invoice.customer
-    bill_to_text = f"""<b>BILL TO:</b><br/>
-<b>{cust.name}</b><br/>
-Contact: {cust.contact_person or cust.name}<br/>
-Phone: {cust.phone}<br/>
-Area / Address: {cust.area}, {cust.address}
-"""
+    cust_name = invoice.customer_name or cust.name
+    cust_phone = invoice.customer_phone or cust.phone
+    cust_address = invoice.customer_address or f"{cust.area}, {cust.address}".strip(", ")
+    cust_trn = invoice.customer_trn or cust.trn or ""
+
+    bill_to_lines = [
+        "<b>BILL TO:</b>",
+        f"<b>{cust_name}</b>",
+        f"Contact: {cust.contact_person or cust_name}",
+        f"Phone: {cust_phone}",
+        f"Area / Address: {cust_address}",
+    ]
+    if cust_trn:
+        bill_to_lines.append(f"<b>Customer TRN:</b> {cust_trn}")
+    bill_to_text = "<br/>".join(bill_to_lines)
+
     order_num_str = invoice.sales_order.order_number if invoice.sales_order else "N/A"
     del_num_str = invoice.delivery.delivery_number if invoice.delivery else "N/A"
-
-    invoice_meta_text = f"""<b>Invoice No:</b> {invoice.invoice_number}<br/>
-<b>Invoice Date:</b> {invoice.invoice_date}<br/>
-<b>Sales Order Ref:</b> {order_num_str}<br/>
-<b>Delivery Ref:</b> {del_num_str}<br/>
-<b>Payment Status:</b> {invoice.get_status_display().upper()}
-"""
+    meta_lines = [
+        f"<b>Invoice No:</b> {invoice.invoice_number}",
+        f"<b>Invoice Date:</b> {invoice.invoice_date}",
+        f"<b>Entry Source:</b> {invoice.get_source_display()}",
+    ]
+    if invoice.external_reference:
+        meta_lines.append(f"<b>Paper / Manual Ref:</b> {invoice.external_reference}")
+    if invoice.sales_order:
+        meta_lines.append(f"<b>Sales Order Ref:</b> {order_num_str}")
+    if invoice.delivery:
+        meta_lines.append(f"<b>Delivery Ref:</b> {del_num_str}")
+    meta_lines.append(f"<b>Payment Status:</b> {invoice.get_status_display().upper()}")
+    invoice_meta_text = "<br/>".join(meta_lines)
 
     info_data = [
         [
@@ -946,7 +1847,7 @@ Area / Address: {cust.area}, {cust.address}
             Paragraph(invoice_meta_text, meta_style),
         ]
     ]
-    info_table = Table(info_data, colWidths=[110 * mm, 72 * mm])
+    info_table = Table(info_data, colWidths=[106 * mm, 76 * mm])
     info_table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#f8fafc")),
@@ -958,46 +1859,58 @@ Area / Address: {cust.area}, {cust.address}
     story.append(info_table)
     story.append(Spacer(1, 5 * mm))
 
-    # 3. Itemized Products Table
+    # 3. Itemized Products Table (colWidths sum exactly to 182 mm)
     items_header = [
         Paragraph("#", table_header_style),
-        Paragraph("Product Description", table_header_style),
+        Paragraph("Product & Origin", table_header_style),
         Paragraph("Unit", table_header_style),
-        Paragraph("Qty", table_num_style),
-        Paragraph("Unit Price", table_num_style),
-        Paragraph("Discount", table_num_style),
-        Paragraph("Taxable", table_num_style),
-        Paragraph("VAT 5%", table_num_style),
-        Paragraph("Total (AED)", table_num_style),
+        Paragraph("Qty", table_header_right_style),
+        Paragraph("Price", table_header_right_style),
+        Paragraph("Disc", table_header_right_style),
+        Paragraph("Taxable", table_header_right_style),
+        Paragraph("VAT (5%)", table_header_right_style),
+        Paragraph("Total (AED)", table_header_right_style),
     ]
     table_rows = [items_header]
 
     for idx, itm in enumerate(invoice.items.all(), start=1):
+        sub_details = [itm.product_code]
+        if itm.egg_type or itm.size:
+            sub_details.append(" / ".join(p for p in [itm.egg_type, itm.size] if p))
+        if itm.country_of_origin_name:
+            sub_details.append(f"Origin: {itm.country_of_origin_name}")
+        sub_line = " • ".join(p for p in sub_details if p)
+
+        qty_display = str(itm.quantity)
+        if itm.base_quantity and itm.base_quantity != itm.quantity:
+            qty_display += f"<br/><font size=6 color='#64748b'>{itm.base_quantity:,} eggs</font>"
+
         table_rows.append([
             Paragraph(str(idx), table_body_style),
-            Paragraph(f"<b>{itm.product_name}</b><br/><font size=6.5 color='#64748b'>{itm.product_code}</font>", table_body_style),
+            Paragraph(f"<b>{itm.product_name}</b><br/><font size=6.5 color='#64748b'>{sub_line}</font>", table_body_style),
             Paragraph(itm.packaging_unit_name, table_body_style),
-            Paragraph(str(itm.quantity), table_num_style),
+            Paragraph(qty_display, table_num_style),
             Paragraph(f"{itm.unit_price:.2f}", table_num_style),
             Paragraph(f"{itm.discount:.2f}", table_num_style),
             Paragraph(f"{itm.taxable_amount:.2f}", table_num_style),
-            Paragraph(f"{itm.tax_amount:.2f}", table_num_style),
+            Paragraph(f"{itm.tax_amount:.2f}<br/><font size=6 color='#64748b'>({itm.tax_rate:.0f}%)</font>", table_num_style),
             Paragraph(f"<b>{itm.line_total:.2f}</b>", table_num_style),
         ])
 
     items_table = Table(
         table_rows,
         colWidths=[
-            8 * mm,    # #
-            56 * mm,   # Desc
-            20 * mm,   # Unit
-            12 * mm,   # Qty
-            20 * mm,   # Price
-            16 * mm,   # Disc
-            22 * mm,   # Taxable
-            14 * mm,   # VAT
-            24 * mm,   # Total
+            7 * mm,    # #
+            48 * mm,   # Product & Origin
+            18 * mm,   # Unit
+            15 * mm,   # Qty
+            18 * mm,   # Price
+            13 * mm,   # Disc
+            20 * mm,   # Taxable
+            18 * mm,   # VAT
+            25 * mm,   # Total (sum = 182 mm)
         ],
+        repeatRows=1,
     )
     items_table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#166534")),
@@ -1005,14 +1918,16 @@ Area / Address: {cust.area}, {cust.address}
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
         ("TOPPADDING", (0, 0), (-1, -1), 4),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
     ]))
     story.append(items_table)
     story.append(Spacer(1, 4 * mm))
 
-    # 4. Financial Totals Table
+    # 4. Financial Totals & Payment Summary Table
+    total_paid = invoice.total_paid
+    outstanding = invoice.outstanding_balance
     totals_data = [
         [Paragraph("Subtotal (Gross):", meta_style), Paragraph(f"{invoice.subtotal:.2f} AED", table_num_style)],
         [Paragraph("Discounts Allowed:", meta_style), Paragraph(f"- {invoice.discount_amount:.2f} AED", table_num_style)],
@@ -1022,18 +1937,28 @@ Area / Address: {cust.area}, {cust.address}
             Paragraph("<b>NET PAYABLE TOTAL:</b>", table_body_style),
             Paragraph(f"<b><font size=10 color='#166534'>{invoice.total_amount:.2f} AED</font></b>", table_num_style),
         ],
+        [Paragraph("Amount Paid:", meta_style), Paragraph(f"{total_paid:.2f} AED", table_num_style)],
+        [Paragraph("<b>Balance Due:</b>", table_body_style), Paragraph(f"<b>{outstanding:.2f} AED</b>", table_num_style)],
     ]
     totals_table = Table(totals_data, colWidths=[40 * mm, 35 * mm])
     totals_table.setStyle(TableStyle([
         ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
-        ("LINEBELOW", (0, -1), (-1, -1), 1.5, colors.HexColor("#166534")),
-        ("LINEABOVE", (0, -1), (-1, -1), 1, colors.HexColor("#cbd5e1")),
-        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f0fdf4")),
+        ("LINEBELOW", (0, 4), (-1, 4), 1.5, colors.HexColor("#166534")),
+        ("LINEABOVE", (0, 4), (-1, 4), 1, colors.HexColor("#cbd5e1")),
+        ("BACKGROUND", (0, 4), (-1, 4), colors.HexColor("#f0fdf4")),
         ("PADDING", (0, 0), (-1, -1), 3),
     ]))
 
+    terms_parts = [
+        "<b>Terms:</b> Payment due as per credit agreement. Eggs inspected and accepted in good cold-chain condition upon delivery."
+    ]
+    if invoice.notes:
+        terms_parts.append(f"<b>Notes:</b> {invoice.notes}")
+    if invoice.source == InvoiceSource.MANUAL and invoice.manual_entry_reason:
+        terms_parts.append(f"<b>Manual Entry Note:</b> {invoice.manual_entry_reason}")
+
     totals_wrapper = Table(
-        [[Paragraph("<b>Terms:</b> Payment due as per credit agreement. Eggs inspected and accepted in good cold-chain condition upon delivery.", meta_style), totals_table]],
+        [[Paragraph("<br/><br/>".join(terms_parts), meta_style), totals_table]],
         colWidths=[107 * mm, 75 * mm],
     )
     totals_wrapper.setStyle(TableStyle([
@@ -1045,10 +1970,11 @@ Area / Address: {cust.area}, {cust.address}
     story.append(Spacer(1, 8 * mm))
 
     # 5. Signatures Footer
+    issued_by_name = invoice.created_by.get_full_name() or invoice.created_by.email if invoice.created_by else "Authorized Staff"
     sig_data = [
         [
             Paragraph("____________________________<br/>Customer Authorized Signature & Stamp", meta_style),
-            Paragraph("____________________________<br/>Delivered by Sales Representative", meta_style),
+            Paragraph(f"____________________________<br/>Issued By: {issued_by_name}", meta_style),
         ]
     ]
     sig_table = Table(sig_data, colWidths=[91 * mm, 91 * mm])
@@ -1058,7 +1984,7 @@ Area / Address: {cust.area}, {cust.address}
     ]))
     story.append(KeepTogether(sig_table))
 
-    doc.build(story)
+    doc.build(story, canvasmaker=NumberedCanvas)
     pdf_bytes = buffer.getvalue()
     buffer.close()
     return pdf_bytes

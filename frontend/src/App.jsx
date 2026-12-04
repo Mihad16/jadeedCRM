@@ -114,11 +114,14 @@ export default function App() {
                 <Route path="direct-sales" element={<DirectSalesPage />} />
               </Route>
 
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT', 'SALESMAN']} />}>
+                <Route path="invoices" element={<InvoiceManagementPage />} />
+              </Route>
+
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']} />}>
                 <Route path="finance" element={<FinanceOverviewPage />} />
                 <Route path="finance/overview" element={<FinanceOverviewPage />} />
                 <Route path="bills" element={<BillsPage />} />
-                <Route path="invoices" element={<InvoiceManagementPage />} />
                 <Route path="statement" element={<CustomerStatementPage />} />
                 <Route path="cash-handovers" element={<CashHandoverPage />} />
               </Route>

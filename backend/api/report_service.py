@@ -26,6 +26,7 @@ from .models import (
     Expense,
     ExpenseStatus,
     Invoice,
+    InvoiceSource,
     InvoiceStatus,
     Payment,
     PaymentAllocation,
@@ -36,6 +37,7 @@ from .models import (
     UserRole,
 )
 from .payment_service import get_customer_statement, get_customer_account_balance
+from .sales_service import get_company_tax_profile
 
 
 def export_statement_csv(statement_data: dict) -> str:
@@ -112,9 +114,10 @@ def export_statement_pdf(statement_data: dict) -> bytes:
 
     story = []
     cust = statement_data["customer"]
+    company = get_company_tax_profile()
 
-    story.append(Paragraph("JADEED AL JAZEERA EGG TRADING LLC", title_style))
-    story.append(Paragraph("Warehouse 12, Al Aweer Wholesale Market, Dubai, UAE • TRN: 100234567800003", meta_style))
+    story.append(Paragraph(company["company_name"].upper(), title_style))
+    story.append(Paragraph(f"{company['company_address']} • TRN: {company['company_trn']}", meta_style))
     story.append(Spacer(1, 4 * mm))
     story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#059669"), spaceBefore=2, spaceAfter=8))
 
@@ -257,4 +260,103 @@ def export_outstanding_receivables_csv() -> str:
 
     writer.writerow([])
     writer.writerow(["Total Outstanding Receivables (AED)", "", "", "", "", "", "", f"{total_receivables:.2f}"])
+    return output.getvalue()
+
+
+def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
+    """Exports itemized sales tax invoices (both Automatic and Manual) as CSV."""
+    output = io.StringIO()
+    writer = csv.writer(output)
+    company = get_company_tax_profile()
+
+    invoices = (
+        Invoice.objects.exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
+        .select_related("customer", "sales_order", "created_by")
+        .order_by("-invoice_date", "-created_at")
+    )
+    if start_date:
+        invoices = invoices.filter(invoice_date__gte=start_date)
+    if end_date:
+        invoices = invoices.filter(invoice_date__lte=end_date)
+    if source and source.upper() in (InvoiceSource.AUTOMATIC, InvoiceSource.MANUAL):
+        invoices = invoices.filter(source=source.upper())
+
+    writer.writerow([f"{company['company_name']} - Daily Sales & Tax Invoice Report (TRN: {company['company_trn']})"])
+    writer.writerow(["Generated At", timezone.now().strftime("%Y-%m-%d %H:%M:%S")])
+    writer.writerow([])
+    writer.writerow([
+        "Invoice Number",
+        "Source",
+        "Paper/External Ref",
+        "Invoice Date",
+        "Customer Code",
+        "Customer Name",
+        "Customer TRN",
+        "Subtotal (AED)",
+        "Discount (AED)",
+        "Taxable (AED)",
+        "VAT 5% (AED)",
+        "Total (AED)",
+        "Paid (AED)",
+        "Outstanding (AED)",
+        "Status",
+        "Stock Treatment",
+        "Created By",
+    ])
+
+    sum_taxable = Decimal("0.00")
+    sum_vat = Decimal("0.00")
+    sum_total = Decimal("0.00")
+    sum_paid = Decimal("0.00")
+    sum_out = Decimal("0.00")
+
+    for inv in invoices:
+        paid_amt = inv.total_paid
+        out_amt = inv.outstanding_balance
+        sum_taxable += inv.taxable_amount
+        sum_vat += inv.tax_amount
+        sum_total += inv.total_amount
+        sum_paid += paid_amt
+        sum_out += out_amt
+
+        writer.writerow([
+            inv.invoice_number,
+            inv.get_source_display(),
+            inv.external_reference,
+            str(inv.invoice_date),
+            inv.customer.customer_code,
+            inv.customer_name or inv.customer.name,
+            inv.customer_trn or inv.customer.trn,
+            f"{inv.subtotal:.2f}",
+            f"{inv.discount_amount:.2f}",
+            f"{inv.taxable_amount:.2f}",
+            f"{inv.tax_amount:.2f}",
+            f"{inv.total_amount:.2f}",
+            f"{paid_amt:.2f}",
+            f"{out_amt:.2f}",
+            inv.get_status_display(),
+            inv.get_stock_treatment_display(),
+            inv.created_by.get_full_name() or inv.created_by.email if inv.created_by else "",
+        ])
+
+    writer.writerow([])
+    writer.writerow([
+        "TOTALS",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        f"{sum_taxable:.2f}",
+        f"{sum_vat:.2f}",
+        f"{sum_total:.2f}",
+        f"{sum_paid:.2f}",
+        f"{sum_out:.2f}",
+        "",
+        "",
+        "",
+    ])
     return output.getvalue()

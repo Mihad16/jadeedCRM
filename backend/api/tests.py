@@ -1053,6 +1053,8 @@ class SupplierAPITestCase(TestCase):
             supplier_code="SUP-101",
             name="Al Ain Farms",
             phone="+97137812000",
+            city="Al Ain",
+            trn="100200300400500",
             address="Al Ain, UAE",
         )
 
@@ -1060,8 +1062,8 @@ class SupplierAPITestCase(TestCase):
         cache.clear()
 
     def test_owner_crud_supplier(self):
-        """Owner can create, retrieve, update, and delete suppliers."""
-        # Create
+        """Owner can create, retrieve, update, and search suppliers with city and TRN."""
+        # Create with explicit city & TRN
         resp = self.client.post(
             "/api/v1/suppliers/",
             data=json.dumps({
@@ -1069,23 +1071,124 @@ class SupplierAPITestCase(TestCase):
                 "name": "Gulf Hatchery",
                 "phone": "+97172284000",
                 "email": "orders@gulfhatchery.ae",
-                "address": "Ras Al Khaimah",
+                "trn": "100998877665544",
+                "city": "Ras Al Khaimah",
+                "address": "Al Nakheel, Ras Al Khaimah",
             }),
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
         )
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        created_data = resp.json()
+        self.assertEqual(created_data["city"], "Ras Al Khaimah")
+        self.assertEqual(created_data["trn"], "100998877665544")
+        self.assertEqual(created_data["supplier_code"], "SUP-102")
 
-        # Update
+        # Search by city and TRN
+        city_list = self.client.get(
+            "/api/v1/suppliers/?search=Khaimah",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(city_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(city_list.json()), 1)
+        self.assertEqual(city_list.json()[0]["supplier_code"], "SUP-102")
+
+        # Update existing supplier
         patch_resp = self.client.patch(
             f"/api/v1/suppliers/{self.supplier.id}/",
-            data=json.dumps({"contact_person": "Eng. Tariq"}),
+            data=json.dumps({
+                "contact_person": "Eng. Tariq",
+                "city": "Dubai",
+                "trn": "100555666777888",
+            }),
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
         )
         self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
         self.supplier.refresh_from_db()
         self.assertEqual(self.supplier.contact_person, "Eng. Tariq")
+        self.assertEqual(self.supplier.city, "Dubai")
+        self.assertEqual(self.supplier.trn, "100555666777888")
+
+    def test_create_supplier_without_city_returns_400(self):
+        """Missing, blank, whitespace, or null city must return HTTP 400 rather than IntegrityError."""
+        base_payload = {
+            "name": "No City Poultry Farm",
+            "phone": "+971501234567",
+        }
+        for bad_payload in (
+            base_payload,
+            {**base_payload, "city": ""},
+            {**base_payload, "city": "   "},
+            {**base_payload, "city": None},
+        ):
+            resp = self.client.post(
+                "/api/v1/suppliers/",
+                data=json.dumps(bad_payload),
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("city", resp.json())
+        self.assertEqual(Supplier.objects.filter(name="No City Poultry Farm").count(), 0)
+
+    def test_supplier_required_fields_code_and_trn_validation(self):
+        """Auto-generated supplier_code, duplicate code rejection, null optional fields, and required fields."""
+        # Missing name and phone returns 400
+        missing_resp = self.client.post(
+            "/api/v1/suppliers/",
+            data=json.dumps({"city": "Sharjah"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(missing_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("name", missing_resp.json())
+        self.assertIn("phone", missing_resp.json())
+
+        # Blank supplier_code auto-generates, and null optional strings normalize safely
+        auto_resp = self.client.post(
+            "/api/v1/suppliers/",
+            data=json.dumps({
+                "supplier_code": "",
+                "name": "Dhaid Egg Producers",
+                "phone": "+97168821111",
+                "city": "Dhaid",
+                "trn": None,
+                "address": None,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(auto_resp.status_code, status.HTTP_201_CREATED)
+        auto_data = auto_resp.json()
+        self.assertTrue(auto_data["supplier_code"].startswith("SUP-"))
+        self.assertEqual(auto_data["city"], "Dhaid")
+        self.assertEqual(auto_data["trn"], "")
+
+        # Duplicate supplier_code (case-insensitive) returns 400
+        dup_resp = self.client.post(
+            "/api/v1/suppliers/",
+            data=json.dumps({
+                "supplier_code": "sup-101",
+                "name": "Duplicate Code Farm",
+                "phone": "+971509998888",
+                "city": "Dubai",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("supplier_code", dup_resp.json())
+
+        # Editing supplier with blank supplier_code returns 400
+        blank_code_patch = self.client.patch(
+            f"/api/v1/suppliers/{self.supplier.id}/",
+            data=json.dumps({"supplier_code": "   "}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+        )
+        self.assertEqual(blank_code_patch.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("supplier_code", blank_code_patch.json())
 
     def test_warehouse_read_only_and_salesman_forbidden(self):
         """Warehouse can view suppliers; Salesman is forbidden."""
@@ -7674,6 +7777,7 @@ class WarehouseToVanTransferIntegrityTests(TestCase):
                 **self._auth(forbidden_user),
             )
             self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
         turkey = CountryOfOrigin.objects.create(name="Turkey", code="TR")
         sup_resp = self.client.post(
             "/api/v1/origin/suppliers/",
@@ -7957,6 +8061,620 @@ class WarehouseToVanTransferIntegrityTests(TestCase):
                 **self._auth(forbidden_user),
             )
             self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class ManualSalesInvoiceTests(TestCase):
+    """
+    Comprehensive tests for Manual Sales Invoice Entry, Scenario A/B/C/D,
+    UAE 5% VAT, dynamic Country of Origin, stock & payment integrity,
+    configurable Company TRN, PDF generation, filters, and audit history.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        from .models import (
+            CountryOfOrigin,
+            InvoiceAuditLog,
+            InvoiceSource,
+            ManualStockTreatment,
+        )
+        self.CountryOfOrigin = CountryOfOrigin
+        self.InvoiceAuditLog = InvoiceAuditLog
+        self.InvoiceSource = InvoiceSource
+        self.ManualStockTreatment = ManualStockTreatment
+
+        self.owner = User.objects.create_user(
+            email="owner_manual@jadeed.ae",
+            password="Password123!",
+            first_name="Owner",
+            last_name="Admin",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="manager_manual@jadeed.ae",
+            password="Password123!",
+            first_name="Manager",
+            last_name="Ops",
+            role=UserRole.MANAGER,
+        )
+        self.accountant = User.objects.create_user(
+            email="acc_manual@jadeed.ae",
+            password="Password123!",
+            first_name="Acc",
+            last_name="Finance",
+            role=UserRole.ACCOUNTANT,
+        )
+        self.salesman = User.objects.create_user(
+            email="sales_manual@jadeed.ae",
+            password="Password123!",
+            first_name="Ali",
+            last_name="Van",
+            role=UserRole.SALESMAN,
+        )
+        self.warehouse_user = User.objects.create_user(
+            email="wh_manual@jadeed.ae",
+            password="Password123!",
+            first_name="Wh",
+            last_name="User",
+            role=UserRole.WAREHOUSE,
+        )
+
+        self.customer = Customer.objects.create(
+            customer_code="CUST-MAN-01",
+            name="Al Noor Supermarket",
+            contact_person="Tariq",
+            phone="+971501112233",
+            area="Deira, Dubai",
+            address="Shop 14, Al Muraqqabat",
+            trn="100555666777003",
+            assigned_salesman=self.salesman,
+        )
+
+        self.warehouse = Warehouse.objects.create(
+            name="Al Aweer Depot M",
+            location="Al Aweer, Dubai",
+        )
+        self.product = Product.objects.create(
+            product_code="PRD-MAN-01",
+            name="Fresh White Eggs Large",
+            egg_type=EggType.WHITE,
+            size=EggSize.LARGE,
+        )
+        self.carton, _ = PackagingUnit.objects.get_or_create(
+            name=PackagingUnitType.CARTON,
+            defaults={"eggs_per_unit": 360},
+        )
+        self.tray, _ = PackagingUnit.objects.get_or_create(
+            name=PackagingUnitType.TRAY,
+            defaults={"eggs_per_unit": 30},
+        )
+        ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.carton,
+            selling_price=Decimal("180.00"),
+            purchase_price=Decimal("140.00"),
+        )
+        self.country_turkey = CountryOfOrigin.objects.create(
+            name="Turkey",
+            code="TR",
+            created_by=self.owner,
+        )
+
+        # Seed warehouse stock (20 cartons = 7,200 eggs) and salesman van stock (5 cartons = 1,800 eggs)
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            batch_number="BATCH-MAN-001",
+            quantity=25,
+            packaging_unit=self.carton,
+            created_by=self.owner,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=5,
+            packaging_unit=self.carton,
+            created_by=self.owner,
+        )
+
+    def _auth(self, user):
+        refresh = RefreshToken.for_user(user)
+        return {"HTTP_AUTHORIZATION": f"Bearer {str(refresh.access_token)}"}
+
+    def test_01_scenario_a_automatic_invoice_saved_and_downloadable_later(self):
+        """Scenario A: Automatic invoice from direct sale is saved, tagged AUTOMATIC, and PDF downloadable later."""
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "idempotency_key": "AUTO-SCEN-A-001",
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        inv_id = resp.data["invoice"]["id"]
+        self.assertEqual(resp.data["invoice"]["source"], self.InvoiceSource.AUTOMATIC)
+
+        # Later retrieve & download PDF without needing a manual invoice
+        pdf_resp = self.client.get(f"/api/v1/invoices/{inv_id}/pdf/", **self._auth(self.salesman))
+        self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(pdf_resp["Content-Type"], "application/pdf")
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+    def test_02_scenario_b_handwritten_manual_invoice_deducts_stock_once_and_allocates_payment_once(self):
+        """Scenario B: Manual invoice with origin, attachment, 5% VAT, single stock deduction & payment allocation."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .inventory_service import get_location_balance
+
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        initial_wh_eggs = get_location_balance(wh_loc, self.product)
+        self.assertEqual(initial_wh_eggs, 7200)
+
+        scan_file = SimpleUploadedFile(
+            "handwritten_inv_101.png",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRtest",
+            content_type="image/png",
+        )
+        items_json = json.dumps([
+            {
+                "product_id": str(self.product.id),
+                "country_of_origin_id": str(self.country_turkey.id),
+                "packaging_unit_id": str(self.carton.id),
+                "quantity": 2,
+                "unit_price": "180.00",
+                "discount": "10.00",
+                "tax_rate": "5.00",
+            }
+        ])
+        # Gross: 360.00, Disc: 10.00, Taxable: 350.00, VAT 5%: 17.50, Total: 367.50
+        resp = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-2026-0101",
+                "invoice_date": "2026-12-01",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Handwritten paper invoice issued during route outage",
+                "stock_treatment": self.ManualStockTreatment.DEDUCT_NOW,
+                "warehouse_id": str(self.warehouse.id),
+                "payment_mode": "CASH",
+                "paid_amount": "200.00",
+                "payment_date": "2026-12-01",
+                "payment_reference": "RCPT-101",
+                "idempotency_key": "MAN-IDEMP-0101",
+                "items": items_json,
+                "attachment": scan_file,
+            },
+            format="multipart",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        data = resp.data
+        self.assertEqual(data["invoice_number"], "HW-2026-0101")
+        self.assertEqual(data["source"], self.InvoiceSource.MANUAL)
+        self.assertEqual(data["invoice_date"], "2026-12-01")
+        self.assertEqual(data["customer_trn"], "100555666777003")
+        self.assertEqual(Decimal(str(data["subtotal"])), Decimal("360.00"))
+        self.assertEqual(Decimal(str(data["discount_amount"])), Decimal("10.00"))
+        self.assertEqual(Decimal(str(data["taxable_amount"])), Decimal("350.00"))
+        self.assertEqual(Decimal(str(data["tax_amount"])), Decimal("17.50"))
+        self.assertEqual(Decimal(str(data["total_amount"])), Decimal("367.50"))
+        self.assertEqual(Decimal(str(data["total_paid"])), Decimal("200.00"))
+        self.assertEqual(Decimal(str(data["outstanding_balance"])), Decimal("167.50"))
+        self.assertEqual(data["status"], InvoiceStatus.PARTIALLY_PAID)
+        self.assertEqual(data["items"][0]["country_of_origin_name"], "Turkey")
+
+        # Stock deducted exactly once: 7200 - (2 * 360) = 6480 eggs
+        self.assertEqual(get_location_balance(wh_loc, self.product), 6480)
+        self.assertEqual(StockMovement.objects.filter(reference_number="MINV-HW-2026-0101").count(), 1)
+
+        # Payment & allocation created exactly once
+        self.assertEqual(Payment.objects.filter(customer=self.customer).count(), 1)
+        self.assertEqual(PaymentAllocation.objects.filter(invoice_id=data["id"]).count(), 1)
+
+        # Idempotent retry returns same invoice without deducting stock or payment twice
+        retry = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-2026-0101",
+                "invoice_date": "2026-12-01",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Handwritten paper invoice issued during route outage",
+                "stock_treatment": self.ManualStockTreatment.DEDUCT_NOW,
+                "warehouse_id": str(self.warehouse.id),
+                "payment_mode": "CASH",
+                "paid_amount": "200.00",
+                "idempotency_key": "MAN-IDEMP-0101",
+                "items": items_json,
+            },
+            format="multipart",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(retry.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(retry.data["id"], data["id"])
+        self.assertEqual(get_location_balance(wh_loc, self.product), 6480)
+        self.assertEqual(Payment.objects.filter(customer=self.customer).count(), 1)
+
+        # Clean up uploaded file
+        inv_obj = Invoice.objects.get(id=data["id"])
+        if inv_obj.attachment:
+            inv_obj.attachment.delete(save=False)
+
+    def test_03_scenario_c_existing_sale_prevents_duplicate_and_reconciles_safely(self):
+        """Scenario C: Existing sale cannot be double-invoiced; reconcile attaches paper ref without duplicating stock/sales/payments."""
+        from .inventory_service import get_location_balance
+
+        sale_resp = self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(sale_resp.status_code, status.HTTP_201_CREATED)
+        order_id = sale_resp.data["order"]["id"]
+        existing_inv_id = sale_resp.data["invoice"]["id"]
+
+        sm_loc = StockLocation.get_salesman_location(self.salesman)
+        bal_after_sale = get_location_balance(sm_loc, self.product)
+        inv_count_before = Invoice.objects.count()
+        mov_count_before = StockMovement.objects.count()
+
+        # Attempting to create a second manual invoice linked to the already-invoiced SalesOrder is blocked
+        dup_link_resp = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-DUP-LINK-01",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Already sold in CRM",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "sales_order_id": order_id,
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(dup_link_resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Invoice.objects.count(), inv_count_before)
+        self.assertEqual(StockMovement.objects.count(), mov_count_before)
+
+        # Reconcile handwritten reference safely onto the existing automatic invoice
+        rec_resp = self.client.post(
+            f"/api/v1/invoices/{existing_inv_id}/reconcile-manual/",
+            {
+                "external_reference": "HW-PAPER-778",
+                "reason": "Reconciled paper slip issued to driver at store",
+            },
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(rec_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(rec_resp.data["external_reference"], "HW-PAPER-778")
+        self.assertEqual(Invoice.objects.count(), inv_count_before)
+        self.assertEqual(StockMovement.objects.count(), mov_count_before)
+        self.assertEqual(get_location_balance(sm_loc, self.product), bal_after_sale)
+
+        # Also: ALREADY_DEDUCTED without linked order requires explicit confirmation, and creates zero StockMovements
+        unconfirmed = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-NO-CONF-01",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Historical paper bill",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": False,
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(unconfirmed.status_code, status.HTTP_400_BAD_REQUEST)
+
+        confirmed = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-CONF-02",
+                "invoice_date": "2026-12-03",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Prior stock deduction confirmed by warehouse count",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(confirmed.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(StockMovement.objects.count(), mov_count_before)
+
+    def test_04_scenario_d_duplicate_invoice_number_blocked_across_auto_and_manual(self):
+        """Scenario D: Duplicate invoice numbers (case-insensitive) are blocked across Automatic & Manual invoices."""
+        auto_resp = self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        auto_num = auto_resp.data["invoice"]["invoice_number"]
+
+        # Check-number reports unavailable for automatic invoice number
+        chk = self.client.get(
+            f"/api/v1/invoices/check-number/?invoice_number={auto_num.lower()}",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(chk.status_code, status.HTTP_200_OK)
+        self.assertFalse(chk.data["available"])
+
+        # Creating a manual invoice with the automatic invoice's number is rejected
+        dup_auto = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": auto_num.lower(),
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Duplicate test",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(dup_auto.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already exists", str(dup_auto.data))
+
+        # Create manual invoice HW-UNIQ-900, then block duplicate HW-UNIQ-900
+        m1 = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-UNIQ-900",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Unique invoice",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(m1.status_code, status.HTTP_201_CREATED)
+
+        m2 = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "hw-uniq-900",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Duplicate attempt",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "180.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(m2.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_05_permissions_delete_protection_audit_edit_and_attachment_security(self):
+        """Enforces role permissions, blocks invoice deletion, logs edits, and rejects unsafe attachments."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        # Salesman and Warehouse cannot create manual invoices
+        for forbidden in (self.salesman, self.warehouse_user):
+            resp = self.client.post(
+                "/api/v1/invoices/",
+                {
+                    "invoice_number": "HW-FORBID-01",
+                    "invoice_date": "2026-12-04",
+                    "customer_id": str(self.customer.id),
+                    "manual_entry_reason": "Unauthorized",
+                    "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                    "confirm_already_deducted": True,
+                    "items": [{"product_id": str(self.product.id), "quantity": 1, "unit_price": "180.00"}],
+                },
+                format="json",
+                **self._auth(forbidden),
+            )
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Unsafe .sh attachment rejected
+        evil_file = SimpleUploadedFile("script.sh", b"#!/bin/sh", content_type="text/plain")
+        bad_att = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-BADFILE-01",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Bad file test",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": json.dumps([{"product_id": str(self.product.id), "quantity": 1, "unit_price": "180.00"}]),
+                "attachment": evil_file,
+            },
+            format="multipart",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(bad_att.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Create valid manual invoice then test edit audit log & delete block
+        created = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-AUDIT-500",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Initial paper entry",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": [{"product_id": str(self.product.id), "quantity": 1, "unit_price": "180.00"}],
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        inv_id = created.data["id"]
+
+        # DELETE blocked even for Owner
+        del_resp = self.client.delete(f"/api/v1/invoices/{inv_id}/", **self._auth(self.owner))
+        self.assertIn(del_resp.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED))
+        self.assertTrue(Invoice.objects.filter(id=inv_id).exists())
+
+        # Controlled edit by Accountant updates notes & logs audit history
+        patch_resp = self.client.patch(
+            f"/api/v1/invoices/{inv_id}/",
+            {
+                "notes": "Corrected delivery area note",
+                "edit_reason": "Added missing driver note",
+            },
+            format="json",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_resp.data["updated_by"], self.accountant.id)
+        self.assertGreaterEqual(len(patch_resp.data["audit_logs"]), 2)
+
+    def test_06_company_trn_config_pdf_history_filters_and_daily_sales_report(self):
+        """Verified Company TRN configuration applies to PDFs, and history filters + CSV report include manual invoices."""
+        # Configure verified TRN
+        cfg_resp = self.client.patch(
+            "/api/v1/sales/config/",
+            {
+                "company_name": "Jadeed Al Jazeera Egg Trading LLC",
+                "company_trn": "104999888777003",
+                "is_trn_verified": True,
+            },
+            format="json",
+            **self._auth(self.owner),
+        )
+        self.assertEqual(cfg_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(cfg_resp.data["company_trn"], "104999888777003")
+
+        # Create 1 automatic + 1 manual invoice
+        self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "180.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        man_resp = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-RPT-001",
+                "invoice_date": "2026-12-04",
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Report verification",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "180.00"}],
+            },
+            format="json",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(man_resp.status_code, status.HTTP_201_CREATED)
+        man_id = man_resp.data["id"]
+
+        # PDF generation succeeds
+        pdf_resp = self.client.get(f"/api/v1/invoices/{man_id}/pdf/", **self._auth(self.accountant))
+        self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+        # Filter by source=MANUAL and PaymentsPage open-invoice filter (customer + comma-separated status)
+        filt_manual = self.client.get("/api/v1/invoices/?source=MANUAL", **self._auth(self.owner))
+        self.assertEqual(filt_manual.status_code, status.HTTP_200_OK)
+        self.assertTrue(all(r["source"] == "MANUAL" for r in filt_manual.data))
+
+        open_invs = self.client.get(
+            f"/api/v1/invoices/?customer={self.customer.id}&status=ISSUED,PARTIALLY_PAID",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(open_invs.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(open_invs.data), 2)
+
+        # Daily Sales CSV Report includes both Automatic and Manual invoices with verified TRN
+        csv_resp = self.client.get("/api/v1/reports/daily-sales/", **self._auth(self.accountant))
+        self.assertEqual(csv_resp.status_code, status.HTTP_200_OK)
+        csv_text = csv_resp.content.decode("utf-8")
+        self.assertIn("HW-RPT-001", csv_text)
+        self.assertIn("Manual", csv_text)
+        self.assertIn("Automatic", csv_text)
+        self.assertIn("104999888777003", csv_text)
+
 
 
 

@@ -15,6 +15,11 @@ export const salesApi = {
     return res.data
   },
 
+  updateSalesConfig: async (data) => {
+    const res = await api.patch('/sales/config/', data)
+    return res.data
+  },
+
   // Sales Orders
   getOrders: async (params = {}) => {
     const res = await api.get('/orders/', { params })
@@ -72,6 +77,50 @@ export const salesApi = {
   getInvoice: async (id) => {
     const res = await api.get(`/invoices/${id}/`)
     return res.data
+  },
+
+  createManualInvoice: async (data) => {
+    const res = await api.post('/invoices/', data)
+    return res.data
+  },
+
+  updateManualInvoice: async (id, data) => {
+    const res = await api.patch(`/invoices/${id}/`, data)
+    return res.data
+  },
+
+  checkInvoiceNumber: async (invoiceNumber, excludeId = null) => {
+    const params = { invoice_number: invoiceNumber }
+    if (excludeId) params.exclude_id = excludeId
+    const res = await api.get('/invoices/check-number/', { params })
+    return res.data
+  },
+
+  reconcileManualInvoice: async (id, data) => {
+    const res = await api.post(`/invoices/${id}/reconcile-manual/`, data)
+    return res.data
+  },
+
+  getInvoiceAttachmentUrl: async (invoiceId) => {
+    const res = await api.get(`/invoices/${invoiceId}/attachment/`, {
+      responseType: 'blob',
+    })
+    return window.URL.createObjectURL(res.data)
+  },
+
+  downloadDailySalesCsv: async (params = {}) => {
+    const res = await api.get('/reports/daily-sales/', {
+      params,
+      responseType: 'blob',
+    })
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'text/csv' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', 'Daily_Sales_Invoices_Report.csv')
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(url)
   },
 
   // Download / View PDF

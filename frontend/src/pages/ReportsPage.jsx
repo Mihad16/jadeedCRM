@@ -9,6 +9,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
+import { salesApi } from '../api/sales'
 import {
   Download,
   CreditCard,
@@ -23,8 +24,12 @@ import {
 export default function ReportsPage() {
   const [collectionsStart, setCollectionsStart] = useState('')
   const [collectionsEnd, setCollectionsEnd] = useState('')
+  const [salesStart, setSalesStart] = useState('')
+  const [salesEnd, setSalesEnd] = useState('')
+  const [salesSource, setSalesSource] = useState('')
   const [downloadingCollections, setDownloadingCollections] = useState(false)
   const [downloadingReceivables, setDownloadingReceivables] = useState(false)
+  const [downloadingSales, setDownloadingSales] = useState(false)
   const [message, setMessage] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
 
@@ -60,6 +65,26 @@ export default function ReportsPage() {
       setErrorMessage('Failed to download receivables report.')
     } finally {
       setDownloadingReceivables(false)
+    }
+  }
+
+  const handleDownloadDailySales = async () => {
+    setDownloadingSales(true)
+    setMessage('')
+    setErrorMessage('')
+    try {
+      const params = {}
+      if (salesStart) params.start_date = salesStart
+      if (salesEnd) params.end_date = salesEnd
+      if (salesSource) params.source = salesSource
+      await salesApi.downloadDailySalesCsv(params)
+      setMessage('Daily sales & tax invoice report downloaded successfully.')
+      setTimeout(() => setMessage(''), 4000)
+    } catch (err) {
+      console.error(err)
+      setErrorMessage('Failed to download daily sales report.')
+    } finally {
+      setDownloadingSales(false)
     }
   }
 
@@ -104,7 +129,74 @@ export default function ReportsPage() {
       )}
 
       {/* Report Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {/* 0. Daily Sales & Tax Invoices Report */}
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-4">
+          <div className="flex items-start justify-between">
+            <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
+              <FileText className="w-5 h-5" />
+            </div>
+            <span className="text-xs font-bold font-mono text-purple-700 bg-purple-50 px-2.5 py-1 rounded">
+              CSV Format
+            </span>
+          </div>
+
+          <div>
+            <h3 className="text-lg font-bold text-gray-900">Daily Sales & Tax Invoices</h3>
+            <p className="text-xs text-gray-500 mt-1">
+              Complete UAE VAT sales register covering both Automatic and Manual tax invoices with paid &amp; outstanding balances.
+            </p>
+          </div>
+
+          <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-gray-500 mb-1">From Date</label>
+                <input
+                  type="date"
+                  value={salesStart}
+                  onChange={(e) => setSalesStart(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white focus:ring-2 focus:ring-purple-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-gray-500 mb-1">To Date</label>
+                <input
+                  type="date"
+                  value={salesEnd}
+                  onChange={(e) => setSalesEnd(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white focus:ring-2 focus:ring-purple-500"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-gray-500 mb-1">Entry Source</label>
+              <select
+                value={salesSource}
+                onChange={(e) => setSalesSource(e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white focus:ring-2 focus:ring-purple-500"
+              >
+                <option value="">All Sources (Automatic + Manual)</option>
+                <option value="AUTOMATIC">Automatic Only</option>
+                <option value="MANUAL">Manual Only</option>
+              </select>
+            </div>
+          </div>
+
+          <button
+            onClick={handleDownloadDailySales}
+            disabled={downloadingSales}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm font-semibold shadow-sm transition-colors disabled:opacity-50"
+          >
+            {downloadingSales ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
+            Download Daily Sales CSV
+          </button>
+        </div>
+
         {/* 1. Daily Collections Report */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-4">
           <div className="flex items-start justify-between">
