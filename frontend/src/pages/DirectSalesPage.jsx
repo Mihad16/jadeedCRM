@@ -7,13 +7,14 @@
  *  - Atomically creates DELIVERED Sales Order, Delivery, and Tax Invoice
  *  - Instant PDF invoice generation & print
  */
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { salesApi } from '../api/sales'
 import { customerApi } from '../api/customers'
 import { productApi } from '../api/products'
 import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
 import { usePWA } from '../context/PWAContext'
+import { getPaymentModeMeta, printThermalInvoiceReceipt } from '../utils/invoicePrint'
 import {
   Zap,
   Plus,
@@ -26,6 +27,11 @@ import {
   Egg,
   RefreshCw,
   ShieldAlert,
+  Printer,
+  Banknote,
+  Clock,
+  FileText,
+  X,
 } from 'lucide-react'
 
 function generateIdempotencyKey() {
@@ -53,6 +59,7 @@ export default function DirectSalesPage() {
 
   // Form state
   const [customerId, setCustomerId] = useState('')
+  const [paymentMode, setPaymentMode] = useState('')
   const [notes, setNotes] = useState('')
   const [items, setItems] = useState([
     {
@@ -71,6 +78,9 @@ export default function DirectSalesPage() {
   const [errorMessage, setErrorMessage] = useState('')
   const [completedResult, setCompletedResult] = useState(null)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null)
+  const [pdfLoading, setPdfLoading] = useState(false)
+  const iframeRef = useRef(null)
 
   // Load van balances & prerequisites
   const loadInitialData = useCallback(async () => {
@@ -236,6 +246,11 @@ export default function DirectSalesPage() {
       return
     }
 
+    if (!paymentMode) {
+      setErrorMessage('Please select a payment mode (Cash or Credit) before final submission.')
+      return
+    }
+
     if (items.some((i) => !i.productId)) {
       setErrorMessage('Please choose a product for each line.')
       return
@@ -255,6 +270,7 @@ export default function DirectSalesPage() {
     try {
       const payload = {
         customer_id: customerId,
+        payment_mode: paymentMode,
         notes,
         idempotency_key: idempotencyKey,
         items: items.map((i) => ({
@@ -294,8 +310,48 @@ export default function DirectSalesPage() {
     }
   }
 
+  const handlePreviewPdf = async () => {
+    if (!completedResult?.invoice) return
+    setPdfLoading(true)
+    try {
+      const url = await salesApi.getInvoicePdfUrl(completedResult.invoice.id)
+      setPdfPreviewUrl({
+        url,
+        invoiceNumber: completedResult.invoice.invoice_number,
+      })
+    } catch {
+      alert('Failed to load PDF preview. Please try again.')
+    } finally {
+      setPdfLoading(false)
+    }
+  }
+
+  const handlePrintPreview = () => {
+    if (iframeRef.current?.contentWindow) {
+      iframeRef.current.contentWindow.focus()
+      iframeRef.current.contentWindow.print()
+    }
+  }
+
+  const handleClosePreview = () => {
+    if (pdfPreviewUrl?.url) {
+      window.URL.revokeObjectURL(pdfPreviewUrl.url)
+    }
+    setPdfPreviewUrl(null)
+  }
+
+  const handleThermalPrint = () => {
+    if (!completedResult?.invoice) return
+    const opened = printThermalInvoiceReceipt(completedResult.invoice)
+    if (!opened) {
+      handlePreviewPdf()
+    }
+  }
+
   const handleResetForNewSale = () => {
+    handleClosePreview()
     setCompletedResult(null)
+    setPaymentMode('')
     setIdempotencyKey(generateIdempotencyKey())
     setItems([
       {
@@ -323,9 +379,11 @@ export default function DirectSalesPage() {
   // Success Confirmation Screen
   if (completedResult) {
     const { order, delivery, invoice } = completedResult
+    const modeMeta = getPaymentModeMeta(invoice.payment_mode, invoice.payment_mode_display)
+    const isPaid = invoice.status === 'PAID'
     return (
-      <div className="max-w-2xl mx-auto space-y-6 pt-6">
-        <div className="bg-white p-8 rounded-2xl border border-emerald-200 shadow-md text-center space-y-5">
+      <div className="max-w-2xl mx-auto space-y-6 pt-6 px-4">
+        <div className="bg-white p-6 sm:p-8 rounded-2xl border border-emerald-200 shadow-md text-center space-y-5">
           <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
             <CheckCircle2 size={36} />
           </div>
@@ -354,11 +412,27 @@ export default function DirectSalesPage() {
               <span className="text-slate-500">Customer:</span>
               <span className="font-medium text-slate-800">{invoice.customer_name}</span>
             </div>
+            <div className="flex justify-between items-center">
+              <span className="text-slate-500">Payment Method:</span>
+              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${modeMeta.badgeClass}`}>
+                {modeMeta.label}
+              </span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-slate-500">Payment Status:</span>
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                  isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
+                }`}
+              >
+                {(invoice.status_display || invoice.status).toUpperCase()}
+              </span>
+            </div>
             <div className="border-t border-slate-200 pt-2 flex justify-between font-bold text-base">
               <span>Invoice Total:</span>
               <span className="text-emerald-700">AED {parseFloat(invoice.total_amount).toFixed(2)}</span>
             </div>
-            <div className="flex justify-between text-xs text-slate-600">
+            <div className="flex justify-between text-xs text-emerald-700 font-semibold">
               <span>Paid:</span>
               <span>AED {parseFloat(invoice.total_paid || 0).toFixed(2)}</span>
             </div>
@@ -371,8 +445,28 @@ export default function DirectSalesPage() {
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
             <button
+              type="button"
+              onClick={handleThermalPrint}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition shadow-sm"
+            >
+              <Printer size={16} />
+              Print Receipt (80mm / BT)
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePreviewPdf}
+              disabled={pdfLoading}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition"
+            >
+              {pdfLoading ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />}
+              Preview &amp; Print PDF
+            </button>
+
+            <button
+              type="button"
               onClick={handleDownloadPdf}
               disabled={downloadingPdf}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition shadow-sm"
@@ -382,6 +476,7 @@ export default function DirectSalesPage() {
             </button>
 
             <button
+              type="button"
               onClick={handleResetForNewSale}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition"
             >
@@ -390,6 +485,45 @@ export default function DirectSalesPage() {
             </button>
           </div>
         </div>
+
+        {/* PDF Preview & Print Modal */}
+        {pdfPreviewUrl && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl max-w-4xl w-full h-[85vh] flex flex-col p-4 shadow-2xl">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FileText size={18} className="text-purple-600" />
+                  Tax Invoice PDF Preview: {pdfPreviewUrl.invoiceNumber}
+                </h3>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePrintPreview}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-purple-600 hover:bg-purple-700 rounded-lg"
+                  >
+                    <Printer size={14} />
+                    Print Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClosePreview}
+                    className="text-slate-400 hover:text-slate-600 p-1"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 mt-3 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                <iframe
+                  ref={iframeRef}
+                  src={pdfPreviewUrl.url}
+                  title="Direct Sale Invoice PDF"
+                  className="w-full h-full"
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -475,6 +609,81 @@ export default function DirectSalesPage() {
               </option>
             ))}
           </select>
+        </div>
+
+        {/* Payment Mode Selection (Required) */}
+        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-800">
+              Payment Mode <span className="text-red-500">*</span>
+            </label>
+            {!paymentMode && (
+              <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
+                Selection required before submitting
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setPaymentMode('CASH')
+                setErrorMessage('')
+              }}
+              aria-pressed={paymentMode === 'CASH'}
+              className={`p-4 rounded-xl border-2 text-left transition flex items-start gap-3 cursor-pointer ${
+                paymentMode === 'CASH'
+                  ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-200'
+                  : 'border-slate-200 bg-slate-50/60 hover:border-slate-300'
+              }`}
+            >
+              <div
+                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+                  paymentMode === 'CASH'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white text-slate-500 border border-slate-200'
+                }`}
+              >
+                <Banknote size={20} />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-slate-900">Cash Sale (Paid Now)</div>
+                <div className="text-xs text-slate-600 mt-0.5">
+                  Records immediate cash collection, updates daily cash closing, and marks invoice PAID.
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPaymentMode('CREDIT')
+                setErrorMessage('')
+              }}
+              aria-pressed={paymentMode === 'CREDIT'}
+              className={`p-4 rounded-xl border-2 text-left transition flex items-start gap-3 cursor-pointer ${
+                paymentMode === 'CREDIT'
+                  ? 'border-amber-600 bg-amber-50 ring-2 ring-amber-200'
+                  : 'border-slate-200 bg-slate-50/60 hover:border-slate-300'
+              }`}
+            >
+              <div
+                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+                  paymentMode === 'CREDIT'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-white text-slate-500 border border-slate-200'
+                }`}
+              >
+                <Clock size={20} />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-slate-900">Credit Sale (Pay Later)</div>
+                <div className="text-xs text-slate-600 mt-0.5">
+                  Adds full amount to customer outstanding receivable without recording a cash collection.
+                </div>
+              </div>
+            </button>
+          </div>
         </div>
 
         {/* Line Items */}
@@ -618,9 +827,19 @@ export default function DirectSalesPage() {
 
         {/* Totals & Submit */}
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-          <div className="text-xs text-slate-500">
-            Direct sales generate an immediate tax invoice, deliver goods to the customer, and deduct
-            the stock from your van.
+          <div className="text-xs text-slate-500 space-y-1">
+            <div>
+              Direct sales generate an immediate tax invoice, deliver goods to the customer, and deduct
+              the stock from your van.
+            </div>
+            {paymentMode && (
+              <div className="font-semibold text-slate-700">
+                Selected Payment Mode:{' '}
+                <span className={paymentMode === 'CASH' ? 'text-emerald-700' : 'text-amber-700'}>
+                  {paymentMode === 'CASH' ? 'Cash (Immediate Collection)' : 'Credit (Outstanding Receivable)'}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="w-full md:w-80 bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-1.5 shrink-0">
@@ -639,7 +858,7 @@ export default function DirectSalesPage() {
               <span>AED {orderTotals.taxAmount.toFixed(2)}</span>
             </div>
             <div className="border-t border-slate-200 pt-2 flex justify-between font-bold text-base text-slate-900">
-              <span>Total to Collect:</span>
+              <span>{paymentMode === 'CASH' ? 'Cash to Collect:' : 'Invoice Total:'}</span>
               <span className="text-amber-700">AED {orderTotals.totalAmount.toFixed(2)}</span>
             </div>
           </div>
@@ -648,7 +867,7 @@ export default function DirectSalesPage() {
         <div className="flex justify-end gap-3">
           <button
             type="submit"
-            disabled={submitting || anyStockInsufficient || !isOnline}
+            disabled={submitting || anyStockInsufficient || !isOnline || !paymentMode}
             className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 transition shadow-sm disabled:opacity-50"
           >
             {submitting ? (
@@ -659,7 +878,11 @@ export default function DirectSalesPage() {
             ) : (
               <>
                 <Zap size={16} />
-                Confirm & Issue Invoice
+                {paymentMode === 'CASH'
+                  ? 'Confirm Cash Sale & Issue Invoice'
+                  : paymentMode === 'CREDIT'
+                  ? 'Confirm Credit Sale & Issue Invoice'
+                  : 'Select Cash / Credit to Issue Invoice'}
               </>
             )}
           </button>

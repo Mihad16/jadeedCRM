@@ -49,6 +49,7 @@ export default function OrderManagementPage() {
   const [deliveryModalOrder, setDeliveryModalOrder] = useState(null)
   const [deliveryWarehouseId, setDeliveryWarehouseId] = useState('')
   const [deliveryQuantities, setDeliveryQuantities] = useState({})
+  const [deliveryPaymentMode, setDeliveryPaymentMode] = useState('CREDIT')
   const [deliveryNotes, setDeliveryNotes] = useState('')
   const [actionLoading, setActionLoading] = useState(false)
   const [actionError, setActionError] = useState('')
@@ -133,6 +134,7 @@ export default function OrderManagementPage() {
       initialQtys[item.id] = item.remaining_quantity
     })
     setDeliveryQuantities(initialQtys)
+    setDeliveryPaymentMode('CREDIT')
     setDeliveryNotes('Warehouse delivery dispatch')
   }
 
@@ -160,6 +162,7 @@ export default function OrderManagementPage() {
 
       await salesApi.deliverOrder(deliveryModalOrder.id, {
         warehouse_id: deliveryWarehouseId || null,
+        payment_mode: deliveryPaymentMode,
         notes: deliveryNotes,
         items: itemsPayload,
       })
@@ -591,6 +594,20 @@ export default function OrderManagementPage() {
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Invoice Payment Mode
+                </label>
+                <select
+                  value={deliveryPaymentMode}
+                  onChange={(e) => setDeliveryPaymentMode(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+                >
+                  <option value="CREDIT">Credit (Customer Receivable / Pay Later)</option>
+                  <option value="CASH">Cash (Immediate Cash Collection)</option>
+                </select>
               </div>
 
               <div>

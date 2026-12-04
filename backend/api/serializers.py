@@ -28,6 +28,7 @@ from .models import (
     InvoiceAuditAction,
     InvoiceAuditLog,
     InvoiceItem,
+    InvoicePaymentMode,
     InvoiceSource,
     InvoiceStatus,
     ManualStockTreatment,
@@ -1184,6 +1185,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     delivery_number = serializers.CharField(source='delivery.delivery_number', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     source_display = serializers.CharField(source='get_source_display', read_only=True)
+    payment_mode_display = serializers.CharField(source='get_payment_mode_display', read_only=True)
     stock_treatment_display = serializers.CharField(source='get_stock_treatment_display', read_only=True)
     stock_warehouse_name = serializers.CharField(source='stock_warehouse.name', read_only=True)
     stock_salesman_name = serializers.SerializerMethodField()
@@ -1202,6 +1204,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'invoice_number',
             'source',
             'source_display',
+            'payment_mode',
+            'payment_mode_display',
             'external_reference',
             'manual_entry_reason',
             'attachment',
@@ -1309,15 +1313,37 @@ class DeliveryItemInputSerializer(serializers.Serializer):
 class DeliveryCreateInputSerializer(serializers.Serializer):
     warehouse_id = serializers.UUIDField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    payment_mode = serializers.ChoiceField(
+        choices=[InvoicePaymentMode.CASH, InvoicePaymentMode.CREDIT],
+        required=False,
+        default=InvoicePaymentMode.CREDIT,
+    )
     items = DeliveryItemInputSerializer(many=True)
+
+    def to_internal_value(self, data):
+        raw = dict(data) if isinstance(data, dict) else data
+        if isinstance(raw, dict) and isinstance(raw.get('payment_mode'), str) and raw['payment_mode'].strip():
+            raw['payment_mode'] = raw['payment_mode'].strip().upper()
+        return super().to_internal_value(raw)
 
 
 class DirectSaleInputSerializer(serializers.Serializer):
     customer_id = serializers.UUIDField()
     salesman_id = serializers.IntegerField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    payment_mode = serializers.ChoiceField(
+        choices=[InvoicePaymentMode.CASH, InvoicePaymentMode.CREDIT],
+        required=False,
+        default=InvoicePaymentMode.CREDIT,
+    )
     idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
     items = OrderLineInputSerializer(many=True)
+
+    def to_internal_value(self, data):
+        raw = dict(data) if isinstance(data, dict) else data
+        if isinstance(raw, dict) and isinstance(raw.get('payment_mode'), str) and raw['payment_mode'].strip():
+            raw['payment_mode'] = raw['payment_mode'].strip().upper()
+        return super().to_internal_value(raw)
 
 
 class ManualInvoiceLineInputSerializer(serializers.Serializer):

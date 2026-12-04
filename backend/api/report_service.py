@@ -26,6 +26,7 @@ from .models import (
     Expense,
     ExpenseStatus,
     Invoice,
+    InvoicePaymentMode,
     InvoiceSource,
     InvoiceStatus,
     Payment,
@@ -263,8 +264,8 @@ def export_outstanding_receivables_csv() -> str:
     return output.getvalue()
 
 
-def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
-    """Exports itemized sales tax invoices (both Automatic and Manual) as CSV."""
+def export_daily_sales_csv(start_date=None, end_date=None, source=None, payment_mode=None) -> str:
+    """Exports itemized sales tax invoices (both Automatic and Manual) with Cash/Credit payment mode as CSV."""
     output = io.StringIO()
     writer = csv.writer(output)
     company = get_company_tax_profile()
@@ -280,6 +281,8 @@ def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
         invoices = invoices.filter(invoice_date__lte=end_date)
     if source and source.upper() in (InvoiceSource.AUTOMATIC, InvoiceSource.MANUAL):
         invoices = invoices.filter(source=source.upper())
+    if payment_mode and payment_mode.upper() in InvoicePaymentMode.values:
+        invoices = invoices.filter(payment_mode=payment_mode.upper())
 
     writer.writerow([f"{company['company_name']} - Daily Sales & Tax Invoice Report (TRN: {company['company_trn']})"])
     writer.writerow(["Generated At", timezone.now().strftime("%Y-%m-%d %H:%M:%S")])
@@ -287,6 +290,7 @@ def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
     writer.writerow([
         "Invoice Number",
         "Source",
+        "Payment Mode",
         "Paper/External Ref",
         "Invoice Date",
         "Customer Code",
@@ -309,6 +313,10 @@ def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
     sum_total = Decimal("0.00")
     sum_paid = Decimal("0.00")
     sum_out = Decimal("0.00")
+    cash_total = Decimal("0.00")
+    cash_count = 0
+    credit_total = Decimal("0.00")
+    credit_count = 0
 
     for inv in invoices:
         paid_amt = inv.total_paid
@@ -318,10 +326,17 @@ def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
         sum_total += inv.total_amount
         sum_paid += paid_amt
         sum_out += out_amt
+        if inv.payment_mode == InvoicePaymentMode.CASH:
+            cash_total += inv.total_amount
+            cash_count += 1
+        elif inv.payment_mode == InvoicePaymentMode.CREDIT:
+            credit_total += inv.total_amount
+            credit_count += 1
 
         writer.writerow([
             inv.invoice_number,
             inv.get_source_display(),
+            inv.get_payment_mode_display(),
             inv.external_reference,
             str(inv.invoice_date),
             inv.customer.customer_code,
@@ -350,6 +365,7 @@ def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
         "",
         "",
         "",
+        "",
         f"{sum_taxable:.2f}",
         f"{sum_vat:.2f}",
         f"{sum_total:.2f}",
@@ -359,4 +375,6 @@ def export_daily_sales_csv(start_date=None, end_date=None, source=None) -> str:
         "",
         "",
     ])
+    writer.writerow(["Cash Invoices Count", cash_count, "Cash Invoices Total (AED)", f"{cash_total:.2f}"])
+    writer.writerow(["Credit Invoices Count", credit_count, "Credit Invoices Total (AED)", f"{credit_total:.2f}"])
     return output.getvalue()

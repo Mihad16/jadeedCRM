@@ -195,6 +195,10 @@ export default function OwnerDashboardPage() {
                 <span>{sales.invoices_count || 0} Invoices Issued</span>
                 <span className="text-blue-600 font-medium">VAT: {Number(sales.tax_collected || 0).toFixed(2)} AED</span>
               </div>
+              <div className="text-[11px] text-gray-500 mt-1 flex items-center justify-between">
+                <span>Cash: {Number(sales.cash_invoices_total || 0).toFixed(0)} ({sales.cash_invoices_count || 0})</span>
+                <span>Credit: {Number(sales.credit_invoices_total || 0).toFixed(0)} ({sales.credit_invoices_count || 0})</span>
+              </div>
             </div>
 
             {/* 2. Collections */}

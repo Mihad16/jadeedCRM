@@ -30,6 +30,7 @@ from .models import (
     ExpenseCategory,
     ExpenseStatus,
     Invoice,
+    InvoicePaymentMode,
     InvoiceStatus,
     MovementType,
     OrderStatus,
@@ -69,21 +70,30 @@ def get_daily_sales_reconciliation(salesman: User, closing_date) -> dict:
 
     total_sales = Decimal("0.00")
     credit_sales = Decimal("0.00")
+    cash_invoices_total = Decimal("0.00")
+    credit_invoices_total = Decimal("0.00")
     invoices_list = []
 
     for inv in invoices_qs:
         total_sales += inv.total_amount
         # Credit sale = portion of invoice total that remains unpaid
         credit_sales += inv.outstanding_balance
+        if inv.payment_mode == InvoicePaymentMode.CASH:
+            cash_invoices_total += inv.total_amount
+        elif inv.payment_mode == InvoicePaymentMode.CREDIT:
+            credit_invoices_total += inv.total_amount
         invoices_list.append({
             "id": str(inv.id),
             "invoice_number": inv.invoice_number,
             "customer_name": inv.customer.name,
             "customer_code": inv.customer.customer_code,
+            "payment_mode": inv.payment_mode,
+            "payment_mode_display": inv.get_payment_mode_display(),
             "total_amount": str(inv.total_amount),
             "total_paid": str(inv.total_paid),
             "outstanding_balance": str(inv.outstanding_balance),
             "status": inv.status,
+            "status_display": inv.get_status_display(),
         })
 
     # 2. Completed Deliveries on closing_date
@@ -139,6 +149,8 @@ def get_daily_sales_reconciliation(salesman: User, closing_date) -> dict:
     return {
         "total_sales": total_sales.quantize(Decimal("0.01")),
         "credit_sales": credit_sales.quantize(Decimal("0.01")),
+        "cash_invoices_total": cash_invoices_total.quantize(Decimal("0.01")),
+        "credit_invoices_total": credit_invoices_total.quantize(Decimal("0.01")),
         "invoices_count": len(invoices_list),
         "invoices": invoices_list,
         "deliveries_count": len(deliveries_list),

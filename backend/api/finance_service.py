@@ -35,6 +35,7 @@ from .models import (
     GoodsReceiptStatus,
     Invoice,
     InvoiceItem,
+    InvoicePaymentMode,
     InvoiceStatus,
     PackagingUnit,
     Payment,
@@ -320,6 +321,12 @@ def get_finance_overview_data(period: str = "this_month", start_date_str: str = 
     output_vat = quantize_amount(sales_agg["tax"])
     total_invoiced = quantize_amount(sales_agg["total"])
     invoices_count = period_invoices.count()
+    cash_invoices_qs = period_invoices.filter(payment_mode=InvoicePaymentMode.CASH)
+    credit_invoices_qs = period_invoices.filter(payment_mode=InvoicePaymentMode.CREDIT)
+    cash_invoices_total = quantize_amount(cash_invoices_qs.aggregate(total=Sum("total_amount"))["total"])
+    credit_invoices_total = quantize_amount(credit_invoices_qs.aggregate(total=Sum("total_amount"))["total"])
+    cash_invoices_count = cash_invoices_qs.count()
+    credit_invoices_count = credit_invoices_qs.count()
 
     # -----------------------------------------------------------------------
     # 2. Total Purchases (Supplier Purchase Bills + Unbilled GRN Intake)
@@ -587,6 +594,10 @@ def get_finance_overview_data(period: str = "this_month", start_date_str: str = 
             "total_invoiced": float(total_invoiced),
             "output_vat": float(output_vat),
             "invoices_count": invoices_count,
+            "cash_invoices_total": float(cash_invoices_total),
+            "credit_invoices_total": float(credit_invoices_total),
+            "cash_invoices_count": cash_invoices_count,
+            "credit_invoices_count": credit_invoices_count,
         },
         "purchases": {
             "actual_purchase_cost": float(total_purchase_costs),

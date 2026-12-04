@@ -12,6 +12,7 @@ Implements:
 
 from decimal import Decimal, ROUND_HALF_UP
 import datetime
+import hashlib
 import io
 from pathlib import Path
 import uuid
@@ -33,6 +34,7 @@ from .models import (
     InvoiceAuditAction,
     InvoiceAuditLog,
     InvoiceItem,
+    InvoicePaymentMode,
     InvoiceSource,
     InvoiceStatus,
     ManualStockTreatment,
@@ -151,6 +153,45 @@ def generate_business_code(prefix: str, model_class, field_name: str) -> str:
         count += 1
         code = f"{prefix}-{date_str}-{count:04d}"
     return code
+
+
+def _make_scoped_idempotency_key(prefix: str, clean_key: str | None) -> str | None:
+    """Derives a deterministic idempotency key that always fits within max_length=100."""
+    if not clean_key:
+        return None
+    candidate = f"{prefix}-{clean_key}"
+    if len(candidate) <= 100:
+        return candidate
+    digest = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:40]
+    return f"{prefix}-{digest}"
+
+
+def _record_immediate_cash_payment(
+    *,
+    invoice: Invoice,
+    actor: User,
+    idempotency_key: str | None,
+    notes: str,
+) -> Payment:
+    """
+    Records an immediate full CASH payment against an automatic invoice using the
+    existing payment_service.record_payment workflow and refreshes the invoice status.
+    """
+    from .payment_service import record_payment
+
+    pay_obj = record_payment(
+        customer=invoice.customer,
+        amount=invoice.total_amount,
+        payment_method=PaymentMethod.CASH,
+        received_by=actor,
+        payment_date=invoice.invoice_date,
+        reference_number=invoice.invoice_number,
+        notes=notes,
+        idempotency_key=idempotency_key,
+        invoice_allocations=[{"invoice_id": str(invoice.id), "amount": str(invoice.total_amount)}],
+    )
+    invoice.refresh_from_db()
+    return pay_obj
 
 
 def calculate_line_amounts(
@@ -416,6 +457,7 @@ def create_delivery(
     warehouse: Warehouse | str | None = None,
     delivered_by: User = None,
     notes: str = "",
+    payment_mode: str | None = None,
     **kwargs,
 ) -> tuple[Delivery, Invoice]:
     """
@@ -430,6 +472,11 @@ def create_delivery(
 
     if warehouse is not None and not isinstance(warehouse, Warehouse):
         warehouse = Warehouse.objects.filter(id=warehouse).first()
+
+    raw_mode = payment_mode if payment_mode is not None else kwargs.get("payment_mode")
+    payment_mode_clean = (raw_mode or InvoicePaymentMode.CREDIT).strip().upper()
+    if payment_mode_clean not in (InvoicePaymentMode.CASH, InvoicePaymentMode.CREDIT):
+        raise ValidationError({"payment_mode": "Delivery invoices only support CASH or CREDIT payment mode."})
 
     if order.status not in (
         OrderStatus.APPROVED,
@@ -545,7 +592,12 @@ def create_delivery(
         order.save(update_fields=["status", "updated_at"])
 
         # Generate commercial tax invoice for the delivered goods
-        invoice = generate_invoice_for_delivery(delivery, delivered_order_items, created_by=delivered_by or order.salesman)
+        invoice = generate_invoice_for_delivery(
+            delivery,
+            delivered_order_items,
+            created_by=delivered_by or order.salesman,
+            payment_mode=payment_mode_clean,
+        )
 
         return delivery, invoice
 
@@ -554,6 +606,7 @@ def generate_invoice_for_delivery(
     delivery: Delivery,
     delivered_items_tuples: list,
     created_by: User = None,
+    payment_mode: str = InvoicePaymentMode.CREDIT,
 ) -> Invoice:
     """
     Generates an immutable tax invoice snapshot for a completed delivery.
@@ -562,10 +615,14 @@ def generate_invoice_for_delivery(
     invoice_number = generate_business_code("INV", Invoice, "invoice_number")
     company_profile = get_company_tax_profile()
     actor = created_by or delivery.salesman
+    payment_mode_clean = (payment_mode or InvoicePaymentMode.CREDIT).strip().upper()
+    if payment_mode_clean not in (InvoicePaymentMode.CASH, InvoicePaymentMode.CREDIT):
+        raise ValidationError({"payment_mode": "Delivery invoices only support CASH or CREDIT payment mode."})
 
     invoice = Invoice.objects.create(
         invoice_number=invoice_number,
         source=InvoiceSource.AUTOMATIC,
+        payment_mode=payment_mode_clean,
         stock_treatment=ManualStockTreatment.NOT_APPLICABLE,
         customer=customer,
         sales_order=delivery.order,
@@ -646,13 +703,28 @@ def generate_invoice_for_delivery(
         ]
     )
 
+    payment_created_num = None
+    if payment_mode_clean == InvoicePaymentMode.CASH and actor:
+        pay_obj = _record_immediate_cash_payment(
+            invoice=invoice,
+            actor=delivery.salesman or actor,
+            idempotency_key=None,
+            notes=f"Immediate cash collection for Delivery {delivery.delivery_number} ({invoice.invoice_number})",
+        )
+        payment_created_num = pay_obj.payment_number
+
     if actor:
         InvoiceAuditLog.objects.create(
             invoice=invoice,
             action=InvoiceAuditAction.CREATED,
             actor=actor,
             reason=f"Automatic tax invoice generated from delivery {delivery.delivery_number}.",
-            changes={"source": InvoiceSource.AUTOMATIC, "delivery_number": delivery.delivery_number},
+            changes={
+                "source": InvoiceSource.AUTOMATIC,
+                "delivery_number": delivery.delivery_number,
+                "payment_mode": payment_mode_clean,
+                "payment_number": payment_created_num,
+            },
         )
 
     return invoice
@@ -668,16 +740,18 @@ def create_direct_sale(
     notes: str = "",
     created_by: User = None,
     idempotency_key: str | None = None,
+    payment_mode: str | None = None,
     **kwargs,
 ) -> tuple[SalesOrder, Delivery, Invoice]:
     """
     Executes an instant Over-The-Counter or direct van sale.
     Atomically:
-      1. Validates salesman van stock on hand
+      1. Validates salesman van stock on hand & payment mode (CASH or CREDIT)
       2. Creates SalesOrder (status=DELIVERED, type=DIRECT_SALE)
       3. Creates Delivery & DeliveryItems
       4. Creates StockMovement deducting directly from salesman van stock
       5. Creates finalized Tax Invoice with line item snapshots
+      6. If CASH, immediately records confirmed CASH Payment + PaymentAllocation via payment_service
     """
     if "customer_id" in kwargs and customer is None:
         customer = kwargs["customer_id"]
@@ -685,6 +759,11 @@ def create_direct_sale(
         salesman = kwargs["salesman_id"]
     if not idempotency_key and "idempotency_key" in kwargs:
         idempotency_key = kwargs["idempotency_key"]
+
+    raw_mode = payment_mode if payment_mode is not None else kwargs.get("payment_mode")
+    payment_mode_clean = (raw_mode or InvoicePaymentMode.CREDIT).strip().upper()
+    if payment_mode_clean not in (InvoicePaymentMode.CASH, InvoicePaymentMode.CREDIT):
+        raise ValidationError({"payment_mode": "Direct sales only support CASH or CREDIT payment mode."})
 
     clean_key = idempotency_key.strip() if idempotency_key and isinstance(idempotency_key, str) else None
     if clean_key:
@@ -835,6 +914,8 @@ def create_direct_sale(
             invoice = Invoice.objects.create(
                 invoice_number=invoice_number,
                 source=InvoiceSource.AUTOMATIC,
+                payment_mode=payment_mode_clean,
+                idempotency_key=_make_scoped_idempotency_key("DSINV", clean_key),
                 stock_treatment=ManualStockTreatment.NOT_APPLICABLE,
                 customer=customer,
                 sales_order=order,
@@ -921,15 +1002,6 @@ def create_direct_sale(
                     is_cost_estimated=is_est,
                 )
 
-            if actor:
-                InvoiceAuditLog.objects.create(
-                    invoice=invoice,
-                    action=InvoiceAuditAction.CREATED,
-                    actor=actor,
-                    reason=f"Automatic tax invoice generated from direct van sale {order_number}.",
-                    changes={"source": InvoiceSource.AUTOMATIC, "order_number": order_number},
-                )
-
             # 6. Post-deduction check: strictly prevent negative inventory
             for line in validated_lines:
                 remaining_bal = get_location_balance(salesman_loc, product=line["product"])
@@ -937,6 +1009,31 @@ def create_direct_sale(
                     raise ValidationError(
                         {"items": f"Concurrent stock conflict: sale would result in negative stock for '{line['product'].name}'."}
                     )
+
+            # 7. If CASH payment mode, record confirmed CASH payment & allocation atomically
+            payment_created_num = None
+            if payment_mode_clean == InvoicePaymentMode.CASH:
+                pay_obj = _record_immediate_cash_payment(
+                    invoice=invoice,
+                    actor=salesman or actor,
+                    idempotency_key=_make_scoped_idempotency_key("DSPAY", clean_key),
+                    notes=f"Immediate cash collection for Direct Sale {invoice.invoice_number} ({order_number})",
+                )
+                payment_created_num = pay_obj.payment_number
+
+            if actor:
+                InvoiceAuditLog.objects.create(
+                    invoice=invoice,
+                    action=InvoiceAuditAction.CREATED,
+                    actor=actor,
+                    reason=f"Automatic tax invoice generated from direct van sale {order_number}.",
+                    changes={
+                        "source": InvoiceSource.AUTOMATIC,
+                        "order_number": order_number,
+                        "payment_mode": payment_mode_clean,
+                        "payment_number": payment_created_num,
+                    },
+                )
 
             return order, delivery, invoice
     except IntegrityError:
@@ -1169,6 +1266,11 @@ def create_manual_invoice(
     payment_mode_clean = (payment_mode or "CREDIT").upper()
     if payment_mode_clean not in ("CREDIT", "UNPAID", "CASH", "CARD", "BANK_TRANSFER", "ALREADY_RECORDED"):
         raise ValidationError({"payment_mode": f"Invalid payment mode '{payment_mode}'."})
+    stored_payment_mode = (
+        payment_mode_clean
+        if payment_mode_clean in (InvoicePaymentMode.CASH, InvoicePaymentMode.CARD, InvoicePaymentMode.BANK_TRANSFER)
+        else InvoicePaymentMode.CREDIT
+    )
 
     try:
         with transaction.atomic():
@@ -1277,6 +1379,7 @@ def create_manual_invoice(
             invoice = Invoice.objects.create(
                 invoice_number=clean_num,
                 source=InvoiceSource.MANUAL,
+                payment_mode=stored_payment_mode,
                 manual_entry_reason=reason_text,
                 attachment=attachment,
                 stock_treatment=stock_treatment,
@@ -1390,7 +1493,7 @@ def create_manual_invoice(
                     payment_date=tx_pay_date,
                     reference_number=(payment_reference or clean_num).strip(),
                     notes=f"Collection recorded with Manual Invoice {clean_num}",
-                    idempotency_key=f"MINV-PAY-{clean_key}" if clean_key else None,
+                    idempotency_key=_make_scoped_idempotency_key("MINV-PAY", clean_key),
                     invoice_allocations=[{"invoice_id": str(invoice.id), "amount": str(pay_amt)}],
                 )
                 payment_created_num = pay_obj.payment_number
@@ -1407,6 +1510,9 @@ def create_manual_invoice(
                     raise ValidationError({"existing_payment_id": "Selected payment has no remaining unallocated balance."})
                 allocate_payment(existing_pay, [{"invoice_id": str(invoice.id), "amount": str(alloc_amt)}])
                 payment_created_num = existing_pay.payment_number
+                if existing_pay.payment_method in InvoicePaymentMode.values:
+                    invoice.payment_mode = existing_pay.payment_method
+                    invoice.save(update_fields=["payment_mode", "updated_at"])
                 invoice.refresh_from_db()
 
             InvoiceAuditLog.objects.create(
@@ -1838,6 +1944,7 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
         meta_lines.append(f"<b>Sales Order Ref:</b> {order_num_str}")
     if invoice.delivery:
         meta_lines.append(f"<b>Delivery Ref:</b> {del_num_str}")
+    meta_lines.append(f"<b>Payment Method:</b> {invoice.get_payment_mode_display().upper()}")
     meta_lines.append(f"<b>Payment Status:</b> {invoice.get_status_display().upper()}")
     invoice_meta_text = "<br/>".join(meta_lines)
 
@@ -1949,9 +2056,26 @@ def generate_invoice_pdf(invoice: Invoice) -> bytes:
         ("PADDING", (0, 0), (-1, -1), 3),
     ]))
 
-    terms_parts = [
-        "<b>Terms:</b> Payment due as per credit agreement. Eggs inspected and accepted in good cold-chain condition upon delivery."
-    ]
+    confirmed_allocs = list(
+        invoice.allocations.filter(payment__status="CONFIRMED").select_related("payment")
+    )
+    if invoice.status == InvoiceStatus.PAID and outstanding == Decimal("0.00"):
+        terms_text = (
+            f"<b>Terms:</b> Paid in full ({invoice.get_payment_mode_display()}). "
+            "Eggs inspected and accepted in good cold-chain condition upon delivery."
+        )
+    else:
+        terms_text = (
+            "<b>Terms:</b> Payment due as per credit agreement. "
+            "Eggs inspected and accepted in good cold-chain condition upon delivery."
+        )
+    terms_parts = [terms_text]
+    if confirmed_allocs:
+        alloc_summary = ", ".join(
+            f"{al.payment.payment_number} ({al.payment.get_payment_method_display()}: {al.allocated_amount:.2f} AED)"
+            for al in confirmed_allocs
+        )
+        terms_parts.append(f"<b>Confirmed Payment(s):</b> {alloc_summary}")
     if invoice.notes:
         terms_parts.append(f"<b>Notes:</b> {invoice.notes}")
     if invoice.source == InvoiceSource.MANUAL and invoice.manual_entry_reason:

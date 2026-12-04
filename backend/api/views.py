@@ -1401,6 +1401,7 @@ class SalesOrderViewSet(viewsets.ModelViewSet):
             delivered_by=request.user,
             warehouse_id=warehouse_id,
             notes=data.get("notes", ""),
+            payment_mode=data.get("payment_mode", "CREDIT"),
         )
 
         return Response(
@@ -1503,6 +1504,14 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         source_param = self.request.query_params.get("source")
         if source_param:
             qs = qs.filter(source=source_param.strip().upper())
+
+        payment_mode_param = self.request.query_params.get("payment_mode")
+        if payment_mode_param:
+            modes = [m.strip().upper() for m in payment_mode_param.split(",") if m.strip()]
+            if len(modes) == 1:
+                qs = qs.filter(payment_mode=modes[0])
+            elif len(modes) > 1:
+                qs = qs.filter(payment_mode__in=modes)
 
         from_date = self.request.query_params.get("from_date")
         if from_date:
@@ -1691,6 +1700,7 @@ class DirectSaleView(APIView):
             items_data=data["items"],
             created_by=request.user,
             notes=data.get("notes", ""),
+            payment_mode=data.get("payment_mode", "CREDIT"),
             idempotency_key=data.get("idempotency_key"),
         )
 
@@ -2237,7 +2247,13 @@ class ReportsExportView(APIView):
             start_date = request.query_params.get("start_date")
             end_date = request.query_params.get("end_date")
             source = request.query_params.get("source")
-            csv_data = export_daily_sales_csv(start_date=start_date, end_date=end_date, source=source)
+            payment_mode = request.query_params.get("payment_mode")
+            csv_data = export_daily_sales_csv(
+                start_date=start_date,
+                end_date=end_date,
+                source=source,
+                payment_mode=payment_mode,
+            )
             response = HttpResponse(csv_data, content_type="text/csv")
             response["Content-Disposition"] = 'attachment; filename="Daily_Sales_Invoices_Report.csv"'
             return response

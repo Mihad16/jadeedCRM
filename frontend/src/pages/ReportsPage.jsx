@@ -27,6 +27,7 @@ export default function ReportsPage() {
   const [salesStart, setSalesStart] = useState('')
   const [salesEnd, setSalesEnd] = useState('')
   const [salesSource, setSalesSource] = useState('')
+  const [salesPaymentMode, setSalesPaymentMode] = useState('')
   const [downloadingCollections, setDownloadingCollections] = useState(false)
   const [downloadingReceivables, setDownloadingReceivables] = useState(false)
   const [downloadingSales, setDownloadingSales] = useState(false)
@@ -77,6 +78,7 @@ export default function ReportsPage() {
       if (salesStart) params.start_date = salesStart
       if (salesEnd) params.end_date = salesEnd
       if (salesSource) params.source = salesSource
+      if (salesPaymentMode) params.payment_mode = salesPaymentMode
       await salesApi.downloadDailySalesCsv(params)
       setMessage('Daily sales & tax invoice report downloaded successfully.')
       setTimeout(() => setMessage(''), 4000)
@@ -144,7 +146,7 @@ export default function ReportsPage() {
           <div>
             <h3 className="text-lg font-bold text-gray-900">Daily Sales & Tax Invoices</h3>
             <p className="text-xs text-gray-500 mt-1">
-              Complete UAE VAT sales register covering both Automatic and Manual tax invoices with paid &amp; outstanding balances.
+              Complete UAE VAT sales register covering both Automatic and Manual tax invoices with Cash/Credit payment mode, paid &amp; outstanding balances.
             </p>
           </div>
 
@@ -169,17 +171,33 @@ export default function ReportsPage() {
                 />
               </div>
             </div>
-            <div>
-              <label className="block text-[11px] text-gray-500 mb-1">Entry Source</label>
-              <select
-                value={salesSource}
-                onChange={(e) => setSalesSource(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white focus:ring-2 focus:ring-purple-500"
-              >
-                <option value="">All Sources (Automatic + Manual)</option>
-                <option value="AUTOMATIC">Automatic Only</option>
-                <option value="MANUAL">Manual Only</option>
-              </select>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-gray-500 mb-1">Entry Source</label>
+                <select
+                  value={salesSource}
+                  onChange={(e) => setSalesSource(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white focus:ring-2 focus:ring-purple-500"
+                >
+                  <option value="">All Sources</option>
+                  <option value="AUTOMATIC">Automatic Only</option>
+                  <option value="MANUAL">Manual Only</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-gray-500 mb-1">Payment Mode</label>
+                <select
+                  value={salesPaymentMode}
+                  onChange={(e) => setSalesPaymentMode(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white focus:ring-2 focus:ring-purple-500"
+                >
+                  <option value="">All Modes (Cash + Credit)</option>
+                  <option value="CASH">Cash Invoices Only</option>
+                  <option value="CREDIT">Credit Invoices Only</option>
+                  <option value="CARD">Card / POS Only</option>
+                  <option value="BANK_TRANSFER">Bank Transfer Only</option>
+                </select>
+              </div>
             </div>
           </div>
 

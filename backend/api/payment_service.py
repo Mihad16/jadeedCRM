@@ -27,6 +27,7 @@ from .models import (
     ExpenseCategory,
     ExpenseStatus,
     Invoice,
+    InvoicePaymentMode,
     InvoiceStatus,
     Payment,
     PaymentAllocation,
@@ -341,6 +342,27 @@ def get_customer_account_balance(customer: Customer) -> dict:
     total_outstanding = max(Decimal("0.00"), total_invoiced - total_allocated)
     unallocated_payments = max(Decimal("0.00"), total_payments - total_allocated)
 
+    open_invoices_qs = Invoice.objects.filter(
+        customer=customer,
+        status__in=[InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID],
+    ).order_by("invoice_date", "created_at")
+    open_invoices = [
+        {
+            "id": str(inv.id),
+            "invoice_number": inv.invoice_number,
+            "invoice_date": str(inv.invoice_date),
+            "payment_mode": inv.payment_mode,
+            "payment_mode_display": inv.get_payment_mode_display(),
+            "total_amount": float(inv.total_amount),
+            "total_paid": float(inv.total_paid),
+            "outstanding_balance": float(inv.outstanding_balance),
+            "status": inv.status,
+            "status_display": inv.get_status_display(),
+        }
+        for inv in open_invoices_qs
+        if inv.outstanding_balance > Decimal("0.00")
+    ]
+
     return {
         "customer_id": str(customer.id),
         "customer_code": customer.customer_code,
@@ -352,6 +374,7 @@ def get_customer_account_balance(customer: Customer) -> dict:
         "outstanding_receivables": total_outstanding,
         "unallocated_payments": unallocated_payments,
         "net_balance": total_outstanding - unallocated_payments,
+        "open_invoices": open_invoices,
     }
 
 
@@ -645,6 +668,12 @@ def get_owner_dashboard_metrics(start_date=None, end_date=None) -> dict:
     sales_total = invoices_filtered.aggregate(models.Sum("total_amount"))["total_amount__sum"] or Decimal("0.00")
     sales_tax_total = invoices_filtered.aggregate(models.Sum("tax_amount"))["tax_amount__sum"] or Decimal("0.00")
     invoices_count = invoices_filtered.count()
+    cash_invoices_qs = invoices_filtered.filter(payment_mode=InvoicePaymentMode.CASH)
+    credit_invoices_qs = invoices_filtered.filter(payment_mode=InvoicePaymentMode.CREDIT)
+    cash_invoices_total = cash_invoices_qs.aggregate(models.Sum("total_amount"))["total_amount__sum"] or Decimal("0.00")
+    credit_invoices_total = credit_invoices_qs.aggregate(models.Sum("total_amount"))["total_amount__sum"] or Decimal("0.00")
+    cash_invoices_count = cash_invoices_qs.count()
+    credit_invoices_count = credit_invoices_qs.count()
     sales_today = (
         invoices_all.filter(invoice_date=today).aggregate(models.Sum("total_amount"))["total_amount__sum"]
         or Decimal("0.00")
@@ -751,6 +780,10 @@ def get_owner_dashboard_metrics(start_date=None, end_date=None) -> dict:
             "total_invoiced": float(sales_total),
             "tax_collected": float(sales_tax_total),
             "invoices_count": invoices_count,
+            "cash_invoices_total": float(cash_invoices_total),
+            "credit_invoices_total": float(credit_invoices_total),
+            "cash_invoices_count": cash_invoices_count,
+            "credit_invoices_count": credit_invoices_count,
             "today": float(sales_today),
             "month": float(sales_month),
         },

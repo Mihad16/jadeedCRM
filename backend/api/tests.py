@@ -8676,6 +8676,405 @@ class ManualSalesInvoiceTests(TestCase):
         self.assertIn("104999888777003", csv_text)
 
 
+class CashCreditInvoicePaymentModeTests(TestCase):
+    """
+    Comprehensive tests for Cash / Credit payment mode across Manual and Automatic
+    (Direct Van Sale & Order Delivery) invoices, idempotent retries, receivables,
+    daily cash closing, cash handover, finance overview, PDF, and CSV reports.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        from .models import InvoicePaymentMode, InvoiceSource, ManualStockTreatment
+
+        self.InvoicePaymentMode = InvoicePaymentMode
+        self.InvoiceSource = InvoiceSource
+        self.ManualStockTreatment = ManualStockTreatment
+
+        self.owner = User.objects.create_user(
+            email="owner_cc@jadeed.ae",
+            password="Password123!",
+            first_name="Owner",
+            last_name="CC",
+            role=UserRole.OWNER,
+        )
+        self.manager = User.objects.create_user(
+            email="manager_cc@jadeed.ae",
+            password="Password123!",
+            first_name="Manager",
+            last_name="CC",
+            role=UserRole.MANAGER,
+        )
+        self.accountant = User.objects.create_user(
+            email="acc_cc@jadeed.ae",
+            password="Password123!",
+            first_name="Accountant",
+            last_name="CC",
+            role=UserRole.ACCOUNTANT,
+        )
+        self.salesman = User.objects.create_user(
+            email="sales_cc@jadeed.ae",
+            password="Password123!",
+            first_name="Bilal",
+            last_name="Driver",
+            role=UserRole.SALESMAN,
+        )
+
+        self.customer = Customer.objects.create(
+            customer_code="CUST-CC-01",
+            name="Emirates Fresh Mart",
+            contact_person="Hassan",
+            phone="+971509988776",
+            area="Deira, Dubai",
+            address="Block B, Market",
+            assigned_salesman=self.salesman,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name="Al Aweer Depot CC",
+            location="Al Aweer, Dubai",
+        )
+        self.product = Product.objects.create(
+            product_code="PRD-CC-01",
+            name="Brown Eggs Large",
+            egg_type=EggType.BROWN,
+            size=EggSize.LARGE,
+        )
+        self.carton, _ = PackagingUnit.objects.get_or_create(
+            name=PackagingUnitType.CARTON,
+            defaults={"eggs_per_unit": 360},
+        )
+        ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.carton,
+            selling_price=Decimal("200.00"),
+            purchase_price=Decimal("150.00"),
+        )
+
+        receive_stock(
+            product=self.product,
+            warehouse=self.warehouse,
+            batch_number="BATCH-CC-001",
+            quantity=20,
+            packaging_unit=self.carton,
+            created_by=self.owner,
+        )
+        transfer_to_salesman(
+            salesman_user=self.salesman,
+            warehouse=self.warehouse,
+            product=self.product,
+            quantity=8,
+            packaging_unit=self.carton,
+            created_by=self.owner,
+        )
+
+    def _auth(self, user):
+        refresh = RefreshToken.for_user(user)
+        return {"HTTP_AUTHORIZATION": f"Bearer {str(refresh.access_token)}"}
+
+    def test_01_direct_sale_cash_records_payment_updates_closing_and_handover(self):
+        """Cash direct sale records immediate CASH Payment, marks invoice PAID, updates daily closing & handover."""
+        from .closing_service import generate_daily_closing_preview
+        from .finance_service import get_finance_overview_data
+        from .payment_service import create_cash_handover, get_customer_account_balance
+
+        # 1 carton * 200.00 + 5% VAT = 210.00 AED
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "payment_mode": "CASH",
+                "idempotency_key": "CC-DIRECT-CASH-001",
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "200.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        inv_data = resp.data["invoice"]
+        self.assertEqual(inv_data["source"], self.InvoiceSource.AUTOMATIC)
+        self.assertEqual(inv_data["payment_mode"], self.InvoicePaymentMode.CASH)
+        self.assertEqual(inv_data["payment_mode_display"], "Cash")
+        self.assertEqual(inv_data["status"], InvoiceStatus.PAID)
+        self.assertEqual(Decimal(str(inv_data["total_amount"])), Decimal("210.00"))
+        self.assertEqual(Decimal(str(inv_data["total_paid"])), Decimal("210.00"))
+        self.assertEqual(Decimal(str(inv_data["outstanding_balance"])), Decimal("0.00"))
+
+        # Single confirmed CASH payment & allocation created
+        payments = Payment.objects.filter(customer=self.customer, status=PaymentStatus.CONFIRMED)
+        self.assertEqual(payments.count(), 1)
+        pay = payments.first()
+        self.assertEqual(pay.payment_method, PaymentMethod.CASH)
+        self.assertEqual(pay.amount, Decimal("210.00"))
+        self.assertEqual(pay.received_by_id, self.salesman.id)
+        self.assertEqual(PaymentAllocation.objects.filter(payment=pay, invoice_id=inv_data["id"]).count(), 1)
+
+        # Customer balance has 0 outstanding receivable
+        bal = get_customer_account_balance(self.customer)
+        self.assertEqual(bal["total_invoiced"], Decimal("210.00"))
+        self.assertEqual(bal["total_payments"], Decimal("210.00"))
+        self.assertEqual(bal["outstanding_receivables"], Decimal("0.00"))
+
+        # Daily closing preview shows cash_collected = 210.00, expected_cash = 210.00, credit_sales = 0.00
+        preview = generate_daily_closing_preview(self.salesman)
+        self.assertEqual(preview["sales"]["total_sales"], Decimal("210.00"))
+        self.assertEqual(preview["sales"]["credit_sales"], Decimal("0.00"))
+        self.assertEqual(preview["sales"]["cash_invoices_total"], Decimal("210.00"))
+        self.assertEqual(preview["payments"]["cash_collected"], Decimal("210.00"))
+        self.assertEqual(preview["payments"]["expected_cash"], Decimal("210.00"))
+
+        # Cash handover includes this cash collection
+        handover = create_cash_handover(self.salesman, actual_cash="210.00")
+        self.assertEqual(handover.expected_cash, Decimal("210.00"))
+        self.assertEqual(handover.difference, Decimal("0.00"))
+
+        # Finance overview reflects cash invoice & cash collection
+        fin = get_finance_overview_data(period="today", requesting_user=self.accountant)
+        self.assertEqual(fin["sales"]["cash_invoices_count"], 1)
+        self.assertEqual(fin["sales"]["credit_invoices_count"], 0)
+        self.assertEqual(Decimal(str(fin["collections"]["cash"])), Decimal("210.00"))
+
+        # PDF generation succeeds for Cash invoice
+        pdf_resp = self.client.get(f"/api/v1/invoices/{inv_data['id']}/pdf/", **self._auth(self.salesman))
+        self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+    def test_02_direct_sale_credit_creates_receivable_without_cash_collection(self):
+        """Credit direct sale creates ISSUED invoice & receivable without recording any cash collection."""
+        from .closing_service import generate_daily_closing_preview
+        from .payment_service import get_customer_account_balance
+
+        resp = self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "payment_mode": "CREDIT",
+                "idempotency_key": "CC-DIRECT-CREDIT-001",
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.carton.id),
+                        "quantity": 1,
+                        "unit_price": "200.00",
+                    }
+                ],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        inv_data = resp.data["invoice"]
+        self.assertEqual(inv_data["payment_mode"], self.InvoicePaymentMode.CREDIT)
+        self.assertEqual(inv_data["payment_mode_display"], "Credit")
+        self.assertEqual(inv_data["status"], InvoiceStatus.ISSUED)
+        self.assertEqual(Decimal(str(inv_data["total_paid"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(inv_data["outstanding_balance"])), Decimal("210.00"))
+
+        # Zero payments created
+        self.assertEqual(Payment.objects.filter(customer=self.customer).count(), 0)
+
+        # Customer balance shows 210.00 outstanding receivable
+        bal = get_customer_account_balance(self.customer)
+        self.assertEqual(bal["outstanding_receivables"], Decimal("210.00"))
+
+        # Daily closing shows credit_sales = 210.00 and cash_collected = 0.00
+        preview = generate_daily_closing_preview(self.salesman)
+        self.assertEqual(preview["sales"]["credit_sales"], Decimal("210.00"))
+        self.assertEqual(preview["sales"]["credit_invoices_total"], Decimal("210.00"))
+        self.assertEqual(preview["payments"]["cash_collected"], Decimal("0.00"))
+        self.assertEqual(preview["payments"]["expected_cash"], Decimal("0.00"))
+
+        # PDF generation succeeds for Credit invoice
+        pdf_resp = self.client.get(f"/api/v1/invoices/{inv_data['id']}/pdf/", **self._auth(self.salesman))
+        self.assertEqual(pdf_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+        # Later collection settles the Credit invoice while preserving payment_mode=CREDIT
+        pay_resp = self.client.post(
+            "/api/v1/payments/",
+            {
+                "customer_id": str(self.customer.id),
+                "amount": "210.00",
+                "payment_method": "CASH",
+                "allocations": [{"invoice_id": inv_data["id"], "amount": "210.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(pay_resp.status_code, status.HTTP_201_CREATED)
+        inv_obj = Invoice.objects.get(id=inv_data["id"])
+        self.assertEqual(inv_obj.status, InvoiceStatus.PAID)
+        self.assertEqual(inv_obj.payment_mode, self.InvoicePaymentMode.CREDIT)
+        self.assertEqual(inv_obj.outstanding_balance, Decimal("0.00"))
+
+    def test_03_direct_sale_retry_prevents_duplicate_invoice_and_payment(self):
+        """Retrying a Cash direct sale with the same idempotency_key (including 100-char keys) prevents duplicates."""
+        long_key = "K" * 100
+        payload = {
+            "customer_id": str(self.customer.id),
+            "payment_mode": "CASH",
+            "idempotency_key": long_key,
+            "items": [
+                {
+                    "product_id": str(self.product.id),
+                    "packaging_unit_id": str(self.carton.id),
+                    "quantity": 1,
+                    "unit_price": "200.00",
+                }
+            ],
+        }
+        r1 = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman))
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED, r1.data)
+
+        r2 = self.client.post("/api/v1/sales/direct/", payload, format="json", **self._auth(self.salesman))
+        self.assertEqual(r2.status_code, status.HTTP_201_CREATED, r2.data)
+        self.assertEqual(r1.data["invoice"]["id"], r2.data["invoice"]["id"])
+        self.assertEqual(r1.data["order"]["id"], r2.data["order"]["id"])
+        self.assertEqual(Invoice.objects.filter(customer=self.customer).count(), 1)
+        self.assertEqual(Payment.objects.filter(customer=self.customer).count(), 1)
+        self.assertEqual(StockMovement.objects.filter(movement_type=MovementType.SALE).count(), 1)
+
+    def test_04_invalid_payment_mode_rejected_and_order_delivery_supports_cash_and_credit(self):
+        """Invalid payment_mode on direct sale is rejected; order delivery supports CASH and CREDIT."""
+        bad = self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "payment_mode": "",
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "200.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Create & approve an order, then deliver with payment_mode=CASH
+        order_resp = self.client.post(
+            "/api/v1/orders/",
+            {
+                "customer_id": str(self.customer.id),
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "200.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(order_resp.status_code, status.HTTP_201_CREATED)
+        order_id = order_resp.data["id"]
+        item_id = order_resp.data["items"][0]["id"]
+
+        self.client.post(f"/api/v1/orders/{order_id}/approve/", {}, format="json", **self._auth(self.manager))
+        deliv_resp = self.client.post(
+            f"/api/v1/orders/{order_id}/deliver/",
+            {
+                "warehouse_id": str(self.warehouse.id),
+                "payment_mode": "CASH",
+                "items": [{"order_item_id": item_id, "quantity_delivered": 1}],
+            },
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(deliv_resp.status_code, status.HTTP_201_CREATED, deliv_resp.data)
+        self.assertEqual(deliv_resp.data["invoice"]["payment_mode"], "CASH")
+        self.assertEqual(deliv_resp.data["invoice"]["status"], InvoiceStatus.PAID)
+
+    def test_05_reports_and_invoice_filters_distinguish_cash_and_credit_manual_and_auto(self):
+        """Manager and Accountant can filter and distinguish Cash vs Credit across automatic and manual invoices."""
+        # Auto Cash
+        self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "payment_mode": "CASH",
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "200.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        # Auto Credit
+        self.client.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "payment_mode": "CREDIT",
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "200.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        # Manual Cash
+        m_cash = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-CC-CASH-01",
+                "invoice_date": str(timezone.localdate()),
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Manual cash bill",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "payment_mode": "CASH",
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "200.00"}],
+            },
+            format="json",
+            **self._auth(self.accountant),
+        )
+        self.assertEqual(m_cash.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(m_cash.data["payment_mode"], "CASH")
+        self.assertEqual(m_cash.data["status"], InvoiceStatus.PAID)
+
+        # Manual Credit
+        m_credit = self.client.post(
+            "/api/v1/invoices/",
+            {
+                "invoice_number": "HW-CC-CRED-01",
+                "invoice_date": str(timezone.localdate()),
+                "customer_id": str(self.customer.id),
+                "manual_entry_reason": "Manual credit bill",
+                "stock_treatment": self.ManualStockTreatment.ALREADY_DEDUCTED,
+                "confirm_already_deducted": True,
+                "payment_mode": "CREDIT",
+                "items": [{"product_id": str(self.product.id), "packaging_unit_id": str(self.carton.id), "quantity": 1, "unit_price": "200.00"}],
+            },
+            format="json",
+            **self._auth(self.manager),
+        )
+        self.assertEqual(m_credit.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(m_credit.data["payment_mode"], "CREDIT")
+        self.assertEqual(m_credit.data["status"], InvoiceStatus.ISSUED)
+
+        # Filter API by payment_mode
+        cash_list = self.client.get("/api/v1/invoices/?payment_mode=CASH", **self._auth(self.manager))
+        self.assertEqual(cash_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(cash_list.data), 2)
+        self.assertTrue(all(r["payment_mode"] == "CASH" for r in cash_list.data))
+
+        credit_list = self.client.get("/api/v1/invoices/?payment_mode=CREDIT", **self._auth(self.accountant))
+        self.assertEqual(credit_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(credit_list.data), 2)
+        self.assertTrue(all(r["payment_mode"] == "CREDIT" for r in credit_list.data))
+
+        # Daily Sales CSV Report includes Payment Mode column and supports payment_mode filtering
+        csv_all = self.client.get("/api/v1/reports/daily-sales/", **self._auth(self.accountant))
+        self.assertEqual(csv_all.status_code, status.HTTP_200_OK)
+        text_all = csv_all.content.decode("utf-8")
+        self.assertIn("Payment Mode", text_all)
+        self.assertIn("HW-CC-CASH-01", text_all)
+        self.assertIn("HW-CC-CRED-01", text_all)
+        self.assertIn("Cash Invoices Count,2", text_all)
+        self.assertIn("Credit Invoices Count,2", text_all)
+
+        csv_cash = self.client.get("/api/v1/reports/daily-sales/?payment_mode=CASH", **self._auth(self.manager))
+        text_cash = csv_cash.content.decode("utf-8")
+        self.assertIn("HW-CC-CASH-01", text_cash)
+        self.assertNotIn("HW-CC-CRED-01", text_cash)
+
+
+
 
 
 

@@ -90,7 +90,10 @@ export default function CustomerStatementPage() {
     if (!statement) return
     setExporting(true)
     try {
-      await paymentsApi.downloadStatementCsv(selectedCustomerId, statement.customer_code)
+      await paymentsApi.downloadStatementCsv(
+        selectedCustomerId,
+        statement.customer?.code || statement.customer_code || 'Statement'
+      )
     } catch (err) {
       console.error(err)
       setErrorMessage('Failed to export CSV statement.')
@@ -103,7 +106,10 @@ export default function CustomerStatementPage() {
     if (!statement) return
     setExporting(true)
     try {
-      await paymentsApi.downloadStatementPdf(selectedCustomerId, statement.customer_code)
+      await paymentsApi.downloadStatementPdf(
+        selectedCustomerId,
+        statement.customer?.code || statement.customer_code || 'Statement'
+      )
     } catch (err) {
       console.error(err)
       setErrorMessage('Failed to export PDF statement.')
@@ -227,18 +233,18 @@ export default function CustomerStatementPage() {
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
             <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Total Paid</span>
             <div className="mt-2 text-2xl font-bold text-emerald-600">
-              {Number(balance.total_paid).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AED
+              {Number(balance.total_paid ?? balance.total_payments ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AED
             </div>
             <p className="text-xs text-emerald-600 mt-1">Confirmed collections</p>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
             <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Outstanding Balance</span>
-            <div className={`mt-2 text-2xl font-bold ${Number(balance.outstanding_balance) > 0 ? 'text-rose-600' : 'text-gray-900'}`}>
-              {Number(balance.outstanding_balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AED
+            <div className={`mt-2 text-2xl font-bold ${Number(balance.outstanding_balance ?? balance.outstanding_receivables ?? 0) > 0 ? 'text-rose-600' : 'text-gray-900'}`}>
+              {Number(balance.outstanding_balance ?? balance.outstanding_receivables ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AED
             </div>
             <p className="text-xs text-gray-500 mt-1">
-              Credit Limit: {Number(balance.credit_limit).toLocaleString()} AED
+              Credit Limit: {Number(balance.credit_limit || 0).toLocaleString()} AED
             </p>
           </div>
 
@@ -345,7 +351,7 @@ export default function CustomerStatementPage() {
                         {Number(tx.credit) > 0 ? Number(tx.credit).toFixed(2) : '—'}
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-bold text-gray-900">
-                        {Number(tx.running_balance).toFixed(2)} AED
+                        {Number(tx.running_balance ?? tx.balance ?? 0).toFixed(2)} AED
                       </td>
                     </tr>
                   ))}

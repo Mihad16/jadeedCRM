@@ -1184,6 +1184,13 @@ class ManualStockTreatment(models.TextChoices):
     ALREADY_DEDUCTED = "ALREADY_DEDUCTED", _("Already Recorded / Deducted – Do Not Deduct Again")
 
 
+class InvoicePaymentMode(models.TextChoices):
+    CASH = "CASH", _("Cash")
+    CREDIT = "CREDIT", _("Credit")
+    CARD = "CARD", _("Card / POS Terminal")
+    BANK_TRANSFER = "BANK_TRANSFER", _("Bank Transfer")
+
+
 class Invoice(models.Model):
     """
     Commercial Tax Invoice issued to customer for egg supplies.
@@ -1198,6 +1205,13 @@ class Invoice(models.Model):
         choices=InvoiceSource.choices,
         default=InvoiceSource.AUTOMATIC,
         db_index=True,
+    )
+    payment_mode = models.CharField(
+        max_length=20,
+        choices=InvoicePaymentMode.choices,
+        default=InvoicePaymentMode.CREDIT,
+        db_index=True,
+        help_text=_("Payment mode selected at invoice creation (Cash, Credit, Card, Bank Transfer)"),
     )
     external_reference = models.CharField(
         max_length=100,

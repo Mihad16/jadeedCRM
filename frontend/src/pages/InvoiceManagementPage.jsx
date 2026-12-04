@@ -20,6 +20,7 @@ import { inventoryApi } from '../api/inventory'
 import { authApi } from '../api/auth'
 import { paymentsApi } from '../api/payments'
 import { useAuth } from '../context/AuthContext'
+import { getPaymentModeMeta, printThermalInvoiceReceipt } from '../utils/invoicePrint'
 import {
   FileText,
   Search,
@@ -109,6 +110,15 @@ function getSourceBadge(source, label) {
   )
 }
 
+function getPaymentBadge(paymentMode, paymentModeDisplay) {
+  const meta = getPaymentModeMeta(paymentMode, paymentModeDisplay)
+  return (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${meta.badgeClass}`}>
+      {meta.label}
+    </span>
+  )
+}
+
 export default function InvoiceManagementPage() {
   const { user } = useAuth()
   const canManageManual = ['OWNER', 'MANAGER', 'ACCOUNTANT'].includes(user?.role)
@@ -126,6 +136,7 @@ export default function InvoiceManagementPage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
+  const [paymentModeFilter, setPaymentModeFilter] = useState('')
   const [customerFilter, setCustomerFilter] = useState('')
   const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState('')
@@ -275,6 +286,7 @@ export default function InvoiceManagementPage() {
       if (searchTerm) params.search = searchTerm
       if (statusFilter) params.status = statusFilter
       if (sourceFilter) params.source = sourceFilter
+      if (paymentModeFilter) params.payment_mode = paymentModeFilter
       if (customerFilter) params.customer_id = customerFilter
       if (fromDate) params.from_date = fromDate
       if (toDate) params.to_date = toDate
@@ -287,7 +299,7 @@ export default function InvoiceManagementPage() {
     } finally {
       setLoading(false)
     }
-  }, [searchTerm, statusFilter, sourceFilter, customerFilter, fromDate, toDate])
+  }, [searchTerm, statusFilter, sourceFilter, paymentModeFilter, customerFilter, fromDate, toDate])
 
   useEffect(() => {
     loadConfig()
@@ -988,7 +1000,7 @@ export default function InvoiceManagementPage() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 md:grid-cols-6 gap-3">
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 md:grid-cols-7 gap-3">
         <div className="relative md:col-span-2">
           <Search size={16} className="absolute left-3 top-3 text-slate-400" />
           <input
@@ -1021,6 +1033,18 @@ export default function InvoiceManagementPage() {
           <option value="">All Sources</option>
           <option value="AUTOMATIC">Automatic</option>
           <option value="MANUAL">Manual Entry</option>
+        </select>
+
+        <select
+          value={paymentModeFilter}
+          onChange={(e) => setPaymentModeFilter(e.target.value)}
+          className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-purple-500"
+        >
+          <option value="">All Payment Modes</option>
+          <option value="CASH">Cash</option>
+          <option value="CREDIT">Credit</option>
+          <option value="CARD">Card / POS</option>
+          <option value="BANK_TRANSFER">Bank Transfer</option>
         </select>
 
         <select
@@ -1072,7 +1096,7 @@ export default function InvoiceManagementPage() {
                   <th className="px-4 py-3.5">Tax Invoice</th>
                   <th className="px-4 py-3.5">Source</th>
                   <th className="px-4 py-3.5">Customer</th>
-                  <th className="px-4 py-3.5">Status</th>
+                  <th className="px-4 py-3.5">Payment / Status</th>
                   <th className="px-4 py-3.5 text-right">Taxable</th>
                   <th className="px-4 py-3.5 text-right">VAT 5%</th>
                   <th className="px-4 py-3.5 text-right">Total (AED)</th>
@@ -1114,7 +1138,10 @@ export default function InvoiceManagementPage() {
                     </td>
 
                     <td className="px-4 py-3.5">
-                      {getStatusBadge(inv.status, inv.status_display)}
+                      <div className="flex flex-col items-start gap-1">
+                        {getPaymentBadge(inv.payment_mode, inv.payment_mode_display)}
+                        {getStatusBadge(inv.status, inv.status_display)}
+                      </div>
                     </td>
 
                     <td className="px-4 py-3.5 text-right text-xs text-slate-700 font-mono">
@@ -1212,6 +1239,7 @@ export default function InvoiceManagementPage() {
                     Tax Invoice: {selectedInvoice.invoice_number}
                   </h3>
                   {getSourceBadge(selectedInvoice.source, selectedInvoice.source_display)}
+                  {getPaymentBadge(selectedInvoice.payment_mode, selectedInvoice.payment_mode_display)}
                   {getStatusBadge(selectedInvoice.status, selectedInvoice.status_display)}
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
@@ -1420,7 +1448,17 @@ export default function InvoiceManagementPage() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button
+                onClick={() => {
+                  const opened = printThermalInvoiceReceipt(selectedInvoice)
+                  if (!opened) handlePreviewPdf(selectedInvoice)
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition cursor-pointer"
+              >
+                <Printer size={14} />
+                Print Receipt (80mm)
+              </button>
               <button
                 onClick={() => handlePreviewPdf(selectedInvoice)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg transition cursor-pointer"

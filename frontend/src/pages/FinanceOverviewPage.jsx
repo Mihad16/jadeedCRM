@@ -248,6 +248,12 @@ export default function FinanceOverviewPage() {
               <span>Issued Invoices:</span>
               <span className="text-slate-600">{sales.invoices_count || 0} bills</span>
             </div>
+            <div className="flex justify-between">
+              <span>Cash / Credit Split:</span>
+              <span className="text-slate-600">
+                {sales.cash_invoices_count || 0} Cash / {sales.credit_invoices_count || 0} Credit
+              </span>
+            </div>
           </div>
         </div>
 

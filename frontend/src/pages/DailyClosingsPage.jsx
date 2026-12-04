@@ -469,6 +469,27 @@ export default function DailyClosingsPage() {
                       <span className="font-bold text-gray-900 text-sm">{previewData.sales.deliveries_count}</span>
                     </div>
                   </div>
+                  {previewData.sales.invoices && previewData.sales.invoices.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-gray-200 space-y-1">
+                      <div className="text-[11px] font-semibold text-gray-600">
+                        Invoices Breakdown (Cash: {previewData.sales.cash_invoices_total || '0.00'} AED • Credit: {previewData.sales.credit_invoices_total || '0.00'} AED)
+                      </div>
+                      <div className="max-h-28 overflow-y-auto space-y-1">
+                        {previewData.sales.invoices.map((inv) => (
+                          <div key={inv.id} className="flex items-center justify-between text-[11px] bg-white px-2.5 py-1 rounded border border-gray-200">
+                            <span className="font-mono font-semibold text-gray-800">{inv.invoice_number}</span>
+                            <span className="text-gray-600 truncate max-w-[160px]">{inv.customer_name}</span>
+                            <span className={`px-1.5 py-0.5 rounded font-semibold ${
+                              inv.payment_mode === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                            }`}>
+                              {inv.payment_mode_display || inv.payment_mode || 'Credit'}
+                            </span>
+                            <span className="font-mono font-bold text-gray-900">{inv.total_amount} AED</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. Collections & Cash Reconciliation */}
