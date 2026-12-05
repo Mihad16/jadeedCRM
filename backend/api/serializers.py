@@ -41,6 +41,8 @@ from .models import (
     PaymentStatus,
     Product,
     ProductPrice,
+    ProductionBatch,
+    ProductionConsumption,
     PurchaseOrder,
     PurchaseOrderItem,
     PurchaseOrderStatus,
@@ -639,6 +641,10 @@ class ProductSerializer(serializers.ModelSerializer):
     product_code = serializers.CharField(required=False, allow_blank=True)
     egg_type_display = serializers.CharField(source="get_egg_type_display", read_only=True)
     size_display = serializers.CharField(source="get_size_display", read_only=True)
+    default_packaging_unit_name = serializers.CharField(
+        source="default_packaging_unit.get_name_display", read_only=True, default=""
+    )
+    resolved_eggs_per_pack = serializers.IntegerField(read_only=True)
     prices = ProductPriceSerializer(many=True, read_only=True)
 
     class Meta:
@@ -652,6 +658,10 @@ class ProductSerializer(serializers.ModelSerializer):
             "size",
             "size_display",
             "brand",
+            "default_packaging_unit",
+            "default_packaging_unit_name",
+            "eggs_per_pack",
+            "resolved_eggs_per_pack",
             "description",
             "is_active",
             "prices",
@@ -725,6 +735,10 @@ class StockBatchSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     product_code = serializers.CharField(source="product.product_code", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    origin_supplier_name = serializers.CharField(source="origin_supplier.name", read_only=True, default="")
+    country_of_origin_name = serializers.CharField(source="country_of_origin.name", read_only=True, default="")
+    source_receipt_number = serializers.CharField(source="source_receipt.receipt_number", read_only=True, default="")
+    production_number = serializers.CharField(source="production_batch.production_number", read_only=True, default="")
 
     class Meta:
         model = StockBatch
@@ -736,6 +750,15 @@ class StockBatchSerializer(serializers.ModelSerializer):
             "warehouse",
             "warehouse_name",
             "batch_number",
+            "origin_supplier",
+            "origin_supplier_name",
+            "country_of_origin",
+            "country_of_origin_name",
+            "source_receipt",
+            "source_receipt_number",
+            "production_batch",
+            "production_number",
+            "eggs_per_pack",
             "received_date",
             "expiry_date",
             "notes",
@@ -757,6 +780,12 @@ class StockMovementSerializer(serializers.ModelSerializer):
     destination_location_name = serializers.CharField(source="destination_location.name", read_only=True)
     movement_type_display = serializers.CharField(source="get_movement_type_display", read_only=True)
     packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    origin_supplier_name = serializers.CharField(source="batch.origin_supplier.name", read_only=True, default="")
+    country_of_origin_name = serializers.CharField(source="batch.country_of_origin.name", read_only=True, default="")
+    source_receipt_number = serializers.CharField(source="batch.source_receipt.receipt_number", read_only=True, default="")
+    raw_batch_reference = serializers.CharField(source="batch.source_receipt.batch_reference", read_only=True, default="")
+    production_number = serializers.CharField(source="production_batch.production_number", read_only=True, default="")
+    cancelled_by_name = serializers.CharField(source="cancelled_by.get_full_name", read_only=True, default="")
     created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
 
     class Meta:
@@ -768,6 +797,10 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "product_code",
             "batch",
             "batch_number",
+            "origin_supplier_name",
+            "country_of_origin_name",
+            "source_receipt_number",
+            "raw_batch_reference",
             "source_location",
             "source_location_name",
             "destination_location",
@@ -781,6 +814,14 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "movement_date",
             "reference_number",
             "idempotency_key",
+            "production_batch",
+            "production_number",
+            "is_reversed",
+            "reversed_by_movement",
+            "reversal_reason",
+            "cancelled_by",
+            "cancelled_by_name",
+            "cancelled_at",
             "notes",
             "created_by",
             "created_by_name",
@@ -877,7 +918,7 @@ class DamageRecordSerializer(serializers.ModelSerializer):
 # Action Input Serializers
 # ---------------------------------------------------------------------------
 class StockReceiveInputSerializer(serializers.Serializer):
-    """Input validation for stock intake from supplier into warehouse."""
+    """Input validation for legacy/opening stock intake into warehouse."""
 
     product_id = serializers.UUIDField()
     warehouse_id = serializers.UUIDField()
@@ -888,20 +929,42 @@ class StockReceiveInputSerializer(serializers.Serializer):
     expiry_date = serializers.DateField(required=False, allow_null=True)
     reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
 
 
-class StockTransferInputSerializer(serializers.Serializer):
-    """Input validation for issuing stock from warehouse to salesman van."""
-
-    salesman_id = serializers.IntegerField()
-    warehouse_id = serializers.UUIDField()
+class StockTransferLineInputSerializer(serializers.Serializer):
     product_id = serializers.UUIDField()
     batch_id = serializers.UUIDField(required=False, allow_null=True)
     quantity = serializers.IntegerField(min_value=1)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+
+
+class StockTransferInputSerializer(serializers.Serializer):
+    """Input validation for issuing stock from warehouse to salesman van (single or multi-line)."""
+
+    salesman_id = serializers.IntegerField()
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField(required=False, allow_null=True)
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    items = StockTransferLineInputSerializer(many=True, required=False)
     transfer_date = serializers.DateField(required=False)
     reference_number = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
+
+    def validate(self, attrs):
+        items = attrs.get("items")
+        if items:
+            if len(items) == 0:
+                raise serializers.ValidationError({"items": "At least one product batch line is required."})
+            return attrs
+        if not attrs.get("product_id"):
+            raise serializers.ValidationError({"product_id": "Product is required."})
+        if not attrs.get("quantity"):
+            raise serializers.ValidationError({"quantity": "Quantity is required."})
+        return attrs
     idempotency_key = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
 
     def to_internal_value(self, data):
@@ -1118,6 +1181,10 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
             'size',
             'country_of_origin',
             'country_of_origin_name',
+            'stock_batch',
+            'production_batch_number',
+            'source_supplier',
+            'source_supplier_name',
             'packaging_unit',
             'packaging_unit_name',
             'eggs_per_unit',
@@ -1290,6 +1357,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
 # ---------------------------------------------------------------------------
 class OrderLineInputSerializer(serializers.Serializer):
     product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
     quantity = serializers.IntegerField(min_value=1)
     unit_price = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
@@ -1307,6 +1375,7 @@ class SalesOrderCreateInputSerializer(serializers.Serializer):
 
 class DeliveryItemInputSerializer(serializers.Serializer):
     order_item_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
     quantity_delivered = serializers.IntegerField(min_value=1)
 
 
@@ -1348,6 +1417,7 @@ class DirectSaleInputSerializer(serializers.Serializer):
 
 class ManualInvoiceLineInputSerializer(serializers.Serializer):
     product_id = serializers.UUIDField()
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
     country_of_origin_id = serializers.UUIDField(required=False, allow_null=True)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
     quantity = serializers.IntegerField(min_value=1)
@@ -2071,6 +2141,7 @@ class OriginSupplierSerializer(serializers.ModelSerializer):
     country_name = serializers.CharField(source="country.name", read_only=True)
     country_code = serializers.CharField(source="country.code", read_only=True)
     country_is_active = serializers.BooleanField(source="country.is_active", read_only=True)
+    linked_supplier_name = serializers.CharField(source="linked_supplier.name", read_only=True, default="")
     receipt_count = serializers.IntegerField(read_only=True, default=0)
     total_eggs_received = serializers.IntegerField(read_only=True, default=0)
     created_by_name = serializers.SerializerMethodField()
@@ -2083,6 +2154,8 @@ class OriginSupplierSerializer(serializers.ModelSerializer):
             "country_name",
             "country_code",
             "country_is_active",
+            "linked_supplier",
+            "linked_supplier_name",
             "supplier_code",
             "name",
             "contact_person",
@@ -2366,13 +2439,15 @@ class OriginStockReceiptSerializer(serializers.ModelSerializer):
     brand_product_is_active = serializers.BooleanField(
         source="brand_product.is_active", read_only=True, default=True
     )
-    egg_grade_name = serializers.CharField(source="egg_grade.name", read_only=True)
-    egg_grade_code = serializers.CharField(source="egg_grade.code", read_only=True)
-    egg_grade_is_active = serializers.BooleanField(source="egg_grade.is_active", read_only=True)
+    egg_grade_name = serializers.CharField(source="egg_grade.name", read_only=True, default="Raw Bulk")
+    egg_grade_code = serializers.CharField(source="egg_grade.code", read_only=True, default="")
+    egg_grade_is_active = serializers.BooleanField(source="egg_grade.is_active", read_only=True, default=True)
     packaging_unit_name = serializers.CharField(
         source="packaging_unit.name", read_only=True, default=""
     )
     current_eggs = serializers.IntegerField(read_only=True)
+    consumed_eggs = serializers.IntegerField(read_only=True)
+    remaining_eggs = serializers.IntegerField(read_only=True)
     created_by_name = serializers.SerializerMethodField()
     reversed_by_name = serializers.SerializerMethodField()
     adjustments = OriginStockAdjustmentSerializer(many=True, read_only=True)
@@ -2410,6 +2485,8 @@ class OriginStockReceiptSerializer(serializers.ModelSerializer):
             "base_quantity",
             "adjusted_eggs",
             "current_eggs",
+            "consumed_eggs",
+            "remaining_eggs",
             "current_unit_quantity",
             "current_unit_label",
             "current_eggs_per_unit",
@@ -2449,10 +2526,10 @@ class OriginStockReceiptCreateSerializer(serializers.Serializer):
     supplier_id = serializers.UUIDField()
     brand_product_id = serializers.UUIDField(required=False, allow_null=True)
     product_id = serializers.UUIDField(required=False, allow_null=True)
-    egg_grade_id = serializers.UUIDField()
+    egg_grade_id = serializers.UUIDField(required=False, allow_null=True)
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
     quantity = serializers.IntegerField(min_value=1)
-    unit_label = serializers.CharField(required=False, default="EGGS", max_length=30)
+    unit_label = serializers.CharField(required=False, default="CARTON", max_length=30)
     eggs_per_unit = serializers.IntegerField(required=False, default=1, min_value=1)
     receipt_date = serializers.DateField(required=False)
     expiry_date = serializers.DateField(required=False, allow_null=True)
@@ -2478,6 +2555,11 @@ class OriginStockReceiptCreateSerializer(serializers.Serializer):
                 data["egg_grade_id"] = data["egg_size_id"]
             if "packaging_unit" in data and "packaging_unit_id" not in data:
                 data["packaging_unit_id"] = data["packaging_unit"]
+            if "carton_quantity" in data and "quantity" not in data:
+                data["quantity"] = data["carton_quantity"]
+            if "eggs_per_carton" in data and "eggs_per_unit" not in data:
+                data["eggs_per_unit"] = data["eggs_per_carton"]
+                data.setdefault("unit_label", "CARTON")
             if "received_date" in data and "receipt_date" not in data:
                 data["receipt_date"] = data["received_date"]
             if "date" in data and "receipt_date" not in data:
@@ -2486,7 +2568,7 @@ class OriginStockReceiptCreateSerializer(serializers.Serializer):
                 data["batch_reference"] = data["batch_number"]
             if "reference_number" in data and "po_invoice_reference" not in data:
                 data["po_invoice_reference"] = data["reference_number"]
-            for nullable_field in ("expiry_date", "brand_product_id", "product_id", "packaging_unit_id", "idempotency_key"):
+            for nullable_field in ("expiry_date", "brand_product_id", "product_id", "egg_grade_id", "packaging_unit_id", "idempotency_key"):
                 if nullable_field in data and data[nullable_field] == "":
                     data[nullable_field] = None
         return super().to_internal_value(data)
@@ -2496,13 +2578,6 @@ class OriginStockReceiptCreateSerializer(serializers.Serializer):
         if not clean:
             raise serializers.ValidationError("Batch number is required.")
         return clean
-
-    def validate(self, attrs):
-        if not attrs.get("brand_product_id") and not attrs.get("product_id"):
-            raise serializers.ValidationError(
-                {"brand_product_id": "Egg brand / product is required."}
-            )
-        return attrs
 
 
 class OriginStockReceiptEditSerializer(serializers.Serializer):
@@ -2571,6 +2646,141 @@ class OriginStockReceiptReverseSerializer(serializers.Serializer):
         if not clean:
             raise serializers.ValidationError("A reason is required to reverse a shipment.")
         return clean
+
+
+class ProductionConsumptionSerializer(serializers.ModelSerializer):
+    """Source raw-egg batch consumption slice for a ProductionBatch."""
+
+    source_receipt_number = serializers.CharField(source="source_receipt.receipt_number", read_only=True)
+    country_name = serializers.CharField(source="country_of_origin.name", read_only=True)
+    supplier_name = serializers.CharField(source="origin_supplier.name", read_only=True)
+    supplier_code = serializers.CharField(source="origin_supplier.supplier_code", read_only=True)
+
+    class Meta:
+        model = ProductionConsumption
+        fields = [
+            "id",
+            "source_receipt",
+            "source_receipt_number",
+            "country_of_origin",
+            "country_name",
+            "origin_supplier",
+            "supplier_name",
+            "supplier_code",
+            "raw_batch_reference",
+            "eggs_consumed",
+            "is_reversed",
+            "reversed_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class ProductionBatchSerializer(serializers.ModelSerializer):
+    """Finished-product production batch with raw source consumptions and output StockBatches."""
+
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    packaging_unit_name = serializers.CharField(
+        source="packaging_unit.get_name_display", read_only=True, default=""
+    )
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    created_by_name = serializers.SerializerMethodField()
+    reversed_by_name = serializers.SerializerMethodField()
+    consumptions = ProductionConsumptionSerializer(many=True, read_only=True)
+    finished_batches = StockBatchSerializer(source="finished_stock_batches", many=True, read_only=True)
+
+    class Meta:
+        model = ProductionBatch
+        fields = [
+            "id",
+            "production_number",
+            "warehouse",
+            "warehouse_name",
+            "product",
+            "product_name",
+            "product_code",
+            "packaging_unit",
+            "packaging_unit_name",
+            "quantity_produced",
+            "eggs_per_pack",
+            "total_eggs_required",
+            "production_date",
+            "expiry_date",
+            "status",
+            "status_display",
+            "notes",
+            "idempotency_key",
+            "created_by",
+            "created_by_name",
+            "reversed_by",
+            "reversed_by_name",
+            "reversed_at",
+            "reversal_reason",
+            "consumptions",
+            "finished_batches",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_created_by_name(self, obj) -> str:
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return ""
+
+    def get_reversed_by_name(self, obj) -> str:
+        if obj.reversed_by:
+            return obj.reversed_by.get_full_name() or obj.reversed_by.email
+        return ""
+
+
+class ProductionAllocationInputSerializer(serializers.Serializer):
+    source_receipt_id = serializers.UUIDField()
+    eggs_consumed = serializers.IntegerField(min_value=1)
+
+
+class ProductionCreateInputSerializer(serializers.Serializer):
+    warehouse_id = serializers.UUIDField()
+    product_id = serializers.UUIDField()
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    eggs_per_pack = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    quantity_produced = serializers.IntegerField(min_value=1)
+    production_date = serializers.DateField(required=False)
+    expiry_date = serializers.DateField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=100)
+    allocations = ProductionAllocationInputSerializer(many=True)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            for nullable in ("packaging_unit_id", "eggs_per_pack", "expiry_date", "idempotency_key"):
+                if nullable in data and data[nullable] == "":
+                    data[nullable] = None
+        return super().to_internal_value(data)
+
+
+class ProductionReverseInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=True, allow_blank=False)
+
+    def validate_reason(self, value):
+        clean = (value or "").strip()
+        if not clean:
+            raise serializers.ValidationError("A reason is required to reverse production.")
+        return clean
+
+
+class StockMovementReverseInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=True, allow_blank=False)
+
+    def validate_reason(self, value):
+        clean = (value or "").strip()
+        if not clean:
+            raise serializers.ValidationError("A reason is required to reverse a stock movement.")
+        return clean
+
 
 
 

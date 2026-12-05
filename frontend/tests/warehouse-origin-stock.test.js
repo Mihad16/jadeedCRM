@@ -49,7 +49,7 @@ test('App.jsx has no separate /origin-stock route and keeps /warehouse', () => {
   )
 })
 
-test('WarehouseStockPage integrates OriginStockPanel with all 10 required tabs', () => {
+test('WarehouseStockPage integrates OriginStockPanel & ProductionPanel and retires direct finished receive UI', () => {
   const pagePath = path.resolve(__dirname, '../src/pages/WarehouseStockPage.jsx')
   const content = fs.readFileSync(pagePath, 'utf8')
 
@@ -58,18 +58,22 @@ test('WarehouseStockPage integrates OriginStockPanel with all 10 required tabs',
     /import\s+OriginStockPanel\s+from\s+['"]\.\.\/components\/inventory\/OriginStockPanel['"]/,
     'WarehouseStockPage must import OriginStockPanel'
   )
+  assert.match(
+    content,
+    /import\s+ProductionPanel\s+from\s+['"]\.\.\/components\/inventory\/ProductionPanel['"]/,
+    'WarehouseStockPage must import ProductionPanel'
+  )
 
   const requiredLabels = [
-    'Stock Overview',
-    'Receive New Stock',
-    'Stock Balances',
-    'Stock History',
+    'Finished Stock',
+    'Receive Raw Stock',
+    'Raw Egg Stock',
+    'Production',
+    'Raw Receipt History',
     'Country of Origin',
-    'Origin Suppliers',
-    'Egg Brand / Product',
-    'Egg Sizes / Grades',
+    'Suppliers',
     'Packaging Units',
-    'Stock Adjustments',
+    'Adjustments',
   ]
   for (const label of requiredLabels) {
     assert.ok(
@@ -78,39 +82,66 @@ test('WarehouseStockPage integrates OriginStockPanel with all 10 required tabs',
     )
   }
 
-  // Ensure existing warehouse operations remain intact
-  assert.match(content, /inventoryApi\.receiveStock/, 'Normal warehouse receiving must remain intact')
-  assert.match(content, /inventoryApi\.adjustStock/, 'Normal warehouse stock adjustment must remain intact')
+  // Confirmed decision #3: retire old direct finished-product receiving option from normal UI
+  assert.doesNotMatch(
+    content,
+    /Receive Sales Depot Stock/,
+    'Old direct finished-product receiving button must be retired from normal UI'
+  )
+  assert.match(content, /inventoryApi\.adjustStock/, 'Warehouse stock adjustment must remain intact')
 })
 
-test('OriginStockPanel includes all 12 Receive New Stock fields and keeps ledger separate', () => {
+test('OriginStockPanel supports raw egg receipt without product/price, raw stock consumption columns & optional supplier link', () => {
   const panelPath = path.resolve(__dirname, '../src/components/inventory/OriginStockPanel.jsx')
   const content = fs.readFileSync(panelPath, 'utf8')
 
-  const requiredFields = [
+  const requiredLabels = [
     'Target Warehouse',
     'Country of Origin',
     'Origin Supplier',
-    'Egg Brand / Product',
-    'Egg Size / Grade',
-    'Batch Number',
+    'Batch Reference',
     'Packaging Unit',
-    'Quantity',
+    'Carton / Unit Quantity',
+    'Eggs Per Carton / Unit',
     'Received Date',
-    'Expiry Date',
-    'Supplier PO / Invoice Reference',
-    'Notes',
+    'Original Purchased',
+    'Consumed in Production',
+    'Eggs Remaining',
+    'linked_supplier',
   ]
-  for (const field of requiredFields) {
+  for (const label of requiredLabels) {
     assert.ok(
-      content.includes(field),
-      `OriginStockPanel Receive New Stock form must include field: ${field}`
+      content.includes(label),
+      `OriginStockPanel must include connected raw-stock field/column: ${label}`
     )
   }
 
   assert.match(content, /originStockApi\.receiveStock/, 'OriginStockPanel must use originStockApi.receiveStock')
   assert.match(content, /originStockApi\.editShipment/, 'OriginStockPanel must support audited shipment edits')
   assert.match(content, /originStockApi\.reverseShipment/, 'OriginStockPanel must support shipment reversal')
+})
+
+test('Connected Production, DirectSales batch tracking & Inventory Reports components exist and wire APIs', () => {
+  const prodContent = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/inventory/ProductionPanel.jsx'),
+    'utf8'
+  )
+  assert.match(prodContent, /inventoryApi\.createProduction/, 'ProductionPanel must call createProduction')
+  assert.match(prodContent, /inventoryApi\.reverseProduction/, 'ProductionPanel must call reverseProduction')
+  assert.match(prodContent, /Add Source Batch/, 'ProductionPanel must support multi-batch allocations')
+
+  const directContent = fs.readFileSync(
+    path.resolve(__dirname, '../src/pages/DirectSalesPage.jsx'),
+    'utf8'
+  )
+  assert.match(directContent, /batch_id/, 'DirectSalesPage must send batch_id on sale line items')
+
+  const repContent = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/inventory/ConnectedInventoryReportsPanel.jsx'),
+    'utf8'
+  )
+  assert.match(repContent, /inventoryApi\.getInventoryReports/, 'Reports panel must call getInventoryReports')
+  assert.match(repContent, /inventoryApi\.downloadInventoryReportCsv/, 'Reports panel must support CSV exports')
 })
 
 test('WarehouseStockPage and SalesmanInventoryPage enforce idempotent van transfers with live balances', () => {

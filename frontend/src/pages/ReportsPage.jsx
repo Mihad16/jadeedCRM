@@ -10,6 +10,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
 import { salesApi } from '../api/sales'
+import ConnectedInventoryReportsPanel from '../components/inventory/ConnectedInventoryReportsPanel'
 import {
   Download,
   CreditCard,
@@ -313,6 +314,9 @@ export default function ReportsPage() {
           </button>
         </div>
       </div>
+
+      {/* Connected Inventory Traceability Reports (All 8 Reports + CSV Exports) */}
+      <ConnectedInventoryReportsPanel />
 
       {/* Quick Navigation Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">

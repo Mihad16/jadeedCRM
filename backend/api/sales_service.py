@@ -48,13 +48,19 @@ from .models import (
     SalesOrder,
     SalesOrderItem,
     SalesType,
+    StockBatch,
     StockLocation,
     StockMovement,
     User,
     UserRole,
     Warehouse,
 )
-from .inventory_service import calculate_base_quantity, get_available_stock, get_location_balance
+from .inventory_service import (
+    calculate_base_quantity,
+    get_available_stock,
+    get_location_balance,
+    get_location_batch_breakdown,
+)
 from .pdf_service import NumberedCanvas, get_company_logo_flowable
 
 # Default UAE VAT rate
@@ -139,6 +145,50 @@ def validate_invoice_attachment(attachment) -> None:
         raise ValidationError(
             {"attachment": "Attachment file size cannot exceed 10 MB."}
         )
+
+
+def _resolve_sale_batch(
+    *,
+    source_loc: StockLocation,
+    product: Product,
+    batch_id=None,
+) -> StockBatch | None:
+    """
+    Resolves the exact StockBatch for a sale/delivery deduction:
+      - If `batch_id` is explicitly provided, validates it belongs to `product`.
+      - If omitted and multiple traced batches (or traced + legacy stock) exist at `source_loc`,
+        raises ValidationError so different suppliers/origins are never mixed blindly.
+      - If exactly one traced batch exists (with no unbatched legacy stock), auto-selects it.
+      - If only legacy unbatched stock exists, returns None without inventing fake traceability.
+    """
+    if batch_id:
+        batch = (
+            StockBatch.objects.select_related("origin_supplier", "country_of_origin", "production_batch")
+            .filter(id=batch_id)
+            .first()
+        )
+        if not batch or batch.product_id != product.id:
+            raise ValidationError(
+                {"items": f"Selected stock batch is invalid for product '{product.name}'."}
+            )
+        return batch
+
+    breakdown = get_location_batch_breakdown(source_loc, product)
+    traced_batches = [b for b in breakdown["batches"] if not b["is_legacy"]]
+    if len(traced_batches) > 1 or (len(traced_batches) == 1 and breakdown["legacy_unbatched_eggs"] > 0):
+        raise ValidationError(
+            {
+                "items": (
+                    f"Multiple stock batches exist at '{source_loc.name}' for '{product.name}'. "
+                    "Please select the exact batch to sell so supplier and country traceability is preserved."
+                )
+            }
+        )
+    if len(traced_batches) == 1 and breakdown["legacy_unbatched_eggs"] == 0:
+        return StockBatch.objects.select_related(
+            "origin_supplier", "country_of_origin", "production_batch"
+        ).get(id=traced_batches[0]["batch_id"])
+    return None
 
 
 def generate_business_code(prefix: str, model_class, field_name: str) -> str:
@@ -536,15 +586,21 @@ def create_delivery(
                 )
 
             base_qty_delivered = calculate_base_quantity(qty_delivered, order_item.packaging_unit)
+            batch = _resolve_sale_batch(
+                source_loc=source_loc,
+                product=order_item.product,
+                batch_id=d_item.get("batch_id") or d_item.get("stock_batch_id"),
+            )
 
-            # Concurrency & sufficiency check on source stock
-            available_stock = get_available_stock(source_loc, order_item.product)
+            # Concurrency & sufficiency check on source stock (batch-specific when batch resolved)
+            available_stock = get_available_stock(source_loc, order_item.product, batch=batch)
             if available_stock < base_qty_delivered:
                 unit_name = order_item.packaging_unit.name if order_item.packaging_unit else "eggs"
+                batch_label = f" (Batch {batch.batch_number})" if batch else ""
                 raise ValidationError(
                     {
                         "detail": (
-                            f"Insufficient stock at '{source_loc.name}' for delivery. "
+                            f"Insufficient stock at '{source_loc.name}'{batch_label} for delivery. "
                             f"Required: {base_qty_delivered} eggs ({qty_delivered} {unit_name}), "
                             f"Available: {available_stock} eggs."
                         )
@@ -554,6 +610,7 @@ def create_delivery(
             # Deduct stock through the immutable ledger
             movement = StockMovement.objects.create(
                 product=order_item.product,
+                batch=batch,
                 source_location=source_loc,
                 destination_location=customer_loc,
                 movement_type=MovementType.SALE,
@@ -573,7 +630,7 @@ def create_delivery(
                 movement=movement,
             )
 
-            delivered_order_items.append((order_item, qty_delivered, base_qty_delivered))
+            delivered_order_items.append((order_item, qty_delivered, base_qty_delivered, batch))
 
         if not delivered_order_items:
             raise ValidationError({"items": "No valid delivered quantities provided."})
@@ -647,7 +704,12 @@ def generate_invoice_for_delivery(
     total_tax = Decimal("0.00")
     total_amount = Decimal("0.00")
 
-    for order_item, qty_delivered, base_qty_delivered in delivered_items_tuples:
+    for item_tuple in delivered_items_tuples:
+        if len(item_tuple) == 4:
+            order_item, qty_delivered, base_qty_delivered, batch = item_tuple
+        else:
+            order_item, qty_delivered, base_qty_delivered = item_tuple
+            batch = None
         # Proportionate discount if line was partially delivered
         proportion = Decimal(qty_delivered) / Decimal(order_item.quantity)
         line_discount = (order_item.discount * proportion).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -660,6 +722,14 @@ def generate_invoice_for_delivery(
         eggs_per_unit = order_item.packaging_unit.eggs_per_unit if order_item.packaging_unit else 1
         cost_price, is_est = resolve_current_unit_cost(order_item.product, order_item.packaging_unit, invoice.invoice_date)
 
+        batch_country = batch.country_of_origin if batch and batch.country_of_origin_id else None
+        batch_supplier = batch.origin_supplier if batch and batch.origin_supplier_id else None
+        prod_batch_num = (
+            batch.production_batch.production_number
+            if batch and batch.production_batch_id
+            else (batch.batch_number if batch else "")
+        )
+
         InvoiceItem.objects.create(
             invoice=invoice,
             product=order_item.product,
@@ -667,6 +737,12 @@ def generate_invoice_for_delivery(
             product_code=order_item.product.product_code,
             egg_type=order_item.product.get_egg_type_display(),
             size=order_item.product.get_size_display(),
+            country_of_origin=batch_country,
+            country_of_origin_name=batch_country.name if batch_country else "",
+            stock_batch=batch,
+            production_batch_number=prod_batch_num,
+            source_supplier=batch_supplier,
+            source_supplier_name=batch_supplier.name if batch_supplier else "",
             packaging_unit=order_item.packaging_unit,
             packaging_unit_name=pkg_name,
             eggs_per_unit=eggs_per_unit,
@@ -809,8 +885,9 @@ def create_direct_sale(
             StockLocation.objects.select_for_update().get(id=salesman_loc.id)
             customer_loc = StockLocation.get_customer_location(customer)
 
-            # 1. First Pass: Validate and calculate stock sufficiency
+            # 1. First Pass: Validate and calculate stock sufficiency (per product + batch)
             validated_lines = []
+            demand_by_key = {}
             for line in items_data:
                 product = Product.objects.get(id=line["product_id"])
                 packaging_unit = None
@@ -822,16 +899,25 @@ def create_direct_sale(
                     raise ValidationError({"items": "Quantity must be greater than zero."})
 
                 base_quantity = calculate_base_quantity(quantity, packaging_unit)
+                batch = _resolve_sale_batch(
+                    source_loc=salesman_loc,
+                    product=product,
+                    batch_id=line.get("batch_id") or line.get("stock_batch_id"),
+                )
 
-                # Check salesman van stock
-                available = get_available_stock(salesman_loc, product)
-                if available < base_quantity:
+                demand_key = (product.id, batch.id if batch else None)
+                demand_by_key[demand_key] = demand_by_key.get(demand_key, 0) + base_quantity
+
+                # Check salesman van stock (cumulative across lines for same product+batch)
+                available = get_available_stock(salesman_loc, product, batch=batch)
+                if available < demand_by_key[demand_key]:
                     unit_str = packaging_unit.name if packaging_unit else "eggs"
+                    batch_label = f" (Batch {batch.batch_number})" if batch else ""
                     raise ValidationError(
                         {
                             "items": (
-                                f"Insufficient stock on van for '{product.name}'. "
-                                f"Required: {base_quantity} eggs ({quantity} {unit_str}), "
+                                f"Insufficient stock on van for '{product.name}'{batch_label}. "
+                                f"Required: {demand_by_key[demand_key]} eggs ({quantity} {unit_str}), "
                                 f"Available on van: {available} eggs."
                             )
                         }
@@ -856,6 +942,7 @@ def create_direct_sale(
 
                 validated_lines.append({
                     "product": product,
+                    "batch": batch,
                     "packaging_unit": packaging_unit,
                     "quantity": quantity,
                     "base_quantity": base_quantity,
@@ -957,6 +1044,7 @@ def create_direct_sale(
 
                 movement = StockMovement.objects.create(
                     product=line["product"],
+                    batch=line["batch"],
                     source_location=salesman_loc,
                     destination_location=customer_loc,
                     movement_type=MovementType.SALE,
@@ -980,6 +1068,15 @@ def create_direct_sale(
                 eggs_per_unit = line["packaging_unit"].eggs_per_unit if line["packaging_unit"] else 1
                 cost_price, is_est = resolve_current_unit_cost(line["product"], line["packaging_unit"], invoice.invoice_date)
 
+                batch = line["batch"]
+                batch_country = batch.country_of_origin if batch and batch.country_of_origin_id else None
+                batch_supplier = batch.origin_supplier if batch and batch.origin_supplier_id else None
+                prod_batch_num = (
+                    batch.production_batch.production_number
+                    if batch and batch.production_batch_id
+                    else (batch.batch_number if batch else "")
+                )
+
                 InvoiceItem.objects.create(
                     invoice=invoice,
                     product=line["product"],
@@ -987,6 +1084,12 @@ def create_direct_sale(
                     product_code=line["product"].product_code,
                     egg_type=line["product"].get_egg_type_display(),
                     size=line["product"].get_size_display(),
+                    country_of_origin=batch_country,
+                    country_of_origin_name=batch_country.name if batch_country else "",
+                    stock_batch=batch,
+                    production_batch_number=prod_batch_num,
+                    source_supplier=batch_supplier,
+                    source_supplier_name=batch_supplier.name if batch_supplier else "",
                     packaging_unit=line["packaging_unit"],
                     packaging_unit_name=pkg_name,
                     eggs_per_unit=eggs_per_unit,
@@ -1286,6 +1389,7 @@ def create_manual_invoice(
 
             validated_lines = []
             required_eggs_by_product = {}
+            required_eggs_by_key = {}
 
             for idx, line in enumerate(items_data, start=1):
                 product = Product.objects.filter(id=line["product_id"]).first()
@@ -1306,6 +1410,19 @@ def create_manual_invoice(
                     if not origin_country:
                         raise ValidationError({"items": f"Line {idx}: Selected country of origin not found."})
 
+                line_batch = None
+                raw_batch_id = line.get("batch_id") or line.get("stock_batch_id")
+                if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
+                    line_batch = _resolve_sale_batch(
+                        source_loc=source_loc,
+                        product=product,
+                        batch_id=raw_batch_id,
+                    )
+                elif raw_batch_id:
+                    line_batch = StockBatch.objects.select_related(
+                        "origin_supplier", "country_of_origin", "production_batch"
+                    ).filter(id=raw_batch_id, product=product).first()
+
                 quantity = int(line["quantity"])
                 if quantity <= 0:
                     raise ValidationError({"items": f"Line {idx}: Quantity must be greater than zero."})
@@ -1314,6 +1431,8 @@ def create_manual_invoice(
                 required_eggs_by_product[product.id] = (
                     required_eggs_by_product.get(product.id, 0) + base_quantity
                 )
+                req_key = (product.id, line_batch.id if line_batch else None)
+                required_eggs_by_key[req_key] = required_eggs_by_key.get(req_key, 0) + base_quantity
 
                 unit_price_val = line.get("unit_price")
                 if unit_price_val is not None and str(unit_price_val).strip() != "":
@@ -1340,6 +1459,7 @@ def create_manual_invoice(
 
                 validated_lines.append({
                     "product": product,
+                    "batch": line_batch,
                     "packaging_unit": packaging_unit,
                     "country_of_origin": origin_country,
                     "quantity": quantity,
@@ -1355,14 +1475,16 @@ def create_manual_invoice(
 
             # Combined stock sufficiency check before posting any StockMovement
             if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
-                for prod_id, needed_eggs in required_eggs_by_product.items():
+                for (prod_id, b_id), needed_eggs in required_eggs_by_key.items():
                     prod_obj = Product.objects.get(id=prod_id)
-                    available_eggs = get_available_stock(source_loc, prod_obj)
+                    b_obj = StockBatch.objects.get(id=b_id) if b_id else None
+                    available_eggs = get_available_stock(source_loc, prod_obj, batch=b_obj)
                     if available_eggs < needed_eggs:
+                        batch_label = f" (Batch {b_obj.batch_number})" if b_obj else ""
                         raise ValidationError(
                             {
                                 "items": (
-                                    f"Insufficient stock at '{source_loc.name}' for '{prod_obj.name}'. "
+                                    f"Insufficient stock at '{source_loc.name}'{batch_label} for '{prod_obj.name}'. "
                                     f"Required: {needed_eggs} eggs, Available: {available_eggs} eggs."
                                 )
                             }
@@ -1414,6 +1536,17 @@ def create_manual_invoice(
                 pkg_name = l["packaging_unit"].get_name_display() if l["packaging_unit"] else "Pieces"
                 eggs_per_unit = l["packaging_unit"].eggs_per_unit if l["packaging_unit"] else 1
                 cost_price, is_est = resolve_current_unit_cost(l["product"], l["packaging_unit"], parsed_date)
+                batch = l["batch"]
+                resolved_country = (
+                    (batch.country_of_origin if batch and batch.country_of_origin_id else None)
+                    or l["country_of_origin"]
+                )
+                resolved_supplier = batch.origin_supplier if batch and batch.origin_supplier_id else None
+                prod_batch_num = (
+                    batch.production_batch.production_number
+                    if batch and batch.production_batch_id
+                    else (batch.batch_number if batch else "")
+                )
 
                 InvoiceItem.objects.create(
                     invoice=invoice,
@@ -1422,8 +1555,12 @@ def create_manual_invoice(
                     product_code=l["product"].product_code,
                     egg_type=l["product"].get_egg_type_display(),
                     size=l["product"].get_size_display(),
-                    country_of_origin=l["country_of_origin"],
-                    country_of_origin_name=l["country_of_origin"].name if l["country_of_origin"] else "",
+                    country_of_origin=resolved_country,
+                    country_of_origin_name=resolved_country.name if resolved_country else "",
+                    stock_batch=batch,
+                    production_batch_number=prod_batch_num,
+                    source_supplier=resolved_supplier,
+                    source_supplier_name=resolved_supplier.name if resolved_supplier else "",
                     packaging_unit=l["packaging_unit"],
                     packaging_unit_name=pkg_name,
                     eggs_per_unit=eggs_per_unit,
@@ -1442,6 +1579,7 @@ def create_manual_invoice(
                 if stock_treatment == ManualStockTreatment.DEDUCT_NOW:
                     StockMovement.objects.create(
                         product=l["product"],
+                        batch=batch,
                         source_location=source_loc,
                         destination_location=customer_loc,
                         movement_type=MovementType.SALE,

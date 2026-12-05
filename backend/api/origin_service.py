@@ -6,8 +6,9 @@ Completely independent of the existing sales Product stock balances,
 StockMovement ledger, Salesman van inventory, and sales invoicing/pricing.
 """
 
-from django.db import transaction
-from django.db.models import Count, F, Max, Min, Q, Sum
+from django.db import IntegrityError, transaction
+from django.db.models import Count, F, Max, Min, Q, Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -21,6 +22,7 @@ from .models import (
     OriginStockReceipt,
     OriginSupplier,
     Product,
+    ProductionConsumption,
     User,
     Warehouse,
     _normalize_name,
@@ -108,11 +110,11 @@ def receive_origin_stock(
     warehouse: Warehouse,
     country: CountryOfOrigin,
     supplier: OriginSupplier,
-    brand_product: OriginBrandProduct,
-    egg_grade: OriginEggGrade,
+    brand_product: OriginBrandProduct | None = None,
+    egg_grade: OriginEggGrade | None = None,
     quantity: int,
     packaging_unit: OriginPackagingUnit | None = None,
-    unit_label: str = "EGGS",
+    unit_label: str = "CARTON",
     eggs_per_unit: int = 1,
     receipt_date=None,
     expiry_date=None,
@@ -123,8 +125,9 @@ def receive_origin_stock(
     idempotency_key: str | None = None,
 ) -> OriginStockReceipt:
     """
-    Atomically records an origin stock shipment receipt.
-    Completely independent of the sales Product stock ledger and salesman van inventory.
+    Atomically records a raw egg stock shipment receipt into a warehouse.
+    Does not require a finished catalogue product or selling price.
+    Prevents duplicate submissions via idempotency_key and unique active (supplier, batch_reference).
     """
     clean_batch = _normalize_name(batch_reference)
     if not clean_batch:
@@ -158,12 +161,12 @@ def receive_origin_stock(
             }
         )
 
-    if not brand_product.is_active:
+    if brand_product is not None and not brand_product.is_active:
         raise ValidationError(
             {"brand_product_id": f"Egg brand / product '{brand_product.name}' is inactive."}
         )
 
-    if not egg_grade.is_active:
+    if egg_grade is not None and not egg_grade.is_active:
         raise ValidationError(
             {"egg_grade_id": f"Egg size / grade '{egg_grade.name}' is inactive."}
         )
@@ -178,44 +181,71 @@ def receive_origin_stock(
     else:
         if eggs_per_unit is None or int(eggs_per_unit) <= 0:
             raise ValidationError({"eggs_per_unit": "Eggs per unit must be greater than zero."})
-        resolved_unit_label = _normalize_name(unit_label or "EGGS").upper()
+        resolved_unit_label = _normalize_name(unit_label or "CARTON").upper()
         resolved_epu = int(eggs_per_unit)
 
     clean_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
 
-    with transaction.atomic():
+    try:
+        with transaction.atomic():
+            if clean_key:
+                existing = OriginStockReceipt.objects.filter(idempotency_key=clean_key).first()
+                if existing:
+                    return existing
+
+            if OriginStockReceipt.objects.filter(
+                supplier=supplier,
+                batch_reference__iexact=clean_batch,
+                is_reversed=False,
+            ).exists():
+                raise ValidationError(
+                    {
+                        "batch_reference": (
+                            f"Batch '{clean_batch}' already exists for supplier '{supplier.name}'. "
+                            "Duplicate raw stock purchases are not allowed."
+                        )
+                    }
+                )
+
+            qty_int = int(quantity)
+            base_qty = qty_int * resolved_epu
+
+            receipt = OriginStockReceipt.objects.create(
+                warehouse=warehouse,
+                country=country,
+                supplier=supplier,
+                brand_product=brand_product,
+                egg_grade=egg_grade,
+                packaging_unit=packaging_unit,
+                quantity=qty_int,
+                unit_label=resolved_unit_label,
+                eggs_per_unit=resolved_epu,
+                base_quantity=base_qty,
+                adjusted_eggs=0,
+                current_unit_quantity=qty_int,
+                current_unit_label=resolved_unit_label,
+                current_eggs_per_unit=resolved_epu,
+                receipt_date=receipt_date or timezone.localdate(),
+                expiry_date=expiry_date,
+                batch_reference=clean_batch,
+                po_invoice_reference=_normalize_name(po_invoice_reference),
+                notes=(notes or "").strip(),
+                idempotency_key=clean_key,
+                created_by=created_by,
+            )
+            return receipt
+    except IntegrityError:
         if clean_key:
             existing = OriginStockReceipt.objects.filter(idempotency_key=clean_key).first()
             if existing:
                 return existing
-
-        qty_int = int(quantity)
-        base_qty = qty_int * resolved_epu
-
-        receipt = OriginStockReceipt.objects.create(
-            warehouse=warehouse,
-            country=country,
-            supplier=supplier,
-            brand_product=brand_product,
-            egg_grade=egg_grade,
-            packaging_unit=packaging_unit,
-            quantity=qty_int,
-            unit_label=resolved_unit_label,
-            eggs_per_unit=resolved_epu,
-            base_quantity=base_qty,
-            adjusted_eggs=0,
-            current_unit_quantity=qty_int,
-            current_unit_label=resolved_unit_label,
-            current_eggs_per_unit=resolved_epu,
-            receipt_date=receipt_date or timezone.localdate(),
-            expiry_date=expiry_date,
-            batch_reference=clean_batch,
-            po_invoice_reference=_normalize_name(po_invoice_reference),
-            notes=(notes or "").strip(),
-            idempotency_key=clean_key,
-            created_by=created_by,
+        raise ValidationError(
+            {
+                "batch_reference": (
+                    f"Batch '{clean_batch}' already exists for supplier '{supplier.name}'."
+                )
+            }
         )
-        return receipt
 
 
 def edit_origin_shipment(
@@ -247,12 +277,30 @@ def edit_origin_shipment(
         raise ValidationError({"reason": "A reason is required for editing a shipment."})
 
     with transaction.atomic():
-        locked = OriginStockReceipt.objects.select_for_update().select_related(
-            "warehouse", "country", "supplier", "brand_product", "egg_grade", "packaging_unit"
-        ).get(id=receipt.id)
+        # Lock only the OriginStockReceipt row (PostgreSQL forbids FOR UPDATE on nullable outer joins)
+        locked = OriginStockReceipt.objects.select_for_update().get(id=receipt.id)
 
         if locked.is_reversed:
             raise ValidationError({"detail": "Reversed shipments cannot be edited."})
+
+        consumed = locked.consumed_eggs
+        if consumed > 0:
+            if warehouse is not None and locked.warehouse_id and warehouse.id != locked.warehouse_id:
+                raise ValidationError(
+                    {"warehouse_id": "Cannot change warehouse after eggs from this batch were consumed in production."}
+                )
+            if country is not None and country.id != locked.country_id:
+                raise ValidationError(
+                    {"country_id": "Cannot change country after eggs from this batch were consumed in production."}
+                )
+            if supplier is not None and supplier.id != locked.supplier_id:
+                raise ValidationError(
+                    {"supplier_id": "Cannot change supplier after eggs from this batch were consumed in production."}
+                )
+            if batch_reference is not None and _normalize_name(batch_reference) != locked.batch_reference:
+                raise ValidationError(
+                    {"batch_reference": "Cannot rename batch reference after eggs were consumed in production."}
+                )
 
         changes_summary = {}
 
@@ -302,10 +350,13 @@ def edit_origin_shipment(
             }
 
         target_grade = egg_grade if egg_grade is not None else locked.egg_grade
-        if egg_grade is not None and egg_grade.id != locked.egg_grade_id:
+        if egg_grade is not None and (not locked.egg_grade_id or egg_grade.id != locked.egg_grade_id):
             if not egg_grade.is_active:
                 raise ValidationError({"egg_grade_id": f"Egg size / grade '{egg_grade.name}' is inactive."})
-            changes_summary["egg_grade"] = {"old": locked.egg_grade.name, "new": egg_grade.name}
+            changes_summary["egg_grade"] = {
+                "old": locked.egg_grade.name if locked.egg_grade else None,
+                "new": egg_grade.name,
+            }
 
         target_pkg = packaging_unit if packaging_unit is not None else locked.packaging_unit
         if packaging_unit is not None and (
@@ -327,6 +378,14 @@ def edit_origin_shipment(
             if not clean_batch:
                 raise ValidationError({"batch_reference": "Batch number cannot be blank."})
             if clean_batch != locked.batch_reference:
+                if OriginStockReceipt.objects.filter(
+                    supplier=target_supplier,
+                    batch_reference__iexact=clean_batch,
+                    is_reversed=False,
+                ).exclude(id=locked.id).exists():
+                    raise ValidationError(
+                        {"batch_reference": f"Batch '{clean_batch}' already exists for supplier '{target_supplier.name}'."}
+                    )
                 changes_summary["batch_reference"] = {
                     "old": locked.batch_reference,
                     "new": clean_batch,
@@ -391,6 +450,15 @@ def edit_origin_shipment(
         new_eggs = new_unit_qty * new_epu
         if new_eggs < 0:
             raise ValidationError({"quantity": "Resulting stock balance cannot be negative."})
+        if new_eggs < consumed:
+            raise ValidationError(
+                {
+                    "quantity": (
+                        f"Cannot reduce shipment below {consumed:,} eggs already consumed in production. "
+                        f"Requested total: {new_eggs:,} eggs."
+                    )
+                }
+            )
 
         delta_eggs = new_eggs - previous_eggs
         new_display = f"{new_unit_qty} {new_unit_label} ({new_eggs:,} eggs)"
@@ -455,6 +523,17 @@ def reverse_origin_shipment(
         if locked.is_reversed:
             raise ValidationError({"detail": "This shipment has already been reversed."})
 
+        consumed = locked.consumed_eggs
+        if consumed > 0:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Cannot reverse shipment '{locked.receipt_number}' because {consumed:,} eggs "
+                        "have already been consumed in production. Reverse the linked production batch(es) first."
+                    )
+                }
+            )
+
         previous_eggs = locked.current_eggs
         prev_unit_qty = locked.current_unit_quantity or locked.quantity
         prev_unit_label = locked.current_unit_label or locked.unit_label
@@ -497,12 +576,12 @@ def get_origin_stock_balances(
     include_inactive: bool = True,
 ) -> dict:
     """
-    Dynamically computes origin stock balances grouped by
-    (warehouse, country, supplier, brand_product, egg_grade), showing:
-      - received_eggs (sum of original base_quantity)
-      - adjusted_eggs (sum of auditable adjustments/reversals)
-      - current_eggs (received_eggs + adjusted_eggs, never negative)
-    Historical balances for deactivated configuration items remain intact.
+    Dynamically computes raw/origin egg stock balances grouped by
+    (warehouse, country, supplier, brand_product, egg_grade) AND per-receipt batch:
+      - received_eggs (original purchased base_quantity)
+      - adjusted_eggs (auditable adjustments/reversals)
+      - consumed_eggs (raw eggs consumed in active production)
+      - remaining_eggs / current_eggs (received + adjusted - consumed, never negative)
     """
     qs = OriginStockReceipt.objects.select_related(
         "warehouse", "country", "supplier", "brand_product", "egg_grade"
@@ -528,92 +607,30 @@ def get_origin_stock_balances(
         qs = qs.filter(expiry_date__lte=expiry_to)
 
     if not include_inactive:
-        qs = qs.filter(
-            country__is_active=True,
-            supplier__is_active=True,
-            egg_grade__is_active=True,
-        ).filter(Q(brand_product__isnull=True) | Q(brand_product__is_active=True))
+        qs = (
+            qs.filter(country__is_active=True, supplier__is_active=True)
+            .filter(Q(egg_grade__isnull=True) | Q(egg_grade__is_active=True))
+            .filter(Q(brand_product__isnull=True) | Q(brand_product__is_active=True))
+        )
 
-    grouped_rows = (
-        qs.values(
-            "warehouse_id",
-            "warehouse__name",
-            "warehouse__is_active",
-            "country_id",
-            "country__name",
-            "country__code",
-            "country__is_active",
-            "supplier_id",
-            "supplier__name",
-            "supplier__supplier_code",
-            "supplier__is_active",
-            "brand_product_id",
-            "brand_product__name",
-            "brand_product__code",
-            "brand_product__brand",
-            "brand_product__is_active",
-            "egg_grade_id",
-            "egg_grade__name",
-            "egg_grade__code",
-            "egg_grade__is_active",
-        )
-        .annotate(
-            received_eggs=Sum("base_quantity"),
-            adjusted_eggs=Sum("adjusted_eggs"),
-            receipt_count=Count("id"),
-            last_receipt_date=Max("receipt_date"),
-            first_receipt_date=Min("receipt_date"),
-            nearest_expiry_date=Min("expiry_date"),
-        )
-        .order_by(
-            "warehouse__name",
-            "country__name",
-            "supplier__name",
-            "brand_product__name",
-            "egg_grade__sort_order",
-            "egg_grade__name",
-        )
-    )
+    receipts_list = list(qs.order_by("receipt_date", "created_at"))
+    receipt_ids = [r.id for r in receipts_list]
 
-    # Collect per-group batch summaries cleanly
-    batch_rows = (
-        qs.values(
-            "warehouse_id",
-            "country_id",
-            "supplier_id",
-            "brand_product_id",
-            "egg_grade_id",
-            "batch_reference",
-            "expiry_date",
-        )
-        .annotate(
-            received_eggs=Sum("base_quantity"),
-            adjusted_eggs=Sum("adjusted_eggs"),
-        )
-        .order_by("expiry_date", "batch_reference")
-    )
+    consumed_by_receipt = {}
+    if receipt_ids:
+        for row in (
+            ProductionConsumption.objects.filter(
+                source_receipt_id__in=receipt_ids, is_reversed=False
+            )
+            .values("source_receipt_id")
+            .annotate(total_consumed=Coalesce(Sum("eggs_consumed"), Value(0)))
+        ):
+            consumed_by_receipt[row["source_receipt_id"]] = int(row["total_consumed"] or 0)
+
+    grouped_map = {}
     batches_by_key = {}
-    for br in batch_rows:
-        key = (
-            str(br["warehouse_id"] or ""),
-            str(br["country_id"]),
-            str(br["supplier_id"]),
-            str(br["brand_product_id"] or ""),
-            str(br["egg_grade_id"]),
-        )
-        b_received = int(br["received_eggs"] or 0)
-        b_adjusted = int(br["adjusted_eggs"] or 0)
-        batches_by_key.setdefault(key, []).append(
-            {
-                "batch_reference": br["batch_reference"],
-                "expiry_date": br["expiry_date"],
-                "received_eggs": b_received,
-                "adjusted_eggs": b_adjusted,
-                "current_eggs": max(0, b_received + b_adjusted),
-            }
-        )
+    raw_batches = []
 
-    balances = []
     warehouse_map = {}
     country_map = {}
     supplier_map = {}
@@ -622,89 +639,160 @@ def get_origin_stock_balances(
 
     grand_received_eggs = 0
     grand_adjusted_eggs = 0
-    grand_current_eggs = 0
+    grand_consumed_eggs = 0
+    grand_remaining_eggs = 0
     grand_total_receipts = 0
 
-    for row in grouped_rows:
-        received_eggs = int(row["received_eggs"] or 0)
-        adjusted_eggs = int(row["adjusted_eggs"] or 0)
-        current_eggs = max(0, received_eggs + adjusted_eggs)
-        receipt_count = int(row["receipt_count"] or 0)
+    for rec in receipts_list:
+        received_eggs = int(rec.base_quantity or 0)
+        adjusted_eggs = int(rec.adjusted_eggs or 0)
+        consumed_eggs = 0 if rec.is_reversed else consumed_by_receipt.get(rec.id, 0)
+        remaining_eggs = 0 if rec.is_reversed else max(0, received_eggs + adjusted_eggs - consumed_eggs)
 
         grand_received_eggs += received_eggs
         grand_adjusted_eggs += adjusted_eggs
-        grand_current_eggs += current_eggs
-        grand_total_receipts += receipt_count
+        grand_consumed_eggs += consumed_eggs
+        grand_remaining_eggs += remaining_eggs
+        grand_total_receipts += 1
 
-        w_id = str(row["warehouse_id"] or "")
-        c_id = str(row["country_id"])
-        s_id = str(row["supplier_id"])
-        b_id = str(row["brand_product_id"] or "")
-        g_id = str(row["egg_grade_id"])
+        w_id = str(rec.warehouse_id or "")
+        c_id = str(rec.country_id)
+        s_id = str(rec.supplier_id)
+        b_id = str(rec.brand_product_id or "")
+        g_id = str(rec.egg_grade_id or "")
         group_key = (w_id, c_id, s_id, b_id, g_id)
 
-        balances.append(
+        raw_batches.append(
             {
+                "receipt_id": str(rec.id),
+                "receipt_number": rec.receipt_number,
                 "warehouse_id": w_id or None,
-                "warehouse_name": row["warehouse__name"] or "Unassigned",
-                "warehouse_is_active": row["warehouse__is_active"] if w_id else True,
+                "warehouse_name": rec.warehouse.name if rec.warehouse else "Unassigned",
                 "country_id": c_id,
-                "country_name": row["country__name"],
-                "country_code": row["country__code"],
-                "country_is_active": row["country__is_active"],
+                "country_name": rec.country.name,
+                "country_code": rec.country.code,
                 "supplier_id": s_id,
-                "supplier_name": row["supplier__name"],
-                "supplier_code": row["supplier__supplier_code"],
-                "supplier_is_active": row["supplier__is_active"],
-                "brand_product_id": b_id or None,
-                "brand_product_name": row["brand_product__name"] or "Unassigned",
-                "brand_product_code": row["brand_product__code"] or "",
-                "brand_product_brand": row["brand_product__brand"] or "",
-                "brand_product_is_active": row["brand_product__is_active"] if b_id else True,
-                "egg_grade_id": g_id,
-                "egg_grade_name": row["egg_grade__name"],
-                "egg_grade_code": row["egg_grade__code"],
-                "egg_grade_is_active": row["egg_grade__is_active"],
+                "supplier_name": rec.supplier.name,
+                "supplier_code": rec.supplier.supplier_code,
+                "egg_grade_id": g_id or None,
+                "egg_grade_name": rec.egg_grade.name if rec.egg_grade else "Raw Bulk",
+                "batch_reference": rec.batch_reference,
+                "po_invoice_reference": rec.po_invoice_reference,
+                "receipt_date": rec.receipt_date,
+                "expiry_date": rec.expiry_date,
+                "quantity": rec.quantity,
+                "unit_label": rec.unit_label,
+                "eggs_per_unit": rec.eggs_per_unit,
+                "original_eggs": received_eggs,
                 "received_eggs": received_eggs,
                 "adjusted_eggs": adjusted_eggs,
-                "current_eggs": current_eggs,
-                "total_eggs": current_eggs,
-                "total_trays": current_eggs // 30,
-                "remainder_eggs": current_eggs % 30,
-                "receipt_count": receipt_count,
-                "first_receipt_date": row["first_receipt_date"],
-                "last_receipt_date": row["last_receipt_date"],
-                "nearest_expiry_date": row["nearest_expiry_date"],
-                "batches": batches_by_key.get(group_key, []),
+                "consumed_eggs": consumed_eggs,
+                "remaining_eggs": remaining_eggs,
+                "current_eggs": remaining_eggs,
+                "is_reversed": rec.is_reversed,
             }
         )
+
+        batches_by_key.setdefault(group_key, []).append(
+            {
+                "receipt_id": str(rec.id),
+                "receipt_number": rec.receipt_number,
+                "batch_reference": rec.batch_reference,
+                "receipt_date": rec.receipt_date,
+                "expiry_date": rec.expiry_date,
+                "quantity": rec.quantity,
+                "unit_label": rec.unit_label,
+                "eggs_per_unit": rec.eggs_per_unit,
+                "received_eggs": received_eggs,
+                "adjusted_eggs": adjusted_eggs,
+                "consumed_eggs": consumed_eggs,
+                "remaining_eggs": remaining_eggs,
+                "current_eggs": remaining_eggs,
+                "is_reversed": rec.is_reversed,
+            }
+        )
+
+        if group_key not in grouped_map:
+            grouped_map[group_key] = {
+                "warehouse_id": w_id or None,
+                "warehouse_name": rec.warehouse.name if rec.warehouse else "Unassigned",
+                "warehouse_is_active": rec.warehouse.is_active if rec.warehouse else True,
+                "country_id": c_id,
+                "country_name": rec.country.name,
+                "country_code": rec.country.code,
+                "country_is_active": rec.country.is_active,
+                "supplier_id": s_id,
+                "supplier_name": rec.supplier.name,
+                "supplier_code": rec.supplier.supplier_code,
+                "supplier_is_active": rec.supplier.is_active,
+                "brand_product_id": b_id or None,
+                "brand_product_name": rec.brand_product.name if rec.brand_product else "Raw Bulk Eggs",
+                "brand_product_code": rec.brand_product.code if rec.brand_product else "",
+                "brand_product_brand": rec.brand_product.brand if rec.brand_product else "",
+                "brand_product_is_active": rec.brand_product.is_active if rec.brand_product else True,
+                "egg_grade_id": g_id or None,
+                "egg_grade_name": rec.egg_grade.name if rec.egg_grade else "Standard",
+                "egg_grade_code": rec.egg_grade.code if rec.egg_grade else "",
+                "egg_grade_is_active": rec.egg_grade.is_active if rec.egg_grade else True,
+                "received_eggs": 0,
+                "adjusted_eggs": 0,
+                "consumed_eggs": 0,
+                "remaining_eggs": 0,
+                "current_eggs": 0,
+                "receipt_count": 0,
+                "first_receipt_date": rec.receipt_date,
+                "last_receipt_date": rec.receipt_date,
+                "nearest_expiry_date": rec.expiry_date,
+                "batches": [],
+            }
+        g_entry = grouped_map[group_key]
+        g_entry["received_eggs"] += received_eggs
+        g_entry["adjusted_eggs"] += adjusted_eggs
+        g_entry["consumed_eggs"] += consumed_eggs
+        g_entry["remaining_eggs"] += remaining_eggs
+        g_entry["current_eggs"] += remaining_eggs
+        g_entry["receipt_count"] += 1
+        if rec.receipt_date < g_entry["first_receipt_date"]:
+            g_entry["first_receipt_date"] = rec.receipt_date
+        if rec.receipt_date > g_entry["last_receipt_date"]:
+            g_entry["last_receipt_date"] = rec.receipt_date
+        if rec.expiry_date and (
+            g_entry["nearest_expiry_date"] is None or rec.expiry_date < g_entry["nearest_expiry_date"]
+        ):
+            g_entry["nearest_expiry_date"] = rec.expiry_date
 
         # Warehouse rollup
         if w_id:
             if w_id not in warehouse_map:
                 warehouse_map[w_id] = {
                     "warehouse_id": w_id,
-                    "warehouse_name": row["warehouse__name"],
-                    "warehouse_is_active": row["warehouse__is_active"],
+                    "warehouse_name": rec.warehouse.name,
+                    "warehouse_is_active": rec.warehouse.is_active,
                     "received_eggs": 0,
                     "adjusted_eggs": 0,
+                    "consumed_eggs": 0,
+                    "remaining_eggs": 0,
                     "current_eggs": 0,
                     "receipt_count": 0,
                 }
             warehouse_map[w_id]["received_eggs"] += received_eggs
             warehouse_map[w_id]["adjusted_eggs"] += adjusted_eggs
-            warehouse_map[w_id]["current_eggs"] += current_eggs
-            warehouse_map[w_id]["receipt_count"] += receipt_count
+            warehouse_map[w_id]["consumed_eggs"] += consumed_eggs
+            warehouse_map[w_id]["remaining_eggs"] += remaining_eggs
+            warehouse_map[w_id]["current_eggs"] += remaining_eggs
+            warehouse_map[w_id]["receipt_count"] += 1
 
         # Country rollup
         if c_id not in country_map:
             country_map[c_id] = {
                 "country_id": c_id,
-                "country_name": row["country__name"],
-                "country_code": row["country__code"],
-                "country_is_active": row["country__is_active"],
+                "country_name": rec.country.name,
+                "country_code": rec.country.code,
+                "country_is_active": rec.country.is_active,
                 "received_eggs": 0,
                 "adjusted_eggs": 0,
+                "consumed_eggs": 0,
+                "remaining_eggs": 0,
                 "current_eggs": 0,
                 "receipt_count": 0,
                 "suppliers": set(),
@@ -712,70 +800,109 @@ def get_origin_stock_balances(
             }
         country_map[c_id]["received_eggs"] += received_eggs
         country_map[c_id]["adjusted_eggs"] += adjusted_eggs
-        country_map[c_id]["current_eggs"] += current_eggs
-        country_map[c_id]["receipt_count"] += receipt_count
+        country_map[c_id]["consumed_eggs"] += consumed_eggs
+        country_map[c_id]["remaining_eggs"] += remaining_eggs
+        country_map[c_id]["current_eggs"] += remaining_eggs
+        country_map[c_id]["receipt_count"] += 1
         country_map[c_id]["suppliers"].add(s_id)
-        country_map[c_id]["grades"].add(g_id)
+        if g_id:
+            country_map[c_id]["grades"].add(g_id)
 
         # Supplier rollup
         if s_id not in supplier_map:
             supplier_map[s_id] = {
                 "supplier_id": s_id,
-                "supplier_name": row["supplier__name"],
-                "supplier_code": row["supplier__supplier_code"],
-                "supplier_is_active": row["supplier__is_active"],
+                "supplier_name": rec.supplier.name,
+                "supplier_code": rec.supplier.supplier_code,
+                "supplier_is_active": rec.supplier.is_active,
                 "country_id": c_id,
-                "country_name": row["country__name"],
-                "country_is_active": row["country__is_active"],
+                "country_name": rec.country.name,
+                "country_is_active": rec.country.is_active,
                 "received_eggs": 0,
                 "adjusted_eggs": 0,
+                "consumed_eggs": 0,
+                "remaining_eggs": 0,
                 "current_eggs": 0,
                 "receipt_count": 0,
                 "grades": set(),
             }
         supplier_map[s_id]["received_eggs"] += received_eggs
         supplier_map[s_id]["adjusted_eggs"] += adjusted_eggs
-        supplier_map[s_id]["current_eggs"] += current_eggs
-        supplier_map[s_id]["receipt_count"] += receipt_count
-        supplier_map[s_id]["grades"].add(g_id)
+        supplier_map[s_id]["consumed_eggs"] += consumed_eggs
+        supplier_map[s_id]["remaining_eggs"] += remaining_eggs
+        supplier_map[s_id]["current_eggs"] += remaining_eggs
+        supplier_map[s_id]["receipt_count"] += 1
+        if g_id:
+            supplier_map[s_id]["grades"].add(g_id)
 
         # Brand rollup
         if b_id:
             if b_id not in brand_map:
                 brand_map[b_id] = {
                     "brand_product_id": b_id,
-                    "brand_product_name": row["brand_product__name"],
-                    "brand_product_code": row["brand_product__code"],
-                    "brand_product_is_active": row["brand_product__is_active"],
+                    "brand_product_name": rec.brand_product.name,
+                    "brand_product_code": rec.brand_product.code,
+                    "brand_product_is_active": rec.brand_product.is_active,
                     "received_eggs": 0,
                     "adjusted_eggs": 0,
+                    "consumed_eggs": 0,
+                    "remaining_eggs": 0,
                     "current_eggs": 0,
                     "receipt_count": 0,
                 }
             brand_map[b_id]["received_eggs"] += received_eggs
             brand_map[b_id]["adjusted_eggs"] += adjusted_eggs
-            brand_map[b_id]["current_eggs"] += current_eggs
-            brand_map[b_id]["receipt_count"] += receipt_count
+            brand_map[b_id]["consumed_eggs"] += consumed_eggs
+            brand_map[b_id]["remaining_eggs"] += remaining_eggs
+            brand_map[b_id]["current_eggs"] += remaining_eggs
+            brand_map[b_id]["receipt_count"] += 1
 
         # Grade rollup
-        if g_id not in grade_map:
-            grade_map[g_id] = {
-                "egg_grade_id": g_id,
-                "egg_grade_name": row["egg_grade__name"],
-                "egg_grade_code": row["egg_grade__code"],
-                "egg_grade_is_active": row["egg_grade__is_active"],
-                "received_eggs": 0,
-                "adjusted_eggs": 0,
-                "current_eggs": 0,
-                "receipt_count": 0,
+        if g_id:
+            if g_id not in grade_map:
+                grade_map[g_id] = {
+                    "egg_grade_id": g_id,
+                    "egg_grade_name": rec.egg_grade.name,
+                    "egg_grade_code": rec.egg_grade.code,
+                    "egg_grade_is_active": rec.egg_grade.is_active,
+                    "received_eggs": 0,
+                    "adjusted_eggs": 0,
+                    "consumed_eggs": 0,
+                    "remaining_eggs": 0,
+                    "current_eggs": 0,
+                    "receipt_count": 0,
+                }
+            grade_map[g_id]["received_eggs"] += received_eggs
+            grade_map[g_id]["adjusted_eggs"] += adjusted_eggs
+            grade_map[g_id]["consumed_eggs"] += consumed_eggs
+            grade_map[g_id]["remaining_eggs"] += remaining_eggs
+            grade_map[g_id]["current_eggs"] += remaining_eggs
+            grade_map[g_id]["receipt_count"] += 1
+
+    balances = []
+    for gk, g_entry in sorted(
+        grouped_map.items(),
+        key=lambda kv: (
+            kv[1]["warehouse_name"].lower(),
+            kv[1]["country_name"].lower(),
+            kv[1]["supplier_name"].lower(),
+            kv[1]["brand_product_name"].lower(),
+            kv[1]["egg_grade_name"].lower(),
+        ),
+    ):
+        cur = g_entry["remaining_eggs"]
+        balances.append(
+            {
+                **g_entry,
+                "total_eggs": cur,
+                "total_trays": cur // 30,
+                "remainder_eggs": cur % 30,
+                "batches": batches_by_key.get(gk, []),
             }
-        grade_map[g_id]["received_eggs"] += received_eggs
-        grade_map[g_id]["adjusted_eggs"] += adjusted_eggs
-        grade_map[g_id]["current_eggs"] += current_eggs
-        grade_map[g_id]["receipt_count"] += receipt_count
+        )
 
     by_warehouse = [
-        {**v, "total_eggs": v["current_eggs"], "total_trays": v["current_eggs"] // 30}
+        {**v, "total_eggs": v["remaining_eggs"], "total_trays": v["remaining_eggs"] // 30}
         for v in sorted(warehouse_map.values(), key=lambda x: x["warehouse_name"].lower())
     ]
     by_country = [
@@ -786,9 +913,11 @@ def get_origin_stock_balances(
             "country_is_active": v["country_is_active"],
             "received_eggs": v["received_eggs"],
             "adjusted_eggs": v["adjusted_eggs"],
-            "current_eggs": v["current_eggs"],
-            "total_eggs": v["current_eggs"],
-            "total_trays": v["current_eggs"] // 30,
+            "consumed_eggs": v["consumed_eggs"],
+            "remaining_eggs": v["remaining_eggs"],
+            "current_eggs": v["remaining_eggs"],
+            "total_eggs": v["remaining_eggs"],
+            "total_trays": v["remaining_eggs"] // 30,
             "receipt_count": v["receipt_count"],
             "supplier_count": len(v["suppliers"]),
             "grade_count": len(v["grades"]),
@@ -806,20 +935,22 @@ def get_origin_stock_balances(
             "country_is_active": v["country_is_active"],
             "received_eggs": v["received_eggs"],
             "adjusted_eggs": v["adjusted_eggs"],
-            "current_eggs": v["current_eggs"],
-            "total_eggs": v["current_eggs"],
-            "total_trays": v["current_eggs"] // 30,
+            "consumed_eggs": v["consumed_eggs"],
+            "remaining_eggs": v["remaining_eggs"],
+            "current_eggs": v["remaining_eggs"],
+            "total_eggs": v["remaining_eggs"],
+            "total_trays": v["remaining_eggs"] // 30,
             "receipt_count": v["receipt_count"],
             "grade_count": len(v["grades"]),
         }
         for v in sorted(supplier_map.values(), key=lambda x: (x["country_name"].lower(), x["supplier_name"].lower()))
     ]
     by_brand_product = [
-        {**v, "total_eggs": v["current_eggs"], "total_trays": v["current_eggs"] // 30}
+        {**v, "total_eggs": v["remaining_eggs"], "total_trays": v["remaining_eggs"] // 30}
         for v in sorted(brand_map.values(), key=lambda x: x["brand_product_name"].lower())
     ]
     by_egg_grade = [
-        {**v, "total_eggs": v["current_eggs"], "total_trays": v["current_eggs"] // 30}
+        {**v, "total_eggs": v["remaining_eggs"], "total_trays": v["remaining_eggs"] // 30}
         for v in sorted(grade_map.values(), key=lambda x: x["egg_grade_name"].lower())
     ]
 
@@ -827,9 +958,11 @@ def get_origin_stock_balances(
         "summary": {
             "total_received_eggs": grand_received_eggs,
             "total_adjusted_eggs": grand_adjusted_eggs,
-            "total_current_eggs": grand_current_eggs,
-            "total_eggs": grand_current_eggs,
-            "total_trays": grand_current_eggs // 30,
+            "total_consumed_eggs": grand_consumed_eggs,
+            "total_remaining_eggs": grand_remaining_eggs,
+            "total_current_eggs": grand_remaining_eggs,
+            "total_eggs": grand_remaining_eggs,
+            "total_trays": grand_remaining_eggs // 30,
             "total_receipts": grand_total_receipts,
             "warehouses_with_stock": len(warehouse_map),
             "countries_with_stock": len(country_map),
@@ -838,6 +971,7 @@ def get_origin_stock_balances(
             "grades_with_stock": len(grade_map),
         },
         "balances": balances,
+        "raw_batches": raw_batches,
         "by_warehouse": by_warehouse,
         "by_country": by_country,
         "by_supplier": by_supplier,

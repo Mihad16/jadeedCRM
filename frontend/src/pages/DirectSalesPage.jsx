@@ -64,6 +64,7 @@ export default function DirectSalesPage() {
   const [items, setItems] = useState([
     {
       productId: '',
+      batchId: '',
       packagingUnitId: '',
       quantity: 1,
       unitPrice: '',
@@ -147,6 +148,11 @@ export default function DirectSalesPage() {
         if (autoPrice) {
           current.unitPrice = autoPrice
         }
+        if (field === 'productId') {
+          const vRec = vanBalances.find((b) => b.product_id === pId)
+          const tBatches = (vRec?.batches || []).filter((bt) => bt.batch_id)
+          current.batchId = tBatches.length === 1 ? tBatches[0].batch_id : ''
+        }
       }
 
       updated[index] = current
@@ -159,6 +165,7 @@ export default function DirectSalesPage() {
       ...prev,
       {
         productId: products[0]?.id || '',
+        batchId: '',
         packagingUnitId: packagingUnits[0]?.id || '',
         quantity: 1,
         unitPrice: lookupPrice(products[0]?.id, packagingUnits[0]?.id) || '',
@@ -190,10 +197,19 @@ export default function DirectSalesPage() {
       const eggsPerUnit = pkg ? pkg.eggs_per_unit : 1
       const baseEggs = qty * eggsPerUnit
 
-      // Check available van stock
+      // Check available van stock (scoped by selected batch when chosen)
       const vanRecord = vanBalances.find((b) => b.product_id === item.productId)
-      const availableEggs = vanRecord ? vanRecord.balance_eggs : 0
-      const isStockSufficient = availableEggs >= baseEggs
+      const tracedBatches = (vanRecord?.batches || []).filter((bt) => bt.batch_id)
+      const selectedBatch = item.batchId
+        ? tracedBatches.find((bt) => bt.batch_id === item.batchId)
+        : null
+      const availableEggs = selectedBatch
+        ? selectedBatch.balance_eggs
+        : vanRecord
+        ? vanRecord.balance_eggs
+        : 0
+      const needsBatchSelection = tracedBatches.length > 0 && !item.batchId
+      const isStockSufficient = !needsBatchSelection && availableEggs >= baseEggs
 
       return {
         gross,
@@ -204,6 +220,8 @@ export default function DirectSalesPage() {
         baseEggs,
         eggsPerUnit,
         availableEggs,
+        tracedBatches,
+        needsBatchSelection,
         isStockSufficient,
       }
     })
@@ -261,6 +279,11 @@ export default function DirectSalesPage() {
       return
     }
 
+    if (computedLines.some((l) => l.needsBatchSelection)) {
+      setErrorMessage('Please select the exact supplier/production van batch for each product line.')
+      return
+    }
+
     if (anyStockInsufficient) {
       setErrorMessage('Cannot complete sale: requested quantity exceeds physical van stock on hand.')
       return
@@ -275,6 +298,7 @@ export default function DirectSalesPage() {
         idempotency_key: idempotencyKey,
         items: items.map((i) => ({
           product_id: i.productId,
+          batch_id: i.batchId || null,
           packaging_unit_id: i.packagingUnitId || null,
           quantity: parseInt(i.quantity, 10),
           unit_price: parseFloat(i.unitPrice).toFixed(2),
@@ -356,6 +380,7 @@ export default function DirectSalesPage() {
     setItems([
       {
         productId: products[0]?.id || '',
+        batchId: '',
         packagingUnitId: packagingUnits[0]?.id || '',
         quantity: 1,
         unitPrice: lookupPrice(products[0]?.id, packagingUnits[0]?.id) || '',
@@ -722,7 +747,7 @@ export default function DirectSalesPage() {
                   const line = computedLines[index]
                   return (
                     <tr key={index} className="hover:bg-slate-50/80 transition">
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-2.5 space-y-1.5">
                         <select
                           value={item.productId}
                           onChange={(e) => handleItemChange(index, 'productId', e.target.value)}
@@ -736,6 +761,21 @@ export default function DirectSalesPage() {
                             </option>
                           ))}
                         </select>
+                        {line.tracedBatches?.length > 0 && (
+                          <select
+                            required
+                            value={item.batchId || ''}
+                            onChange={(e) => handleItemChange(index, 'batchId', e.target.value)}
+                            className="w-full px-2 py-1 text-xs border border-amber-300 bg-amber-50/40 rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500 text-slate-800"
+                          >
+                            <option value="">Select Source Batch (Supplier / Origin)...</option>
+                            {line.tracedBatches.map((bt) => (
+                              <option key={bt.batch_id} value={bt.batch_id}>
+                                {bt.production_number || bt.batch_number} — {bt.origin_supplier_name || 'Supplier'} ({bt.country_of_origin_name || 'Origin'}) [{bt.balance_eggs} eggs]
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </td>
 
                       <td className="px-3 py-2.5">
@@ -789,7 +829,11 @@ export default function DirectSalesPage() {
 
                       {/* Live Van Stock Check */}
                       <td className="px-3 py-2.5 text-center">
-                        {line.isStockSufficient ? (
+                        {line.needsBatchSelection ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800">
+                            Select Batch
+                          </span>
+                        ) : line.isStockSufficient ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-emerald-100 text-emerald-800">
                             <CheckCircle2 size={12} />
                             In Stock ({line.availableEggs} eggs)

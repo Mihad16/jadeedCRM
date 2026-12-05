@@ -14,6 +14,8 @@ from .models import (
     PackagingUnit,
     Product,
     ProductPrice,
+    ProductionBatch,
+    ProductionConsumption,
     StockBatch,
     StockLocation,
     StockMovement,
@@ -397,6 +399,48 @@ class OriginStockAdjustmentAdmin(admin.ModelAdmin):
     list_filter = ("adjustment_type", "created_at")
     search_fields = ("receipt__receipt_number", "reason")
     readonly_fields = [f.name for f in OriginStockAdjustment._meta.fields]
+
+
+class ProductionConsumptionInline(admin.TabularInline):
+    model = ProductionConsumption
+    extra = 0
+    readonly_fields = [f.name for f in ProductionConsumption._meta.fields]
+
+
+@admin.register(ProductionBatch)
+class ProductionBatchAdmin(admin.ModelAdmin):
+    list_display = (
+        "production_number",
+        "warehouse",
+        "product",
+        "quantity_produced",
+        "eggs_per_pack",
+        "total_eggs_required",
+        "production_date",
+        "status",
+        "created_by",
+    )
+    list_filter = ("status", "warehouse", "production_date")
+    search_fields = ("production_number", "product__name", "notes")
+    readonly_fields = [f.name for f in ProductionBatch._meta.fields]
+    inlines = [ProductionConsumptionInline]
+
+
+@admin.register(ProductionConsumption)
+class ProductionConsumptionAdmin(admin.ModelAdmin):
+    list_display = (
+        "production_batch",
+        "source_receipt",
+        "origin_supplier",
+        "country_of_origin",
+        "raw_batch_reference",
+        "eggs_consumed",
+        "is_reversed",
+        "created_at",
+    )
+    list_filter = ("is_reversed", "country_of_origin", "origin_supplier")
+    search_fields = ("production_batch__production_number", "raw_batch_reference", "origin_supplier__name")
+    readonly_fields = [f.name for f in ProductionConsumption._meta.fields]
 
 
 

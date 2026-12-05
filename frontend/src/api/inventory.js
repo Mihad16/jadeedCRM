@@ -100,4 +100,40 @@ export const inventoryApi = {
     const response = await api.get('/inventory/low-stock/')
     return response.data
   },
+
+  // Connected Production (Raw Eggs -> Finished Catalogue Products)
+  async getProductions(params = {}) {
+    const response = await api.get('/inventory/productions/', { params })
+    return response.data
+  },
+
+  async createProduction(data) {
+    const response = await api.post('/inventory/productions/', data)
+    return response.data
+  },
+
+  async reverseProduction(id, data) {
+    const response = await api.post(`/inventory/productions/${id}/reverse/`, data)
+    return response.data
+  },
+
+  // Immutable Movement Reversal
+  async reverseMovement(id, data) {
+    const response = await api.post(`/movements/${id}/reverse/`, data)
+    return response.data
+  },
+
+  // Connected Inventory Reports & CSV Exports
+  async getInventoryReports(params = {}) {
+    const response = await api.get('/inventory/reports/', { params })
+    return response.data
+  },
+
+  async downloadInventoryReportCsv(reportType, params = {}) {
+    const response = await api.get('/inventory/reports/', {
+      params: { ...params, export: 'csv', report_type: reportType },
+      responseType: 'blob',
+    })
+    return response.data
+  },
 }

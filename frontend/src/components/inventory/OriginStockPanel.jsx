@@ -14,6 +14,7 @@
  */
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { originStockApi } from '../../api/originStock'
+import { supplierApi } from '../../api/suppliers'
 import { useAuth } from '../../context/AuthContext'
 import {
   Globe,
@@ -36,6 +37,7 @@ import {
   RotateCcw,
   ClipboardList,
   SlidersHorizontal,
+  Factory,
 } from 'lucide-react'
 
 function extractErrorMessage(err, fallback = 'An unexpected error occurred.') {
@@ -67,6 +69,8 @@ export default function OriginStockPanel({
   warehouses = [],
   onOpenSalesAdjust,
   onSummaryLoaded,
+  onStartProductionFromBatch,
+  onOriginDataChanged,
 }) {
   const { isOwner, isManager, isWarehouse, isAccountant } = useAuth()
   const canManageCountries = isOwner || isManager
@@ -80,6 +84,7 @@ export default function OriginStockPanel({
 
   const [countries, setCountries] = useState([])
   const [suppliers, setSuppliers] = useState([])
+  const [apSuppliers, setApSuppliers] = useState([])
   const [brandProducts, setBrandProducts] = useState([])
   const [eggGrades, setEggGrades] = useState([])
   const [packagingUnits, setPackagingUnits] = useState([])
@@ -89,6 +94,7 @@ export default function OriginStockPanel({
     summary: {
       total_received_eggs: 0,
       total_adjusted_eggs: 0,
+      total_consumed_eggs: 0,
       total_current_eggs: 0,
       total_eggs: 0,
       total_trays: 0,
@@ -96,6 +102,7 @@ export default function OriginStockPanel({
       countries_with_stock: 0,
       suppliers_with_stock: 0,
     },
+    raw_batches: [],
     balances: [],
     by_country: [],
   })
@@ -141,6 +148,7 @@ export default function OriginStockPanel({
   const [editingSupplier, setEditingSupplier] = useState(null)
   const [supplierForm, setSupplierForm] = useState({
     country: '',
+    linked_supplier: '',
     supplier_code: '',
     name: '',
     contact_person: '',
@@ -198,6 +206,7 @@ export default function OriginStockPanel({
     egg_grade_id: '',
     batch_reference: '',
     packaging_unit_id: '',
+    eggs_per_unit: '',
     quantity: '',
     receipt_date: new Date().toISOString().split('T')[0],
     expiry_date: '',
@@ -263,10 +272,11 @@ export default function OriginStockPanel({
       if (recFilterExpiry) receiptParams.expiry_date = recFilterExpiry
       if (recSearch.trim()) receiptParams.search = recSearch.trim()
 
-      const [countryList, supplierList, brandList, gradeList, unitList, receiptList, adjList, balancesRes] =
+      const [countryList, supplierList, apSupList, brandList, gradeList, unitList, receiptList, adjList, balancesRes] =
         await Promise.all([
           originStockApi.getCountries(),
           originStockApi.getSuppliers(),
+          supplierApi.getSuppliers().catch(() => []),
           originStockApi.getBrandProducts(),
           originStockApi.getEggGrades(),
           originStockApi.getPackagingUnits(),
@@ -277,6 +287,7 @@ export default function OriginStockPanel({
 
       setCountries(countryList)
       setSuppliers(supplierList)
+      setApSuppliers(apSupList || [])
       setBrandProducts(brandList)
       setEggGrades(gradeList)
       setPackagingUnits(unitList)
@@ -349,25 +360,20 @@ export default function OriginStockPanel({
         if (firstSup) next.supplier_id = firstSup.id
         changed = true
       }
-      if (!next.brand_product_id && activeBrands[0]?.id) {
-        next.brand_product_id = activeBrands[0].id
-        changed = true
-      }
-      if (!next.egg_grade_id && activeGrades[0]?.id) {
-        next.egg_grade_id = activeGrades[0].id
-        changed = true
-      }
       if (!next.packaging_unit_id && activeUnits.length > 0) {
         const defUnit =
-          activeUnits.find((u) => u.name === 'TRAY') ||
           activeUnits.find((u) => u.name === 'CARTON') ||
+          activeUnits.find((u) => u.name === 'TRAY') ||
           activeUnits[0]
         next.packaging_unit_id = defUnit.id
+        if (!next.eggs_per_unit) {
+          next.eggs_per_unit = String(defUnit.eggs_per_unit)
+        }
         changed = true
       }
       return changed ? next : prev
     })
-  }, [defaultWarehouseId, activeCountries, suppliers, activeBrands, activeGrades, activeUnits])
+  }, [defaultWarehouseId, activeCountries, suppliers, activeUnits])
 
   const receiveCountrySuppliers = useMemo(
     () =>
@@ -485,6 +491,7 @@ export default function OriginStockPanel({
     setEditingSupplier(null)
     setSupplierForm({
       country: preselectedCountryId || receiveForm.country_id || activeCountries[0]?.id || '',
+      linked_supplier: '',
       supplier_code: '',
       name: '',
       contact_person: '',
@@ -502,6 +509,7 @@ export default function OriginStockPanel({
     setEditingSupplier(sup)
     setSupplierForm({
       country: sup.country,
+      linked_supplier: sup.linked_supplier || '',
       supplier_code: sup.supplier_code || '',
       name: sup.name,
       contact_person: sup.contact_person || '',
@@ -523,6 +531,7 @@ export default function OriginStockPanel({
     try {
       const payload = { ...supplierForm }
       if (!payload.supplier_code) delete payload.supplier_code
+      payload.linked_supplier = payload.linked_supplier || null
 
       if (editingSupplier) {
         await originStockApi.updateSupplier(editingSupplier.id, payload)
@@ -778,9 +787,16 @@ export default function OriginStockPanel({
     [packagingUnits, receiveForm.packaging_unit_id]
   )
 
+  const resolvedReceiveEggsPerUnit = useMemo(() => {
+    if (receiveForm.eggs_per_unit && Number(receiveForm.eggs_per_unit) > 0) {
+      return Number(receiveForm.eggs_per_unit)
+    }
+    return selectedReceiveUnit ? Number(selectedReceiveUnit.eggs_per_unit) : 1
+  }, [receiveForm.eggs_per_unit, selectedReceiveUnit])
+
   const receivePreviewTotalEggs =
     receiveForm.quantity && Number(receiveForm.quantity) > 0
-      ? Number(receiveForm.quantity) * (selectedReceiveUnit ? selectedReceiveUnit.eggs_per_unit : 1)
+      ? Number(receiveForm.quantity) * resolvedReceiveEggsPerUnit
       : 0
 
   const handleReceiveSubmit = async (e) => {
@@ -791,12 +807,15 @@ export default function OriginStockPanel({
     try {
       const payload = {
         ...receiveForm,
+        brand_product_id: receiveForm.brand_product_id || null,
+        egg_grade_id: receiveForm.egg_grade_id || null,
         quantity: Number(receiveForm.quantity),
+        eggs_per_unit: resolvedReceiveEggsPerUnit,
         expiry_date: receiveForm.expiry_date || null,
       }
       const created = await originStockApi.receiveStock(payload)
       setSuccessMessage(
-        `Origin shipment ${created.receipt_number} recorded: ${created.base_quantity.toLocaleString()} eggs (${created.quantity} ${created.unit_label}) from ${created.supplier_name} (${created.country_name}) into ${created.warehouse_name}.`
+        `Raw egg receipt ${created.receipt_number} recorded: ${created.base_quantity.toLocaleString()} eggs (${created.quantity} x ${created.eggs_per_unit} ${created.unit_label}) from ${created.supplier_name} (${created.country_name}) into ${created.warehouse_name}.`
       )
       setReceiveForm((prev) => ({
         ...prev,
@@ -808,6 +827,7 @@ export default function OriginStockPanel({
         idempotency_key: generateIdempotencyKey(),
       }))
       await loadOriginData()
+      onOriginDataChanged?.()
       setActiveTab('balances')
     } catch (err) {
       setReceiveFormError(extractErrorMessage(err, 'Failed to record origin shipment.'))
@@ -895,6 +915,7 @@ export default function OriginStockPanel({
       setIsEditShipmentOpen(false)
       setEditingShipment(null)
       await loadOriginData()
+      onOriginDataChanged?.()
     } catch (err) {
       setEditShipmentError(extractErrorMessage(err, 'Failed to save shipment edit.'))
     } finally {
@@ -924,6 +945,7 @@ export default function OriginStockPanel({
       )
       setReversingShipment(null)
       await loadOriginData()
+      onOriginDataChanged?.()
     } catch (err) {
       setReverseError(extractErrorMessage(err, 'Failed to reverse shipment.'))
     } finally {
@@ -967,10 +989,10 @@ export default function OriginStockPanel({
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <PackagePlus size={18} className="text-green-600" />
-                Receive New Origin Stock Shipment
+                Receive Raw Eggs Shipment
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Records incoming stock into the independent Origin Stock ledger (separate from sales Product stock and van inventory).
+                Purchase raw eggs directly into warehouse raw-stock inventory. Supplier shipments remain separately identifiable by batch without requiring catalogue products or prices.
               </p>
             </div>
           </div>
@@ -1070,27 +1092,26 @@ export default function OriginStockPanel({
                   </select>
                 </div>
 
-                {/* 4. Egg Brand / Product */}
+                {/* 4. Optional Brand Note */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Egg Brand / Product *</label>
+                    <label className="text-xs font-semibold text-slate-700">Farm Brand / Label (Optional)</label>
                     {canManageBrands && (
                       <button
                         type="button"
                         onClick={openAddBrand}
                         className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
                       >
-                        + Add Brand/Product
+                        + Add Label
                       </button>
                     )}
                   </div>
                   <select
-                    required
                     value={receiveForm.brand_product_id}
                     onChange={(e) => setReceiveForm({ ...receiveForm, brand_product_id: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
                   >
-                    <option value="">Select Brand / Product...</option>
+                    <option value="">-- Optional --</option>
                     {activeBrands.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.name} {b.code ? `(${b.code})` : ''}
@@ -1099,27 +1120,26 @@ export default function OriginStockPanel({
                   </select>
                 </div>
 
-                {/* 5. Egg Size / Grade */}
+                {/* 5. Optional Egg Size / Grade */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Egg Size / Grade *</label>
+                    <label className="text-xs font-semibold text-slate-700">Raw Egg Grade (Optional)</label>
                     {canManageGrades && (
                       <button
                         type="button"
                         onClick={openAddGrade}
                         className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
                       >
-                        + Add Size/Grade
+                        + Add Grade
                       </button>
                     )}
                   </div>
                   <select
-                    required
                     value={receiveForm.egg_grade_id}
                     onChange={(e) => setReceiveForm({ ...receiveForm, egg_grade_id: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
                   >
-                    <option value="">Select Egg Size / Grade...</option>
+                    <option value="">-- Raw Bulk / Unsorted --</option>
                     {activeGrades.map((g) => (
                       <option key={g.id} value={g.id}>
                         {g.name} {g.code ? `(${g.code})` : ''}
@@ -1130,7 +1150,7 @@ export default function OriginStockPanel({
 
                 {/* 6. Batch Number */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Number *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Reference *</label>
                   <input
                     type="text"
                     required
@@ -1158,7 +1178,15 @@ export default function OriginStockPanel({
                   <select
                     required
                     value={receiveForm.packaging_unit_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, packaging_unit_id: e.target.value })}
+                    onChange={(e) => {
+                      const uid = e.target.value
+                      const u = packagingUnits.find((item) => item.id === uid)
+                      setReceiveForm({
+                        ...receiveForm,
+                        packaging_unit_id: uid,
+                        eggs_per_unit: u ? String(u.eggs_per_unit) : receiveForm.eggs_per_unit,
+                      })
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
                   >
                     <option value="">Select Packaging Unit...</option>
@@ -1170,9 +1198,9 @@ export default function OriginStockPanel({
                   </select>
                 </div>
 
-                {/* 8. Quantity */}
+                {/* 8. Carton / Unit Quantity */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Quantity *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Carton / Unit Quantity *</label>
                   <input
                     type="number"
                     required
@@ -1181,6 +1209,20 @@ export default function OriginStockPanel({
                     value={receiveForm.quantity}
                     onChange={(e) => setReceiveForm({ ...receiveForm, quantity: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+
+                {/* 8b. Eggs per Carton / Unit */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Eggs Per Carton / Unit *</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    placeholder="e.g. 360"
+                    value={receiveForm.eggs_per_unit}
+                    onChange={(e) => setReceiveForm({ ...receiveForm, eggs_per_unit: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
                   />
                 </div>
 
@@ -1423,10 +1465,106 @@ export default function OriginStockPanel({
             </div>
           </div>
 
+          {/* Raw Egg Stock — Batch-Wise Supplier Table */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Raw Egg Stock (Separated by Supplier, Country &amp; Batch)
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Tracks Original Purchased, Consumed in Production, Adjustments, and Eggs Remaining per individual shipment.
+                </p>
+              </div>
+              <span className="text-xs text-slate-500">
+                {balanceData.raw_batches?.length || 0} raw batch(es)
+              </span>
+            </div>
+            {!balanceData.raw_batches || balanceData.raw_batches.length === 0 ? (
+              <div className="p-8 text-center text-slate-500 text-xs">
+                No raw egg batches match the current filters.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                      <th className="px-4 py-3">Supplier</th>
+                      <th className="px-4 py-3">Country of Origin</th>
+                      <th className="px-4 py-3">Batch Reference</th>
+                      <th className="px-4 py-3 text-right">Original Purchased</th>
+                      <th className="px-4 py-3 text-right">Consumed in Production</th>
+                      <th className="px-4 py-3 text-right">Adjustments</th>
+                      <th className="px-4 py-3 text-right">Eggs Remaining</th>
+                      <th className="px-4 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {balanceData.raw_batches.map((rb) => (
+                      <tr key={rb.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{rb.supplier_name}</div>
+                          <div className="text-[11px] text-slate-400">{rb.warehouse_name} &middot; {rb.receipt_date}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="font-medium text-slate-800">{rb.country_name}</span>
+                          {rb.country_code && (
+                            <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                              {rb.country_code}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-mono font-bold text-slate-800">{rb.batch_reference}</div>
+                          <div className="text-[11px] text-slate-400">{rb.receipt_number}</div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-medium text-slate-700">
+                          <div>{Number(rb.received_eggs).toLocaleString()} eggs</div>
+                          <div className="text-[10px] text-slate-400">
+                            {rb.quantity} {rb.unit_label} &times; {rb.eggs_per_unit}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold text-blue-700">
+                          {Number(rb.consumed_eggs || 0).toLocaleString()} eggs
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold">
+                          <span className={rb.adjusted_eggs < 0 ? 'text-amber-700' : rb.adjusted_eggs > 0 ? 'text-blue-700' : 'text-slate-400'}>
+                            {rb.adjusted_eggs > 0 ? '+' : ''}
+                            {Number(rb.adjusted_eggs || 0).toLocaleString()}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className={`font-bold text-sm ${rb.remaining_eggs > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                            {Number(rb.remaining_eggs || 0).toLocaleString()} eggs
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {Math.floor(Number(rb.remaining_eggs || 0) / 30).toLocaleString()} trays
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {canReceiveStock && Number(rb.remaining_eggs || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onStartProductionFromBatch?.(rb)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-green-700 bg-green-50 hover:bg-green-100 border border-green-200 rounded-lg cursor-pointer"
+                            >
+                              <Factory size={12} />
+                              Produce
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900">
-                Origin Stock Balances (Independent from Sales Product Stock)
+                Origin Stock Balances (Rollup Summary)
               </h2>
               <span className="text-xs text-slate-500">
                 {balanceData.balances?.length || 0} balance group(s)
@@ -2875,6 +3013,23 @@ export default function OriginStockPanel({
                         {c.name} {!c.is_active ? '(Inactive)' : ''}
                       </option>
                     ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Link Existing Finance / AP Supplier (Optional)
+                </label>
+                <select
+                  value={supplierForm.linked_supplier}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, linked_supplier: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="">-- Keep Unlinked --</option>
+                  {apSuppliers.map((ap) => (
+                    <option key={ap.id} value={ap.id}>
+                      {ap.name} ({ap.supplier_code})
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -391,28 +391,72 @@ export default function SalesmanInventoryPage() {
           ) : (
             <div className="divide-y divide-slate-100">
               {balances.map((item) => (
-                <div key={item.product_id} className="p-5 hover:bg-slate-50/50 transition-colors flex items-center justify-between">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-base font-bold text-slate-800">{item.product_name}</h4>
-                      <span className="text-xs font-mono text-slate-400 px-2 py-0.5 bg-slate-100 rounded">
-                        {item.product_code}
-                      </span>
+                <div key={item.product_id} className="p-5 hover:bg-slate-50/50 transition-colors space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-base font-bold text-slate-800">{item.product_name}</h4>
+                        <span className="text-xs font-mono text-slate-400 px-2 py-0.5 bg-slate-100 rounded">
+                          {item.product_code}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1">
+                        {item.egg_type_display} • Grade: {item.size_display}
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-500 mt-1">
-                      {item.egg_type_display} • Grade: {item.size_display}
-                    </p>
+
+                    <div className="text-right">
+                      <div className="text-xl font-black text-slate-900">
+                        {item.balance_eggs.toLocaleString()}{' '}
+                        <span className="text-xs font-normal text-slate-500">Eggs</span>
+                      </div>
+                      <div className="text-xs text-green-700 font-semibold mt-0.5">
+                        {item.cartons} Cartons ({item.trays} Trays)
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="text-right">
-                    <div className="text-xl font-black text-slate-900">
-                      {item.balance_eggs.toLocaleString()}{' '}
-                      <span className="text-xs font-normal text-slate-500">Eggs</span>
+                  {item.batches?.length > 0 && (
+                    <div className="overflow-x-auto rounded-lg border border-slate-200/80">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-[10px] uppercase font-semibold text-slate-500">
+                          <tr>
+                            <th className="px-3 py-1.5">Production / Batch</th>
+                            <th className="px-3 py-1.5">Country</th>
+                            <th className="px-3 py-1.5">Source Supplier</th>
+                            <th className="px-3 py-1.5 text-right">Qty / Eggs</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {item.batches.map((b, idx) => {
+                            const epu = b.eggs_per_pack || item.eggs_per_pack || 1
+                            const packs = Math.floor((b.balance_eggs || 0) / epu)
+                            return (
+                              <tr key={b.batch_id || `legacy-${idx}`}>
+                                <td className="px-3 py-1.5 font-mono font-semibold text-slate-800">
+                                  {b.production_number || b.batch_number}
+                                  {b.is_legacy && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px]">
+                                      Legacy
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-1.5 text-slate-700">
+                                  {b.country_of_origin_name || (b.is_legacy ? 'Legacy Unassigned' : '—')}
+                                </td>
+                                <td className="px-3 py-1.5 text-slate-700">
+                                  {b.origin_supplier_name || (b.is_legacy ? 'Legacy Stock' : '—')}
+                                </td>
+                                <td className="px-3 py-1.5 text-right font-bold text-green-700">
+                                  {packs > 0 ? `${packs} pk ` : ''}({Number(b.balance_eggs || 0).toLocaleString()} eggs)
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
                     </div>
-                    <div className="text-xs text-green-700 font-semibold mt-0.5">
-                      {item.cartons} Cartons ({item.trays} Trays)
-                    </div>
-                  </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -466,7 +510,16 @@ export default function SalesmanInventoryPage() {
                           {m.movement_type_display}
                         </span>
                       </td>
-                      <td className="px-4 py-3 font-medium text-slate-800">{m.product_name}</td>
+                      <td className="px-4 py-3 font-medium text-slate-800">
+                        <div>{m.product_name}</div>
+                        {m.batch_number && (
+                          <div className="text-[11px] font-mono text-slate-400">
+                            {m.batch_number}
+                            {m.origin_supplier_name ? ` • ${m.origin_supplier_name}` : ''}
+                            {m.country_of_origin_name ? ` (${m.country_of_origin_name})` : ''}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-slate-500">
                         {m.source_location_name} → {m.destination_location_name}
                       </td>
@@ -558,18 +611,27 @@ export default function SalesmanInventoryPage() {
 
               {availableBatchesInSource.length > 0 && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch (Optional)</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Warehouse Production Batch {availableBatchesInSource.some((b) => !b.is_legacy) ? '*' : '(Legacy Optional)'}
+                  </label>
                   <select
+                    required={availableBatchesInSource.some((b) => !b.is_legacy)}
                     value={issueForm.batch_id}
                     onChange={(e) => setIssueForm({ ...issueForm, batch_id: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
                   >
-                    <option value="">Any Available Batch (Total Warehouse Product Balance)</option>
-                    {availableBatchesInSource.map((b) => (
-                      <option key={b.batch_id} value={b.batch_id}>
-                        {b.batch_number} — {b.balance_eggs.toLocaleString()} eggs ({b.cartons} cartons)
-                      </option>
-                    ))}
+                    <option value="">
+                      {availableBatchesInSource.some((b) => !b.is_legacy)
+                        ? 'Select Exact Production / Supplier Batch...'
+                        : 'Legacy Unbatched Pool'}
+                    </option>
+                    {availableBatchesInSource
+                      .filter((b) => b.batch_id)
+                      .map((b) => (
+                        <option key={b.batch_id} value={b.batch_id}>
+                          {b.production_number || b.batch_number} — {b.origin_supplier_name || 'Supplier'} ({b.country_of_origin_name || 'Origin'}) — {b.balance_eggs.toLocaleString()} eggs
+                        </option>
+                      ))}
                   </select>
                 </div>
               )}

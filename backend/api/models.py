@@ -367,6 +367,19 @@ class Product(models.Model):
         default=EggSize.MEDIUM,
     )
     brand = models.CharField(max_length=150, blank=True, default="")
+    default_packaging_unit = models.ForeignKey(
+        "PackagingUnit",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="default_for_products",
+        help_text=_("Default packaging unit for finished product production and sales"),
+    )
+    eggs_per_pack = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=_("Configured eggs per finished pack (e.g. 90 for 3 Tray, 360 for Carton)"),
+    )
     description = models.TextField(blank=True, default="")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -379,6 +392,23 @@ class Product(models.Model):
 
     def __str__(self):
         return f"{self.product_code} - {self.name}"
+
+    def clean(self):
+        super().clean()
+        if self.eggs_per_pack is not None and int(self.eggs_per_pack) <= 0:
+            raise ValidationError({"eggs_per_pack": _("Eggs per pack must be greater than zero.")})
+
+    @property
+    def resolved_eggs_per_pack(self) -> int:
+        """
+        Returns configured packaging capacity in eggs for this product,
+        preferring explicit `eggs_per_pack` over `default_packaging_unit.eggs_per_unit`.
+        """
+        if self.eggs_per_pack and int(self.eggs_per_pack) > 0:
+            return int(self.eggs_per_pack)
+        if self.default_packaging_unit_id and self.default_packaging_unit:
+            return int(self.default_packaging_unit.eggs_per_unit)
+        return 1
 
 
 class PackagingUnitType(models.TextChoices):
@@ -619,6 +649,43 @@ class StockBatch(models.Model):
         related_name="batches",
     )
     batch_number = models.CharField(max_length=100, db_index=True)
+    origin_supplier = models.ForeignKey(
+        "OriginSupplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_batches",
+        help_text=_("Source raw-egg supplier for supplier-wise traceability"),
+    )
+    country_of_origin = models.ForeignKey(
+        "CountryOfOrigin",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_batches",
+        help_text=_("Country of origin preserved from raw-egg receipt"),
+    )
+    source_receipt = models.ForeignKey(
+        "OriginStockReceipt",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="finished_stock_batches",
+        help_text=_("Exact raw-egg receipt batch consumed to produce this finished batch"),
+    )
+    production_batch = models.ForeignKey(
+        "ProductionBatch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="finished_stock_batches",
+        help_text=_("Production batch that created this finished warehouse batch"),
+    )
+    eggs_per_pack = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=_("Configured eggs per finished pack snapshot at production time"),
+    )
     received_date = models.DateField(default=timezone.localdate)
     expiry_date = models.DateField(null=True, blank=True)
     notes = models.TextField(blank=True, default="")
@@ -633,13 +700,32 @@ class StockBatch(models.Model):
     def __str__(self):
         return f"{self.product.name} - Batch {self.batch_number} ({self.warehouse.name})"
 
+    def clean(self):
+        super().clean()
+        if self.origin_supplier_id and self.country_of_origin_id:
+            if self.origin_supplier.country_id != self.country_of_origin_id:
+                raise ValidationError(
+                    {"origin_supplier": _("Selected supplier does not belong to the selected country of origin.")}
+                )
+        if self.source_receipt_id:
+            if self.origin_supplier_id and self.source_receipt.supplier_id != self.origin_supplier_id:
+                raise ValidationError(
+                    {"source_receipt": _("Source receipt supplier does not match batch origin supplier.")}
+                )
+            if self.country_of_origin_id and self.source_receipt.country_id != self.country_of_origin_id:
+                raise ValidationError(
+                    {"source_receipt": _("Source receipt country does not match batch country of origin.")}
+                )
+
 
 class MovementType(models.TextChoices):
     RECEIPT = "RECEIPT", _("Stock Receipt (Intake)")
+    PRODUCTION_OUTPUT = "PRODUCTION_OUTPUT", _("Production Output")
     TRANSFER = "TRANSFER", _("Transfer to Salesman")
     RETURN = "RETURN", _("Salesman Return to Warehouse")
     DAMAGE = "DAMAGE", _("Damaged / Breakage Removal")
     ADJUSTMENT = "ADJUSTMENT", _("Inventory Cycle Audit Adjustment")
+    REVERSAL = "REVERSAL", _("Movement Cancellation Reversal")
     SALE = "SALE", _("Sales Outbound")
 
 
@@ -713,6 +799,31 @@ class StockMovement(models.Model):
         help_text=_("Client idempotency key to prevent duplicate submissions"),
     )
     notes = models.TextField(blank=True, default="")
+    production_batch = models.ForeignKey(
+        "ProductionBatch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_movements",
+        help_text=_("Linked production batch for PRODUCTION_OUTPUT / reversal movements"),
+    )
+    is_reversed = models.BooleanField(default=False, db_index=True)
+    reversed_by_movement = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reverses_movements",
+    )
+    reversal_reason = models.TextField(blank=True, default="")
+    cancelled_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cancelled_stock_movements",
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(
         User,
         on_delete=models.PROTECT,
@@ -1399,6 +1510,23 @@ class InvoiceItem(models.Model):
         related_name="invoice_items",
     )
     country_of_origin_name = models.CharField(max_length=120, blank=True, default="")
+    stock_batch = models.ForeignKey(
+        StockBatch,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invoice_items",
+        help_text=_("Exact warehouse/van production batch sold on this line"),
+    )
+    production_batch_number = models.CharField(max_length=100, blank=True, default="")
+    source_supplier = models.ForeignKey(
+        "OriginSupplier",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invoice_items",
+    )
+    source_supplier_name = models.CharField(max_length=255, blank=True, default="")
     packaging_unit = models.ForeignKey(
         PackagingUnit,
         null=True,
@@ -2725,6 +2853,14 @@ class OriginSupplier(models.Model):
         on_delete=models.PROTECT,
         related_name="suppliers",
     )
+    linked_supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="linked_origin_suppliers",
+        help_text=_("Optional link to an existing procurement/AP Supplier record"),
+    )
     supplier_code = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
     name = models.CharField(max_length=255, db_index=True)
     contact_person = models.CharField(max_length=255, blank=True, default="")
@@ -3041,6 +3177,8 @@ class OriginStockReceipt(models.Model):
     egg_grade = models.ForeignKey(
         OriginEggGrade,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="stock_receipts",
     )
     packaging_unit = models.ForeignKey(
@@ -3128,16 +3266,39 @@ class OriginStockReceipt(models.Model):
         ordering = ["-receipt_date", "-created_at"]
         verbose_name = _("Origin Stock Receipt")
         verbose_name_plural = _("Origin Stock Receipts")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["supplier", "batch_reference"],
+                condition=models.Q(is_reversed=False),
+                name="uniq_active_origin_receipt_supplier_batch",
+            ),
+        ]
 
     def __str__(self):
+        grade_name = self.egg_grade.name if self.egg_grade_id else "Raw Bulk"
         return (
             f"{self.receipt_number} | {self.country.name} / {self.supplier.name} / "
-            f"{self.egg_grade.name}: {self.current_eggs} eggs"
+            f"{grade_name}: {self.remaining_eggs} eggs"
         )
 
     @property
     def current_eggs(self) -> int:
         return max(0, int(self.base_quantity) + int(self.adjusted_eggs))
+
+    @property
+    def consumed_eggs(self) -> int:
+        """Total raw eggs consumed across non-reversed production batches."""
+        val = self.production_consumptions.filter(is_reversed=False).aggregate(
+            total=models.Sum("eggs_consumed")
+        )["total"]
+        return int(val or 0)
+
+    @property
+    def remaining_eggs(self) -> int:
+        """Remaining raw eggs available for production (never negative)."""
+        if self.is_reversed:
+            return 0
+        return max(0, int(self.base_quantity) + int(self.adjusted_eggs) - self.consumed_eggs)
 
     def clean(self):
         self.batch_reference = _normalize_name(self.batch_reference)
@@ -3235,6 +3396,175 @@ class OriginStockAdjustment(models.Model):
             f"[{self.adjustment_type}] {self.receipt.receipt_number}: "
             f"{self.previous_quantity} -> {self.new_quantity} eggs ({self.delta_quantity:+d})"
         )
+
+
+# ===========================================================================
+# Stage 1: Connected Inventory Production & Raw-to-Finished Traceability
+# ===========================================================================
+class ProductionStatus(models.TextChoices):
+    COMPLETED = "COMPLETED", _("Completed")
+    REVERSED = "REVERSED", _("Reversed")
+
+
+class ProductionBatch(models.Model):
+    """
+    Production / packing run converting raw supplier egg batches into
+    traceable finished catalogue products in warehouse inventory.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    production_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="production_batches",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="production_batches",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="production_batches",
+    )
+    quantity_produced = models.PositiveIntegerField(
+        help_text=_("Finished product quantity produced in packs/units"),
+    )
+    eggs_per_pack = models.PositiveIntegerField(
+        help_text=_("Configured eggs per finished pack used to calculate required raw eggs"),
+    )
+    total_eggs_required = models.PositiveIntegerField(
+        help_text=_("Total raw eggs required and consumed (quantity_produced * eggs_per_pack)"),
+    )
+    production_date = models.DateField(default=timezone.localdate, db_index=True)
+    expiry_date = models.DateField(null=True, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=ProductionStatus.choices,
+        default=ProductionStatus.COMPLETED,
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=_("Client idempotency key to prevent duplicate production runs"),
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_production_batches",
+    )
+    reversed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reversed_production_batches",
+    )
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversal_reason = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-production_date", "-created_at"]
+        verbose_name = _("Production Batch")
+        verbose_name_plural = _("Production Batches")
+
+    def __str__(self):
+        return f"{self.production_number or 'PRD-NEW'} - {self.product.name} ({self.quantity_produced} x {self.eggs_per_pack} eggs)"
+
+    def clean(self):
+        super().clean()
+        if self.quantity_produced is None or int(self.quantity_produced) <= 0:
+            raise ValidationError({"quantity_produced": _("Production quantity must be greater than zero.")})
+        if self.eggs_per_pack is None or int(self.eggs_per_pack) <= 0:
+            raise ValidationError({"eggs_per_pack": _("Eggs per pack must be greater than zero.")})
+        expected_total = int(self.quantity_produced) * int(self.eggs_per_pack)
+        if self.total_eggs_required is None or int(self.total_eggs_required) != expected_total:
+            raise ValidationError(
+                {"total_eggs_required": _(f"Total eggs required must equal {expected_total}.")}
+            )
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.production_number:
+            prefix = f"PRD-{self.production_date.strftime('%Y%m%d')}-"
+            existing_nums = []
+            for code in ProductionBatch.objects.filter(production_number__startswith=prefix).values_list(
+                "production_number", flat=True
+            ):
+                tail = code[len(prefix):]
+                if tail.isdigit():
+                    existing_nums.append(int(tail))
+            next_num = (max(existing_nums) + 1) if existing_nums else 1
+            self.production_number = f"{prefix}{next_num:04d}"
+        super().save(*args, **kwargs)
+
+
+class ProductionConsumption(models.Model):
+    """
+    Links a ProductionBatch to the exact raw-egg supplier batch(es) consumed,
+    preserving each supplier and country of origin separately.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    production_batch = models.ForeignKey(
+        ProductionBatch,
+        on_delete=models.CASCADE,
+        related_name="consumptions",
+    )
+    source_receipt = models.ForeignKey(
+        OriginStockReceipt,
+        on_delete=models.PROTECT,
+        related_name="production_consumptions",
+    )
+    country_of_origin = models.ForeignKey(
+        CountryOfOrigin,
+        on_delete=models.PROTECT,
+        related_name="production_consumptions",
+    )
+    origin_supplier = models.ForeignKey(
+        OriginSupplier,
+        on_delete=models.PROTECT,
+        related_name="production_consumptions",
+    )
+    raw_batch_reference = models.CharField(max_length=120, db_index=True)
+    eggs_consumed = models.PositiveIntegerField(
+        help_text=_("Exact number of raw eggs consumed from this supplier batch"),
+    )
+    is_reversed = models.BooleanField(default=False, db_index=True)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        unique_together = ("production_batch", "source_receipt")
+        verbose_name = _("Production Consumption")
+        verbose_name_plural = _("Production Consumptions")
+
+    def __str__(self):
+        return (
+            f"{self.production_batch.production_number} <- "
+            f"{self.origin_supplier.name} [{self.raw_batch_reference}]: {self.eggs_consumed} eggs"
+        )
+
+    def clean(self):
+        super().clean()
+        if self.eggs_consumed is None or int(self.eggs_consumed) <= 0:
+            raise ValidationError({"eggs_consumed": _("Eggs consumed must be greater than zero.")})
+        if self.source_receipt_id:
+            if self.origin_supplier_id and self.source_receipt.supplier_id != self.origin_supplier_id:
+                raise ValidationError({"origin_supplier": _("Supplier must match source receipt supplier.")})
+            if self.country_of_origin_id and self.source_receipt.country_id != self.country_of_origin_id:
+                raise ValidationError({"country_of_origin": _("Country must match source receipt country.")})
 
 
 

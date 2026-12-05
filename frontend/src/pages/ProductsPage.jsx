@@ -70,6 +70,8 @@ export default function ProductsPage() {
     egg_type: 'WHITE',
     size: 'MEDIUM',
     brand: '',
+    default_packaging_unit: '',
+    eggs_per_pack: '',
     description: '',
     is_active: true,
   })
@@ -136,6 +138,8 @@ export default function ProductsPage() {
       egg_type: 'WHITE',
       size: 'MEDIUM',
       brand: 'Al Jazira',
+      default_packaging_unit: '',
+      eggs_per_pack: '',
       description: '',
       is_active: true,
     })
@@ -154,6 +158,8 @@ export default function ProductsPage() {
       egg_type: prod.egg_type,
       size: prod.size,
       brand: prod.brand || '',
+      default_packaging_unit: prod.default_packaging_unit || '',
+      eggs_per_pack: prod.eggs_per_pack ? String(prod.eggs_per_pack) : '',
       description: prod.description || '',
       is_active: prod.is_active,
     })
@@ -171,6 +177,8 @@ export default function ProductsPage() {
     try {
       const payload = { ...productForm }
       if (!payload.product_code) delete payload.product_code
+      payload.default_packaging_unit = payload.default_packaging_unit || null
+      payload.eggs_per_pack = payload.eggs_per_pack ? parseInt(payload.eggs_per_pack, 10) : null
 
       if (isEditingProduct) {
         await productApi.updateProduct(productForm.id, payload)
@@ -393,6 +401,7 @@ export default function ProductsPage() {
                   <th className="px-5 py-3">Code & Product</th>
                   <th className="px-5 py-3">Type & Size</th>
                   <th className="px-5 py-3">Brand</th>
+                  <th className="px-5 py-3">Pack Capacity</th>
                   <th className="px-5 py-3">Pricing Matrix (AED)</th>
                   <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Actions</th>
@@ -411,6 +420,16 @@ export default function ProductsPage() {
                     </td>
                     <td className="px-5 py-3.5 text-xs text-slate-700">
                       {p.brand || <span className="text-slate-400">—</span>}
+                    </td>
+                    <td className="px-5 py-3.5 text-xs">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
+                        {p.resolved_eggs_per_pack || p.eggs_per_pack || 1} eggs/pack
+                      </span>
+                      {p.default_packaging_unit_name && (
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Unit: {p.default_packaging_unit_name}
+                        </div>
+                      )}
                     </td>
                     <td className="px-5 py-3.5 text-xs">
                       {p.prices && p.prices.length > 0 ? (
@@ -574,6 +593,52 @@ export default function ProductsPage() {
                   placeholder="e.g. Al Jazira, Al Jazira Gold"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Default Packaging Unit
+                  </label>
+                  <select
+                    value={productForm.default_packaging_unit}
+                    onChange={(e) => {
+                      const unitId = e.target.value
+                      const selectedUnit = packagingUnits.find((u) => u.id === unitId)
+                      setProductForm({
+                        ...productForm,
+                        default_packaging_unit: unitId,
+                        eggs_per_pack:
+                          productForm.eggs_per_pack || (selectedUnit ? String(selectedUnit.eggs_per_unit) : ''),
+                      })
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  >
+                    <option value="">-- Select Default Unit --</option>
+                    {packagingUnits.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name_display || u.name} ({u.eggs_per_unit} eggs)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Eggs Per Pack (Production Capacity)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={productForm.eggs_per_pack}
+                    onChange={(e) => setProductForm({ ...productForm, eggs_per_pack: e.target.value })}
+                    placeholder="e.g. 90 for 3-Tray, 360 for Carton"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+                <p className="sm:col-span-2 text-[11px] text-slate-500">
+                  Determines raw eggs required per unit produced (e.g., Chicken 3 Tray = 90 eggs, 1 Carton = 360 eggs).
+                </p>
               </div>
 
               <div>
@@ -848,9 +913,18 @@ export default function ProductsPage() {
                   </div>
                 </div>
 
-                <div>
-                  <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Brand</p>
-                  <p className="text-sm font-medium text-slate-800">{viewingProduct.brand || 'Unbranded'}</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Brand</p>
+                    <p className="text-sm font-medium text-slate-800">{viewingProduct.brand || 'Unbranded'}</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Pack Capacity</p>
+                    <p className="text-sm font-semibold text-blue-700">
+                      {viewingProduct.resolved_eggs_per_pack || viewingProduct.eggs_per_pack || 1} eggs / pack
+                      {viewingProduct.default_packaging_unit_name ? ` (${viewingProduct.default_packaging_unit_name})` : ''}
+                    </p>
+                  </div>
                 </div>
 
                 <div>

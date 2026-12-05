@@ -59,6 +59,7 @@ from .models import (
     PaymentStatus,
     Product,
     ProductPrice,
+    ProductionBatch,
     PurchaseOrder,
     PurchaseOrderItem,
     PurchaseOrderStatus,
@@ -169,6 +170,9 @@ from .serializers import (
     PaymentSerializer,
     ProductPriceSerializer,
     ProductSerializer,
+    ProductionBatchSerializer,
+    ProductionCreateInputSerializer,
+    ProductionReverseInputSerializer,
     PurchaseOrderCancelInputSerializer,
     PurchaseOrderCreateInputSerializer,
     PurchaseOrderItemSerializer,
@@ -181,6 +185,7 @@ from .serializers import (
     StockAdjustmentInputSerializer,
     StockBatchSerializer,
     StockLocationSerializer,
+    StockMovementReverseInputSerializer,
     StockMovementSerializer,
     StockReceiveInputSerializer,
     StockReturnCreateInputSerializer,
@@ -254,10 +259,21 @@ from .inventory_service import (
     create_return_request,
     get_available_stock,
     get_location_balance,
+    get_location_batch_breakdown,
     get_transfer_balance_snapshot,
     receive_stock,
     record_damage,
+    reverse_stock_movement,
+    transfer_batch_allocations_to_salesman,
     transfer_to_salesman,
+)
+from .production_service import (
+    create_production_batch,
+    reverse_production_batch,
+)
+from .inventory_report_service import (
+    export_inventory_report_csv,
+    get_connected_inventory_reports,
 )
 from .origin_service import (
     edit_origin_shipment,
@@ -707,9 +723,14 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
         qs = StockMovement.objects.select_related(
             "product",
             "batch",
+            "batch__origin_supplier",
+            "batch__country_of_origin",
+            "batch__source_receipt",
             "source_location",
             "destination_location",
             "packaging_unit",
+            "production_batch",
+            "cancelled_by",
             "created_by",
         ).all()
 
@@ -766,6 +787,18 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
 
         return qs.order_by("-created_at")
 
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsAdjustmentAdmin])
+    def reverse(self, request, pk=None):
+        movement = self.get_object()
+        serializer = StockMovementReverseInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rev = reverse_stock_movement(
+            movement=movement,
+            reason=serializer.validated_data["reason"],
+            reversed_by=request.user,
+        )
+        return Response(StockMovementSerializer(rev).data, status=status.HTTP_201_CREATED)
+
 
 class StockReturnRequestViewSet(viewsets.ModelViewSet):
     """
@@ -797,6 +830,18 @@ class StockReturnRequestViewSet(viewsets.ModelViewSet):
             qs = qs.filter(status=status_param)
 
         return qs.order_by("-created_at")
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsAdjustmentAdmin])
+    def reverse(self, request, pk=None):
+        movement = self.get_object()
+        serializer = StockMovementReverseInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rev = reverse_stock_movement(
+            movement=movement,
+            reason=serializer.validated_data["reason"],
+            reversed_by=request.user,
+        )
+        return Response(StockMovementSerializer(rev).data, status=status.HTTP_201_CREATED)
 
     def create(self, request, *args, **kwargs):
         input_serializer = StockReturnCreateInputSerializer(data=request.data)
@@ -890,6 +935,18 @@ class DamageRecordViewSet(viewsets.ModelViewSet):
 
         return qs.order_by("-created_at")
 
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsAdjustmentAdmin])
+    def reverse(self, request, pk=None):
+        movement = self.get_object()
+        serializer = StockMovementReverseInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rev = reverse_stock_movement(
+            movement=movement,
+            reason=serializer.validated_data["reason"],
+            reversed_by=request.user,
+        )
+        return Response(StockMovementSerializer(rev).data, status=status.HTTP_201_CREATED)
+
     def create(self, request, *args, **kwargs):
         input_serializer = DamageRecordInputSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
@@ -977,6 +1034,7 @@ class StockReceiveView(APIView):
             reference_number=data.get("reference_number", ""),
             notes=data.get("notes", ""),
             created_by=request.user,
+            idempotency_key=data.get("idempotency_key"),
         )
 
         return Response(StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
@@ -986,6 +1044,7 @@ class StockTransferView(APIView):
     """
     POST /api/v1/inventory/issue/
     Issues/transfers stock from warehouse to salesman mobile van.
+    Supports single-line or multi-line `items` batch allocation.
     Allowed roles: OWNER, MANAGER, WAREHOUSE.
     """
 
@@ -999,6 +1058,29 @@ class StockTransferView(APIView):
         try:
             salesman_user = User.objects.get(id=data["salesman_id"], role=UserRole.SALESMAN)
             warehouse = Warehouse.objects.get(id=data["warehouse_id"])
+        except (User.DoesNotExist, Warehouse.DoesNotExist) as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if data.get("items"):
+            movements = transfer_batch_allocations_to_salesman(
+                salesman_user=salesman_user,
+                warehouse=warehouse,
+                items=data["items"],
+                reference_number=data.get("reference_number", ""),
+                notes=data.get("notes", ""),
+                created_by=request.user,
+                transfer_date=data.get("transfer_date"),
+                idempotency_key=data.get("idempotency_key"),
+            )
+            return Response(
+                {
+                    "count": len(movements),
+                    "movements": StockMovementSerializer(movements, many=True).data,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
+        try:
             product = Product.objects.get(id=data["product_id"])
             batch = StockBatch.objects.get(id=data["batch_id"]) if data.get("batch_id") else None
             packaging_unit = (
@@ -1006,7 +1088,7 @@ class StockTransferView(APIView):
                 if data.get("packaging_unit_id")
                 else None
             )
-        except (User.DoesNotExist, Warehouse.DoesNotExist, Product.DoesNotExist, StockBatch.DoesNotExist, PackagingUnit.DoesNotExist) as e:
+        except (Product.DoesNotExist, StockBatch.DoesNotExist, PackagingUnit.DoesNotExist) as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         movement = transfer_to_salesman(
@@ -1101,25 +1183,10 @@ class WarehouseStockBalanceView(APIView):
         for wh in warehouses:
             wh_loc = StockLocation.get_warehouse_location(wh)
             for prod in products:
-                # Total balance for product at this warehouse
-                total_base = get_location_balance(wh_loc, product=prod)
+                # Reconciled total + batch breakdown for product at this warehouse
+                breakdown = get_location_batch_breakdown(wh_loc, product=prod)
+                total_base = breakdown["total_eggs"]
                 if total_base > 0 or not warehouse_id:
-                    # Collect batch breakdowns
-                    batches = StockBatch.objects.filter(warehouse=wh, product=prod)
-                    batch_breakdowns = []
-                    for b in batches:
-                        b_bal = get_location_balance(wh_loc, product=prod, batch=b)
-                        if b_bal > 0:
-                            batch_breakdowns.append({
-                                "batch_id": str(b.id),
-                                "batch_number": b.batch_number,
-                                "received_date": b.received_date,
-                                "expiry_date": b.expiry_date,
-                                "balance_eggs": b_bal,
-                                "trays": b_bal // 30,
-                                "cartons": b_bal // 360,
-                            })
-
                     results.append({
                         "warehouse_id": str(wh.id),
                         "warehouse_name": wh.name,
@@ -1130,10 +1197,12 @@ class WarehouseStockBalanceView(APIView):
                         "egg_type_display": prod.get_egg_type_display(),
                         "size": prod.size,
                         "size_display": prod.get_size_display(),
+                        "eggs_per_pack": prod.resolved_eggs_per_pack,
                         "balance_eggs": total_base,
                         "trays": total_base // 30,
                         "cartons": total_base // 360,
-                        "batches": batch_breakdowns,
+                        "legacy_unbatched_eggs": breakdown["legacy_unbatched_eggs"],
+                        "batches": breakdown["batches"],
                     })
 
         return Response(results, status=status.HTTP_200_OK)
@@ -1170,7 +1239,8 @@ class SalesmanStockBalanceView(APIView):
         for salesman in target_salesmen:
             salesman_loc = StockLocation.get_salesman_location(salesman)
             for prod in products:
-                bal = get_location_balance(salesman_loc, product=prod)
+                breakdown = get_location_batch_breakdown(salesman_loc, product=prod)
+                bal = breakdown["total_eggs"]
                 if bal > 0 or salesman_id:
                     results.append({
                         "salesman_id": salesman.id,
@@ -1183,9 +1253,12 @@ class SalesmanStockBalanceView(APIView):
                         "egg_type_display": prod.get_egg_type_display(),
                         "size": prod.size,
                         "size_display": prod.get_size_display(),
+                        "eggs_per_pack": prod.resolved_eggs_per_pack,
                         "balance_eggs": bal,
                         "trays": bal // 30,
                         "cartons": bal // 360,
+                        "legacy_unbatched_eggs": breakdown["legacy_unbatched_eggs"],
+                        "batches": breakdown["batches"],
                     })
 
         return Response(results, status=status.HTTP_200_OK)
@@ -2913,7 +2986,7 @@ class OriginSupplierViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
             return OriginSupplier.objects.none()
 
-        qs = OriginSupplier.objects.select_related("country").annotate(
+        qs = OriginSupplier.objects.select_related("country", "linked_supplier").annotate(
             receipt_count=Coalesce(
                 Subquery(
                     OriginStockReceipt.objects.filter(supplier=OuterRef("pk"))
@@ -3379,7 +3452,11 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
             warehouse = Warehouse.objects.get(id=data["warehouse_id"])
             country = CountryOfOrigin.objects.get(id=data["country_id"])
             supplier = OriginSupplier.objects.select_related("country").get(id=data["supplier_id"])
-            egg_grade = OriginEggGrade.objects.get(id=data["egg_grade_id"])
+            egg_grade = (
+                OriginEggGrade.objects.get(id=data["egg_grade_id"])
+                if data.get("egg_grade_id")
+                else None
+            )
             packaging_unit = (
                 OriginPackagingUnit.objects.get(id=data["packaging_unit_id"])
                 if data.get("packaging_unit_id")
@@ -3396,10 +3473,12 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
         except OriginPackagingUnit.DoesNotExist:
             return Response({"packaging_unit_id": "Selected packaging unit not found."}, status=status.HTTP_400_BAD_REQUEST)
 
-        brand_product = resolve_brand_product(
-            brand_product_id=data.get("brand_product_id"),
-            product_id=data.get("product_id"),
-        )
+        brand_product = None
+        if data.get("brand_product_id") or data.get("product_id"):
+            brand_product = resolve_brand_product(
+                brand_product_id=data.get("brand_product_id"),
+                product_id=data.get("product_id"),
+            )
 
         receipt = receive_origin_stock(
             warehouse=warehouse,
@@ -3409,7 +3488,7 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
             egg_grade=egg_grade,
             packaging_unit=packaging_unit,
             quantity=data["quantity"],
-            unit_label=data.get("unit_label", "EGGS"),
+            unit_label=data.get("unit_label", "CARTON"),
             eggs_per_unit=data.get("eggs_per_unit", 1),
             receipt_date=data.get("receipt_date"),
             expiry_date=data.get("expiry_date"),
@@ -3443,10 +3522,14 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
                 if "supplier_id" in data
                 else None
             )
-            egg_grade = OriginEggGrade.objects.get(id=data["egg_grade_id"]) if "egg_grade_id" in data else None
+            egg_grade = (
+                OriginEggGrade.objects.get(id=data["egg_grade_id"])
+                if data.get("egg_grade_id")
+                else None
+            )
             packaging_unit = (
                 OriginPackagingUnit.objects.get(id=data["packaging_unit_id"])
-                if "packaging_unit_id" in data
+                if data.get("packaging_unit_id")
                 else None
             )
         except Warehouse.DoesNotExist:
@@ -3461,7 +3544,7 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
             return Response({"packaging_unit_id": "Selected packaging unit not found."}, status=status.HTTP_400_BAD_REQUEST)
 
         brand_product = None
-        if "brand_product_id" in data or "product_id" in data:
+        if data.get("brand_product_id") or data.get("product_id"):
             brand_product = resolve_brand_product(
                 brand_product_id=data.get("brand_product_id"),
                 product_id=data.get("product_id"),
@@ -3538,6 +3621,18 @@ class OriginStockAdjustmentViewSet(viewsets.ReadOnlyModelViewSet):
 
         return qs.order_by("-created_at")
 
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsAdjustmentAdmin])
+    def reverse(self, request, pk=None):
+        movement = self.get_object()
+        serializer = StockMovementReverseInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rev = reverse_stock_movement(
+            movement=movement,
+            reason=serializer.validated_data["reason"],
+            reversed_by=request.user,
+        )
+        return Response(StockMovementSerializer(rev).data, status=status.HTTP_201_CREATED)
+
 
 class OriginStockBalanceView(APIView):
     """
@@ -3575,6 +3670,134 @@ class OriginStockBalanceView(APIView):
             expiry_to=expiry_to,
             include_inactive=include_inactive,
         )
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class ProductionBatchViewSet(viewsets.ModelViewSet):
+    """
+    Production runs converting raw supplier egg batches into traceable finished products.
+      - List / Retrieve: OWNER, MANAGER, WAREHOUSE, ACCOUNTANT
+      - Create: OWNER, MANAGER, WAREHOUSE
+      - Reverse: OWNER, MANAGER only
+    """
+
+    serializer_class = ProductionBatchSerializer
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_permissions(self):
+        if self.action == "create":
+            return [IsAuthenticated(), IsStockReceivingAllowed()]
+        if self.action == "reverse":
+            return [IsAuthenticated(), IsAdjustmentAdmin()]
+        return [IsAuthenticated(), IsWarehouseStockViewAllowed()]
+
+    def get_queryset(self):
+        qs = (
+            ProductionBatch.objects.select_related(
+                "warehouse", "product", "packaging_unit", "created_by", "reversed_by"
+            )
+            .prefetch_related(
+                "consumptions__source_receipt",
+                "consumptions__country_of_origin",
+                "consumptions__origin_supplier",
+                "finished_stock_batches__origin_supplier",
+                "finished_stock_batches__country_of_origin",
+                "finished_stock_batches__source_receipt",
+            )
+            .all()
+        )
+        warehouse_id = self.request.query_params.get("warehouse_id")
+        if warehouse_id:
+            qs = qs.filter(warehouse_id=warehouse_id)
+        product_id = self.request.query_params.get("product_id")
+        if product_id:
+            qs = qs.filter(product_id=product_id)
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(production_number__icontains=search)
+                | models.Q(product__name__icontains=search)
+                | models.Q(consumptions__raw_batch_reference__icontains=search)
+                | models.Q(consumptions__origin_supplier__name__icontains=search)
+            ).distinct()
+        return qs.order_by("-production_date", "-created_at")
+
+    def create(self, request, *args, **kwargs):
+        input_ser = ProductionCreateInputSerializer(data=request.data)
+        input_ser.is_valid(raise_exception=True)
+        data = input_ser.validated_data
+
+        try:
+            warehouse = Warehouse.objects.get(id=data["warehouse_id"])
+            product = Product.objects.get(id=data["product_id"])
+            packaging_unit = (
+                PackagingUnit.objects.get(id=data["packaging_unit_id"])
+                if data.get("packaging_unit_id")
+                else None
+            )
+        except (Warehouse.DoesNotExist, Product.DoesNotExist, PackagingUnit.DoesNotExist) as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        pb = create_production_batch(
+            warehouse=warehouse,
+            product=product,
+            quantity_produced=data["quantity_produced"],
+            allocations=data["allocations"],
+            packaging_unit=packaging_unit,
+            eggs_per_pack=data.get("eggs_per_pack"),
+            production_date=data.get("production_date"),
+            expiry_date=data.get("expiry_date"),
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+            created_by=request.user,
+        )
+        refreshed = self.get_queryset().get(pk=pb.pk)
+        return Response(ProductionBatchSerializer(refreshed).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        pb = self.get_object()
+        rev_ser = ProductionReverseInputSerializer(data=request.data)
+        rev_ser.is_valid(raise_exception=True)
+        updated = reverse_production_batch(
+            production_batch=pb,
+            reason=rev_ser.validated_data["reason"],
+            reversed_by=request.user,
+        )
+        refreshed = self.get_queryset().get(pk=updated.pk)
+        return Response(ProductionBatchSerializer(refreshed).data, status=status.HTTP_200_OK)
+
+
+class ConnectedInventoryReportsView(APIView):
+    """
+    GET /api/v1/inventory/reports/
+    Returns all 8 connected inventory reports (JSON) or CSV export (?export=csv&report_type=...).
+    """
+
+    permission_classes = [IsAuthenticated, IsWarehouseStockViewAllowed]
+
+    def get(self, request):
+        data = get_connected_inventory_reports(
+            warehouse_id=request.query_params.get("warehouse_id") or None,
+            country_id=request.query_params.get("country_id") or None,
+            supplier_id=request.query_params.get("supplier_id") or None,
+            product_id=request.query_params.get("product_id") or None,
+            salesman_id=request.query_params.get("salesman_id") or None,
+            batch_query=request.query_params.get("batch") or None,
+            date_from=request.query_params.get("date_from") or None,
+            date_to=request.query_params.get("date_to") or None,
+        )
+
+        if request.query_params.get("export", "").lower() == "csv":
+            report_type = request.query_params.get("report_type", "batch-history")
+            csv_content = export_inventory_report_csv(report_type, data)
+            resp = HttpResponse(csv_content, content_type="text/csv")
+            resp["Content-Disposition"] = f'attachment; filename="inventory_{report_type}.csv"'
+            return resp
+
         return Response(data, status=status.HTTP_200_OK)
 
 

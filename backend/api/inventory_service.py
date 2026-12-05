@@ -81,12 +81,154 @@ def get_location_balance(location: StockLocation, product: Product | None = None
     return result["balance"] or 0
 
 
+def get_location_batch_breakdown(location: StockLocation, product: Product) -> dict:
+    """
+    Computes reconciled per-batch and legacy unbatched balances at a StockLocation
+    for a given Product, ensuring:
+      - Historical unbatched deductions (batch=None) offset legacy non-production batches
+        first so batch balances never overstate actual physical stock at the location.
+      - Positive legacy unbatched balances (e.g. pre-migration van inventory) are preserved
+        under `legacy_unbatched_eggs` without mutating historical StockMovement rows.
+      - Sum(batch balances) + legacy_unbatched_eggs == max(0, total_eggs).
+    """
+    total_eggs = get_location_balance(location, product=product)
+    if total_eggs <= 0:
+        return {
+            "total_eggs": total_eggs,
+            "batches": [],
+            "batch_map": {},
+            "legacy_unbatched_eggs": 0,
+        }
+
+    rows = (
+        StockMovement.objects.filter(
+            Q(destination_location=location) | Q(source_location=location),
+            product=product,
+        )
+        .values("batch_id")
+        .annotate(
+            net_eggs=Coalesce(
+                Sum(
+                    Case(
+                        When(destination_location=location, then=F("base_quantity")),
+                        When(source_location=location, then=-F("base_quantity")),
+                        default=Value(0),
+                        output_field=models.IntegerField(),
+                    )
+                ),
+                Value(0),
+            )
+        )
+    )
+
+    unbatched_net = 0
+    raw_batch_map = {}
+    for row in rows:
+        b_id = row["batch_id"]
+        net = int(row["net_eggs"] or 0)
+        if b_id is None:
+            unbatched_net += net
+        else:
+            raw_batch_map[b_id] = net
+
+    deficit = max(0, -unbatched_net)
+    for val in raw_batch_map.values():
+        if val < 0:
+            deficit += abs(val)
+
+    batch_objs = {}
+    if raw_batch_map:
+        for b in (
+            StockBatch.objects.filter(id__in=raw_batch_map.keys())
+            .select_related(
+                "origin_supplier",
+                "country_of_origin",
+                "source_receipt",
+                "production_batch",
+            )
+            .order_by("received_date", "created_at", "id")
+        ):
+            batch_objs[b.id] = b
+
+    legacy_batches = []
+    production_batches = []
+    for b_id, b in batch_objs.items():
+        net = raw_batch_map.get(b_id, 0)
+        if net <= 0:
+            continue
+        if b.production_batch_id is None:
+            legacy_batches.append([b, net])
+        else:
+            production_batches.append([b, net])
+
+    # Offset legacy unbatched deductions against legacy non-production batches first
+    for entry in legacy_batches:
+        if deficit <= 0:
+            break
+        deduct = min(entry[1], deficit)
+        entry[1] -= deduct
+        deficit -= deduct
+
+    for entry in production_batches:
+        if deficit <= 0:
+            break
+        deduct = min(entry[1], deficit)
+        entry[1] -= deduct
+        deficit -= deduct
+
+    reconciled_batches = []
+    batch_map = {}
+    allocated_sum = 0
+    for b, bal in legacy_batches + production_batches:
+        if bal <= 0:
+            continue
+        # Ensure cumulative batch sum never exceeds total_eggs
+        if allocated_sum + bal > total_eggs:
+            bal = max(0, total_eggs - allocated_sum)
+        if bal <= 0:
+            continue
+        allocated_sum += bal
+        batch_map[b.id] = bal
+        reconciled_batches.append({
+            "batch_id": str(b.id),
+            "batch_number": b.batch_number,
+            "received_date": b.received_date,
+            "expiry_date": b.expiry_date,
+            "origin_supplier_id": str(b.origin_supplier_id) if b.origin_supplier_id else None,
+            "origin_supplier_name": b.origin_supplier.name if b.origin_supplier else "",
+            "country_of_origin_id": str(b.country_of_origin_id) if b.country_of_origin_id else None,
+            "country_of_origin_name": b.country_of_origin.name if b.country_of_origin else "",
+            "source_receipt_id": str(b.source_receipt_id) if b.source_receipt_id else None,
+            "source_receipt_number": b.source_receipt.receipt_number if b.source_receipt else "",
+            "raw_batch_reference": b.source_receipt.batch_reference if b.source_receipt else "",
+            "production_batch_id": str(b.production_batch_id) if b.production_batch_id else None,
+            "production_number": b.production_batch.production_number if b.production_batch else "",
+            "eggs_per_pack": b.eggs_per_pack,
+            "is_legacy": b.production_batch_id is None,
+            "balance_eggs": bal,
+            "trays": bal // 30,
+            "cartons": bal // 360,
+        })
+
+    legacy_unbatched_eggs = max(0, total_eggs - allocated_sum)
+    return {
+        "total_eggs": total_eggs,
+        "batches": reconciled_batches,
+        "batch_map": batch_map,
+        "legacy_unbatched_eggs": legacy_unbatched_eggs,
+    }
+
+
 def get_available_stock(location: StockLocation, product: Product, batch: StockBatch | None = None) -> int:
     """
-    Returns available egg count at a location.
-    Convenience alias for get_location_balance.
+    Returns available egg count at a location (or specific batch at that location).
+    Uses reconciled batch breakdown when `batch` is provided so legacy unbatched
+    deductions never overstate available batch stock.
     """
-    return get_location_balance(location, product=product, batch=batch)
+    if batch is None:
+        return get_location_balance(location, product=product)
+    breakdown = get_location_batch_breakdown(location, product=product)
+    return breakdown["batch_map"].get(batch.id, 0)
 
 
 def receive_stock(
@@ -100,18 +242,25 @@ def receive_stock(
     reference_number: str = "",
     notes: str = "",
     created_by: User = None,
+    idempotency_key: str | None = None,
 ) -> StockMovement:
     """
-    Records stock receipt from supplier into warehouse depot.
-    Atomically creates batch record and ledger movement.
+    Records stock receipt from supplier/opening into warehouse depot.
+    Atomically creates batch record and ledger movement with optional idempotency protection.
     """
     if not batch_number or not batch_number.strip():
         raise ValidationError({"batch_number": "Batch number is required for egg intake traceability."})
 
     base_quantity = calculate_base_quantity(quantity, packaging_unit)
     received_date = received_date or timezone.localdate()
+    clean_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
 
     with transaction.atomic():
+        if clean_key:
+            existing = StockMovement.objects.filter(idempotency_key=clean_key).first()
+            if existing:
+                return existing
+
         batch, _ = StockBatch.objects.get_or_create(
             warehouse=warehouse,
             product=product,
@@ -135,7 +284,9 @@ def receive_stock(
             quantity=quantity,
             packaging_unit=packaging_unit,
             base_quantity=base_quantity,
+            movement_date=received_date,
             reference_number=reference_number.strip(),
+            idempotency_key=clean_key,
             notes=notes.strip(),
             created_by=created_by,
         )
@@ -222,7 +373,19 @@ def transfer_to_salesman(
                 }
             )
 
-        if batch is not None:
+        if batch is None:
+            breakdown = get_location_batch_breakdown(wh_loc, product=product)
+            traced_batches = [b for b in breakdown["batches"] if not b["is_legacy"]]
+            if traced_batches:
+                raise ValidationError(
+                    {
+                        "batch_id": (
+                            f"Please select the exact warehouse production batch for '{product.name}' "
+                            "to preserve supplier and country traceability."
+                        )
+                    }
+                )
+        else:
             available_batch = get_available_stock(wh_loc, product=product, batch=batch)
             if available_batch < base_quantity:
                 unit_name = packaging_unit.name if packaging_unit else "eggs"
@@ -502,7 +665,7 @@ def adjust_stock(
             if existing:
                 return existing
 
-        current_balance_eggs = get_location_balance(locked_loc, product=product, batch=batch)
+        current_balance_eggs = get_available_stock(locked_loc, product=product, batch=batch)
 
         # -------------------------------------------------------------------
         # Mode 1: Physical Stock Reconciliation
@@ -645,3 +808,152 @@ def adjust_stock(
             created_by=created_by,
         )
         return movement
+
+
+def transfer_batch_allocations_to_salesman(
+    *,
+    salesman_user: User,
+    warehouse: Warehouse,
+    items: list[dict],
+    reference_number: str = "",
+    notes: str = "",
+    created_by: User,
+    transfer_date=None,
+    idempotency_key: str | None = None,
+) -> list[StockMovement]:
+    """
+    Atomically allocates one or more finished product batches from warehouse to a salesman van.
+    Each line creates a batch-tracked TRANSFER movement preserving supplier & country traceability.
+    """
+    if not items:
+        raise ValidationError({"items": "At least one product batch line is required for van allocation."})
+
+    clean_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+    with transaction.atomic():
+        if clean_key:
+            existing_list = list(
+                StockMovement.objects.filter(idempotency_key__startswith=f"{clean_key}::").order_by("created_at")
+            )
+            if existing_list:
+                return existing_list
+
+        movements = []
+        for idx, item in enumerate(items, start=1):
+            product = Product.objects.get(id=item["product_id"])
+            batch = StockBatch.objects.get(id=item["batch_id"]) if item.get("batch_id") else None
+            pkg_unit = (
+                PackagingUnit.objects.get(id=item["packaging_unit_id"])
+                if item.get("packaging_unit_id")
+                else None
+            )
+            scoped_key = f"{clean_key}::{idx}" if clean_key else None
+            mov = transfer_to_salesman(
+                salesman_user=salesman_user,
+                warehouse=warehouse,
+                product=product,
+                quantity=int(item["quantity"]),
+                packaging_unit=pkg_unit,
+                batch=batch,
+                reference_number=reference_number,
+                notes=notes,
+                created_by=created_by,
+                transfer_date=transfer_date,
+                idempotency_key=scoped_key,
+            )
+            movements.append(mov)
+        return movements
+
+
+def reverse_stock_movement(
+    *,
+    movement: StockMovement,
+    reason: str,
+    reversed_by: User,
+) -> StockMovement:
+    """
+    Safely reverses an eligible StockMovement via a compensating REVERSAL ledger entry.
+    Restricted to OWNER and MANAGER.
+    Blocks reversing SALE/RETURN/PRODUCTION_OUTPUT/REVERSAL movements or any movement
+    whose destination stock has already been consumed.
+    """
+    clean_reason = (reason or "").strip()
+    if not clean_reason:
+        raise ValidationError({"reason": "A documented reason is required to reverse a stock movement."})
+
+    disallowed = {
+        MovementType.SALE,
+        MovementType.RETURN,
+        MovementType.PRODUCTION_OUTPUT,
+        MovementType.REVERSAL,
+    }
+
+    with transaction.atomic():
+        orig = StockMovement.objects.select_for_update().get(id=movement.id)
+        if orig.is_reversed:
+            raise ValidationError({"detail": "This stock movement has already been reversed."})
+        if orig.movement_type in disallowed:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Movements of type '{orig.get_movement_type_display()}' cannot be reversed directly here. "
+                        "Use the linked Production Batch or Sales/Return workflow."
+                    )
+                }
+            )
+
+        if not orig.source_location_id or not orig.destination_location_id:
+            raise ValidationError({"detail": "Movement is missing source or destination location."})
+
+        loc_ids = sorted([orig.source_location_id, orig.destination_location_id])
+        for loc_id in loc_ids:
+            StockLocation.objects.select_for_update().get(id=loc_id)
+
+        dst_loc = orig.destination_location
+        src_loc = orig.source_location
+
+        # If destination is a real internal inventory node (WAREHOUSE or SALESMAN), ensure stock wasn't consumed
+        if dst_loc.location_type in (StockLocationType.WAREHOUSE, StockLocationType.SALESMAN):
+            avail = get_available_stock(dst_loc, product=orig.product, batch=orig.batch)
+            if avail < orig.base_quantity:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            f"Cannot reverse movement because '{dst_loc.name}' only has {avail:,} eggs "
+                            f"remaining (reversal requires {orig.base_quantity:,} eggs)."
+                        )
+                    }
+                )
+
+        rev_mov = StockMovement(
+            product=orig.product,
+            batch=orig.batch,
+            source_location=dst_loc,
+            destination_location=src_loc,
+            movement_type=MovementType.REVERSAL,
+            quantity=orig.quantity,
+            packaging_unit=orig.packaging_unit,
+            base_quantity=orig.base_quantity,
+            movement_date=timezone.localdate(),
+            reference_number=f"REV-{orig.reference_number or str(orig.id)[:8].upper()}",
+            reversal_reason=clean_reason,
+            notes=f"Reversal of {orig.movement_type} ({orig.reference_number or str(orig.id)[:8]}): {clean_reason}",
+            created_by=reversed_by,
+        )
+        rev_mov.full_clean()
+        rev_mov.save()
+
+        orig.is_reversed = True
+        orig.reversed_by_movement = rev_mov
+        orig.reversal_reason = clean_reason
+        orig.cancelled_by = reversed_by
+        orig.cancelled_at = timezone.now()
+        orig.save(
+            update_fields=[
+                "is_reversed",
+                "reversed_by_movement",
+                "reversal_reason",
+                "cancelled_by",
+                "cancelled_at",
+            ]
+        )
+        return rev_mov

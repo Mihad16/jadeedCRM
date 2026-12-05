@@ -11,6 +11,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { inventoryApi } from '../api/inventory'
 import { productApi } from '../api/products'
+import { useAuth } from '../context/AuthContext'
 import {
   Boxes,
   Search,
@@ -20,18 +21,23 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowRight,
+  RotateCcw,
 } from 'lucide-react'
 
 const MOVEMENT_TYPE_BADGES = {
   RECEIPT: { label: 'Receipt (Intake)', class: 'bg-green-50 text-green-700 border-green-200' },
+  PRODUCTION_OUTPUT: { label: 'Production Output', class: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   TRANSFER: { label: 'Transfer to Van', class: 'bg-blue-50 text-blue-700 border-blue-200' },
   RETURN: { label: 'Return to Depot', class: 'bg-amber-50 text-amber-700 border-amber-200' },
   DAMAGE: { label: 'Damage Quarantine', class: 'bg-red-50 text-red-700 border-red-200' },
   ADJUSTMENT: { label: 'Audit Adjustment', class: 'bg-purple-50 text-purple-700 border-purple-200' },
   SALE: { label: 'Sales Outbound', class: 'bg-slate-100 text-slate-700 border-slate-200' },
+  REVERSAL: { label: 'Cancellation Reversal', class: 'bg-rose-50 text-rose-700 border-rose-200' },
 }
 
 export default function StockMovementsPage() {
+  const { isOwner, isManager } = useAuth()
+  const canReverse = isOwner || isManager
   const [movements, setMovements] = useState([])
   const [products, setProducts] = useState([])
   const [totalCount, setTotalCount] = useState(0)
@@ -181,10 +187,13 @@ export default function StockMovementsPage() {
             >
               <option value="">All Movement Types</option>
               <option value="RECEIPT">Receipt (Intake)</option>
+              <option value="PRODUCTION_OUTPUT">Production Output</option>
               <option value="TRANSFER">Transfer to Salesman</option>
               <option value="RETURN">Salesman Return</option>
               <option value="DAMAGE">Damaged / Breakage</option>
               <option value="ADJUSTMENT">Audit Adjustment</option>
+              <option value="SALE">Sales Outbound</option>
+              <option value="REVERSAL">Cancellation Reversal</option>
             </select>
           </div>
 
@@ -235,12 +244,13 @@ export default function StockMovementsPage() {
                 <tr>
                   <th className="px-5 py-3.5">Timestamp</th>
                   <th className="px-4 py-3.5">Type</th>
-                  <th className="px-4 py-3.5">Product & Batch</th>
+                  <th className="px-4 py-3.5">Product &amp; Batch / Traceability</th>
                   <th className="px-4 py-3.5">Double-Entry Route</th>
                   <th className="px-4 py-3.5 text-right">Entered Qty</th>
                   <th className="px-4 py-3.5 text-right">Base Eggs</th>
                   <th className="px-4 py-3.5">Reference / Notes</th>
                   <th className="px-5 py-3.5">Actor</th>
+                  {canReverse && <th className="px-4 py-3.5 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -249,8 +259,23 @@ export default function StockMovementsPage() {
                     label: m.movement_type_display,
                     class: 'bg-slate-100 text-slate-700',
                   }
+                  const handleReverseRow = async () => {
+                    const reason = window.prompt(
+                      `Enter reason to reverse movement ${m.reference_number || m.id}:`,
+                      ''
+                    )
+                    if (!reason || !reason.trim()) return
+                    try {
+                      await inventoryApi.reverseMovement(m.id, { reason: reason.trim() })
+                      await loadMovements()
+                    } catch (err) {
+                      setErrorMessage(
+                        err?.response?.data?.detail || 'Cannot reverse this movement.'
+                      )
+                    }
+                  }
                   return (
-                    <tr key={m.id} className="hover:bg-slate-50/50">
+                    <tr key={m.id} className={`hover:bg-slate-50/50 ${m.is_reversed ? 'opacity-65' : ''}`}>
                       <td className="px-5 py-3.5 font-mono text-slate-500 whitespace-nowrap">
                         {new Date(m.created_at).toLocaleString()}
                       </td>
@@ -258,11 +283,20 @@ export default function StockMovementsPage() {
                         <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${badge.class}`}>
                           {badge.label}
                         </span>
+                        {m.is_reversed && (
+                          <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-bold">
+                            REVERSED
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="font-semibold text-slate-800">{m.product_name}</div>
                         {m.batch_number && (
-                          <div className="text-[11px] text-slate-400 font-mono">Batch: {m.batch_number}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            Batch: {m.batch_number}
+                            {m.origin_supplier_name ? ` • ${m.origin_supplier_name}` : ''}
+                            {m.country_of_origin_name ? ` (${m.country_of_origin_name})` : ''}
+                          </div>
                         )}
                       </td>
                       <td className="px-4 py-3.5 text-slate-700">
@@ -287,6 +321,20 @@ export default function StockMovementsPage() {
                         {m.notes && <span className="text-[11px] text-slate-400 truncate block">{m.notes}</span>}
                       </td>
                       <td className="px-5 py-3.5 text-slate-500 whitespace-nowrap">{m.created_by_name}</td>
+                      {canReverse && (
+                        <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                          {!m.is_reversed && m.movement_type !== 'REVERSAL' && (
+                            <button
+                              type="button"
+                              onClick={handleReverseRow}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded cursor-pointer"
+                            >
+                              <RotateCcw size={11} />
+                              Reverse
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   )
                 })}

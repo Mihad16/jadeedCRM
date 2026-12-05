@@ -36,6 +36,7 @@ router.register(r"origin/egg-grades", views.OriginEggGradeViewSet, basename="ori
 router.register(r"origin/packaging-units", views.OriginPackagingUnitViewSet, basename="origin-packaging-unit")
 router.register(r"origin/receipts", views.OriginStockReceiptViewSet, basename="origin-stock-receipt")
 router.register(r"origin/adjustments", views.OriginStockAdjustmentViewSet, basename="origin-stock-adjustment")
+router.register(r"inventory/productions", views.ProductionBatchViewSet, basename="inventory-production")
 
 urlpatterns = [
     # Day 1: Health check
@@ -53,6 +54,7 @@ urlpatterns = [
     path("inventory/balances/salesman/", views.SalesmanStockBalanceView.as_view(), name="inventory-balance-salesman"),
     path("inventory/summary/", views.InventorySummaryView.as_view(), name="inventory-summary"),
     path("inventory/low-stock/", views.LowStockAlertView.as_view(), name="inventory-low-stock"),
+    path("inventory/reports/", views.ConnectedInventoryReportsView.as_view(), name="inventory-reports"),
     # Dynamic Country of Origin stock balances
     path("origin/balances/", views.OriginStockBalanceView.as_view(), name="origin-stock-balances"),
     # Day 5: Sales actions & config

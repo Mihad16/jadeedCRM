@@ -14,9 +14,9 @@ import { productApi } from '../api/products'
 import { authApi } from '../api/auth'
 import { useAuth } from '../context/AuthContext'
 import OriginStockPanel from '../components/inventory/OriginStockPanel'
+import ProductionPanel from '../components/inventory/ProductionPanel'
 import {
   Warehouse,
-  PlusCircle,
   Search,
   Loader2,
   AlertCircle,
@@ -38,6 +38,7 @@ import {
   PackagePlus,
   ArrowLeftRight,
   Truck,
+  Factory,
 } from 'lucide-react'
 
 export default function WarehouseStockPage() {
@@ -57,26 +58,12 @@ export default function WarehouseStockPage() {
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
   const [activeTab, setActiveTab] = useState('overview')
+  const [preselectedProductionReceiptId, setPreselectedProductionReceiptId] = useState('')
   const [originOverview, setOriginOverview] = useState(null)
 
   const handleOriginSummaryLoaded = useCallback((summaryObj) => {
     setOriginOverview(summaryObj)
   }, [])
-
-  // Receive Modal State
-  const [isReceiveModalOpen, setIsReceiveModalOpen] = useState(false)
-  const [receiveSubmitting, setReceiveSubmitting] = useState(false)
-  const [receiveForm, setReceiveForm] = useState({
-    product_id: '',
-    warehouse_id: '',
-    batch_number: '',
-    quantity: '',
-    packaging_unit_id: '',
-    received_date: new Date().toISOString().split('T')[0],
-    expiry_date: '',
-    reference_number: '',
-    notes: '',
-  })
 
   // Adjustment Modal State
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false)
@@ -182,54 +169,14 @@ export default function WarehouseStockPage() {
     return (
       b.product_name.toLowerCase().includes(term) ||
       b.product_code.toLowerCase().includes(term) ||
-      b.batches.some((bt) => bt.batch_number.toLowerCase().includes(term))
+      b.batches.some(
+        (bt) =>
+          (bt.batch_number || '').toLowerCase().includes(term) ||
+          (bt.origin_supplier_name || '').toLowerCase().includes(term) ||
+          (bt.country_of_origin_name || '').toLowerCase().includes(term)
+      )
     )
   })
-
-  // Live conversion for Receive Form
-  const selectedUnitForReceive = packagingUnits.find((u) => u.id === receiveForm.packaging_unit_id)
-  const receiveBaseQuantity =
-    receiveForm.quantity && Number(receiveForm.quantity) > 0
-      ? Number(receiveForm.quantity) * (selectedUnitForReceive ? selectedUnitForReceive.eggs_per_unit : 1)
-      : 0
-
-  const handleOpenReceiveModal = () => {
-    setReceiveForm({
-      product_id: products[0]?.id || '',
-      warehouse_id: selectedWarehouseId || warehouses[0]?.id || '',
-      batch_number: `BATCH-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`,
-      quantity: '',
-      packaging_unit_id: packagingUnits.find((u) => u.name === 'CARTON')?.id || packagingUnits[0]?.id || '',
-      received_date: new Date().toISOString().split('T')[0],
-      expiry_date: '',
-      reference_number: '',
-      notes: '',
-    })
-    setIsReceiveModalOpen(true)
-  }
-
-  const handleReceiveSubmit = async (e) => {
-    e.preventDefault()
-    setReceiveSubmitting(true)
-    setErrorMessage('')
-    setSuccessMessage('')
-    try {
-      await inventoryApi.receiveStock(receiveForm)
-      setSuccessMessage('Stock shipment successfully received and added to warehouse ledger.')
-      setIsReceiveModalOpen(false)
-      loadBalances()
-    } catch (err) {
-      const detail = err.response?.data
-      if (typeof detail === 'object') {
-        const firstError = Object.values(detail)[0]
-        setErrorMessage(Array.isArray(firstError) ? firstError[0] : String(firstError))
-      } else {
-        setErrorMessage('Failed to receive stock.')
-      }
-    } finally {
-      setReceiveSubmitting(false)
-    }
-  }
 
   const handleOpenAdjustModal = () => {
     setAdjustForm({
@@ -307,19 +254,20 @@ export default function WarehouseStockPage() {
       ? Number(transferForm.quantity) * (selectedUnitForTransfer ? selectedUnitForTransfer.eggs_per_unit : 1)
       : 0
 
-  const handleOpenTransferModal = (item = null) => {
+  const handleOpenTransferModal = (item = null, batchId = '') => {
     const ikey =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `TRF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const defaultBatchId = batchId || (item?.batches?.length === 1 ? item.batches[0].batch_id || '' : '')
     setTransferForm({
       salesman_id: salesmen[0]?.id ? String(salesmen[0].id) : '',
       warehouse_id: selectedWarehouseId || warehouses[0]?.id || '',
       product_id: item?.product_id || products[0]?.id || '',
-      batch_id: '',
+      batch_id: defaultBatchId,
       quantity: '',
       packaging_unit_id:
-        packagingUnits.find((u) => u.name === 'CARTON')?.id || packagingUnits[0]?.id || '',
+        packagingUnits.find((u) => u.name === 'TRAY')?.id || packagingUnits[0]?.id || '',
       transfer_date: new Date().toISOString().split('T')[0],
       reference_number: `DISPATCH-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}`,
       notes: '',
@@ -498,11 +446,11 @@ export default function WarehouseStockPage() {
 
           {canReceive && (
             <button
-              onClick={handleOpenReceiveModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 shadow-sm transition-colors cursor-pointer"
+              onClick={() => setActiveTab('production')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg shadow-sm transition-colors cursor-pointer"
             >
-              <PlusCircle size={14} />
-              Receive Sales Depot Stock
+              <Factory size={14} />
+              Produce Finished
             </button>
           )}
 
@@ -512,7 +460,7 @@ export default function WarehouseStockPage() {
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-600 hover:bg-green-700 rounded-lg shadow-sm transition-colors cursor-pointer"
             >
               <PackagePlus size={15} />
-              Receive Origin Stock
+              Receive Raw Stock
             </button>
           )}
         </div>
@@ -521,16 +469,17 @@ export default function WarehouseStockPage() {
       {/* Unified Warehouse Stock Navigation Tabs */}
       <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
         {[
-          { id: 'overview', label: 'Stock Overview', icon: Warehouse },
-          { id: 'receive', label: 'Receive New Stock', icon: PackagePlus },
-          { id: 'balances', label: 'Stock Balances', icon: Layers },
-          { id: 'history', label: 'Stock History', icon: History },
+          { id: 'overview', label: 'Finished Stock', icon: Warehouse },
+          { id: 'receive', label: 'Receive Raw Stock', icon: PackagePlus },
+          { id: 'balances', label: 'Raw Egg Stock', icon: Layers },
+          { id: 'production', label: 'Production', icon: Factory },
+          { id: 'history', label: 'Raw Receipt History', icon: History },
           { id: 'countries', label: 'Country of Origin', icon: Globe },
-          { id: 'suppliers', label: 'Origin Suppliers', icon: Building2 },
-          { id: 'brands', label: 'Egg Brand / Product', icon: Tag },
-          { id: 'grades', label: 'Egg Sizes / Grades', icon: Egg },
+          { id: 'suppliers', label: 'Suppliers', icon: Building2 },
+          { id: 'brands', label: 'Labels', icon: Tag },
+          { id: 'grades', label: 'Egg Grades', icon: Egg },
           { id: 'units', label: 'Packaging Units', icon: Box },
-          { id: 'adjustments', label: 'Stock Adjustments', icon: ClipboardList },
+          { id: 'adjustments', label: 'Adjustments', icon: ClipboardList },
         ].map((tab) => {
           const Icon = tab.icon
           const isActive = activeTab === tab.id
@@ -574,10 +523,10 @@ export default function WarehouseStockPage() {
             <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Sales Warehouse Inventory (Catalogue Ledger)
+                  Finished Product Warehouse Stock
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
-                  Sales / Van Linked
+                  Catalogue Products
                 </span>
               </div>
               <p className="text-2xl font-black text-slate-900 mt-2">
@@ -585,34 +534,33 @@ export default function WarehouseStockPage() {
                 <span className="text-xs font-normal text-slate-500">eggs</span>
               </p>
               <p className="text-xs text-slate-500 mt-1">
-                {balances.length} active catalogue product line(s) in selected depot
+                {balances.filter((b) => (b.balance_eggs || 0) > 0).length} active product SKU(s) available for van dispatch
               </p>
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Origin Stock Inventory (Independent Ledger)
+                  Raw Egg Stock Inventory
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700">
-                  Independent
+                  Supplier Batches
                 </span>
               </div>
               <p className="text-2xl font-black text-slate-900 mt-2">
                 {(originOverview?.summary?.total_current_eggs || 0).toLocaleString()}{' '}
-                <span className="text-xs font-normal text-slate-500">eggs</span>
+                <span className="text-xs font-normal text-slate-500">eggs remaining</span>
               </p>
               <div className="flex items-center justify-between mt-1">
                 <p className="text-xs text-slate-500">
-                  {originOverview?.activeCountries ?? 0} countries &middot; {originOverview?.activeSuppliers ?? 0} suppliers &middot;{' '}
-                  {originOverview?.summary?.total_receipts ?? 0} shipments
+                  {originOverview?.activeCountries ?? 0} countries &middot; {originOverview?.activeSuppliers ?? 0} suppliers &middot; Consumed: {(originOverview?.summary?.total_consumed_eggs || 0).toLocaleString()} eggs
                 </p>
                 <button
                   type="button"
                   onClick={() => setActiveTab('balances')}
                   className="text-xs font-semibold text-green-700 hover:underline cursor-pointer"
                 >
-                  View Origin Balances &rarr;
+                  View Raw Stock &rarr;
                 </button>
               </div>
             </div>
@@ -728,40 +676,79 @@ export default function WarehouseStockPage() {
                   </div>
                 </div>
 
-                {/* Batch Breakdown Sub-table */}
+                {/* Traceable Production / Origin Batch Breakdown Table */}
                 {item.batches?.length > 0 && (
                   <div className="mt-4 pt-4 border-t border-slate-100/80">
                     <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
                       <Layers size={13} />
-                      Batch Breakdown
+                      Separate Batch Traceability (Origin &amp; Supplier Preserved)
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                      {item.batches.map((b) => (
-                        <div
-                          key={b.batch_id}
-                          className="bg-slate-50 rounded-lg p-3 border border-slate-200/60 text-xs flex items-center justify-between"
-                        >
-                          <div>
-                            <p className="font-semibold text-slate-800 font-mono">{b.batch_number}</p>
-                            <p className="text-slate-400 text-[11px] mt-0.5">
-                              Rec: {b.received_date} {b.expiry_date && `• Exp: ${b.expiry_date}`}
-                            </p>
-                          </div>
-                          <div className="text-right">
-                            <p className="font-bold text-green-700">{b.balance_eggs.toLocaleString()} eggs</p>
-                            <p className="text-slate-400 text-[11px]">{b.cartons} cartons</p>
-                            {canAdjust && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenReconModal(item, b)}
-                                className="text-purple-700 hover:text-purple-900 font-semibold text-[10px] mt-0.5 underline block ml-auto"
-                              >
-                                Adjust Batch
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                    <div className="overflow-x-auto rounded-lg border border-slate-200/80">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-3 py-2">Production / Batch</th>
+                            <th className="px-3 py-2">Country of Origin</th>
+                            <th className="px-3 py-2">Source Supplier</th>
+                            <th className="px-3 py-2 text-right">Qty Available</th>
+                            <th className="px-3 py-2 text-right">Egg Equivalent</th>
+                            <th className="px-3 py-2 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {item.batches.map((b, idx) => {
+                            const epu = b.eggs_per_pack || item.eggs_per_pack || 1
+                            const packs = Math.floor((b.balance_eggs || 0) / epu)
+                            return (
+                              <tr key={b.batch_id || `legacy-${idx}`} className="hover:bg-slate-50">
+                                <td className="px-3 py-2">
+                                  <span className="font-mono font-bold text-slate-800">{b.production_number || b.batch_number}</span>
+                                  {b.is_legacy && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                                      Legacy Unbatched
+                                    </span>
+                                  )}
+                                  {b.raw_batch_reference && (
+                                    <div className="text-[10px] text-slate-400">Raw Ref: {b.raw_batch_reference}</div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 font-medium text-slate-700">
+                                  {b.country_of_origin_name || (b.is_legacy ? 'Legacy Unassigned' : '—')}
+                                </td>
+                                <td className="px-3 py-2 font-medium text-slate-700">
+                                  {b.origin_supplier_name || (b.is_legacy ? 'Legacy Stock' : '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right font-semibold text-slate-900">
+                                  {packs.toLocaleString()} pack(s) <span className="text-[10px] text-slate-400">({epu} eggs)</span>
+                                </td>
+                                <td className="px-3 py-2 text-right font-bold text-green-700">
+                                  {Number(b.balance_eggs || 0).toLocaleString()} eggs
+                                </td>
+                                <td className="px-3 py-2 text-right space-x-2">
+                                  {canReceive && b.balance_eggs > 0 && b.batch_id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenTransferModal(item, b.batch_id)}
+                                      className="text-blue-700 hover:underline font-semibold text-[11px] cursor-pointer"
+                                    >
+                                      Issue to Van
+                                    </button>
+                                  )}
+                                  {canAdjust && b.batch_id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenReconModal(item, b)}
+                                      className="text-purple-700 hover:underline font-semibold text-[11px] cursor-pointer"
+                                    >
+                                      Adjust
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 )}
@@ -773,187 +760,34 @@ export default function WarehouseStockPage() {
         </div>
       )}
 
+      {/* PRODUCTION TAB */}
+      {activeTab === 'production' && (
+        <ProductionPanel
+          warehouses={warehouses}
+          selectedWarehouseId={selectedWarehouseId}
+          preselectedReceiptId={preselectedProductionReceiptId}
+          onProductionComplete={() => {
+            setPreselectedProductionReceiptId('')
+            loadBalances()
+          }}
+        />
+      )}
+
       {/* ORIGIN STOCK TABS (receive, balances, history, countries, suppliers, brands, grades, units, adjustments) */}
-      <div className={activeTab === 'overview' ? 'hidden' : ''}>
+      <div className={activeTab === 'overview' || activeTab === 'production' ? 'hidden' : ''}>
         <OriginStockPanel
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           warehouses={warehouses}
           onOpenSalesAdjust={handleOpenAdjustModal}
           onSummaryLoaded={handleOriginSummaryLoaded}
+          onStartProductionFromBatch={(rb) => {
+            setPreselectedProductionReceiptId(rb.id)
+            setActiveTab('production')
+          }}
+          onOriginDataChanged={loadBalances}
         />
       </div>
-
-      {/* ------------------------------------------------------------------- */}
-      {/* Receive Stock Modal */}
-      {/* ------------------------------------------------------------------- */}
-      {isReceiveModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-800">Receive Stock Shipment</h3>
-                <p className="text-xs text-slate-400 mt-0.5">Record incoming egg shipment into warehouse depot.</p>
-              </div>
-              <button
-                onClick={() => setIsReceiveModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleReceiveSubmit} className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Target Warehouse *</label>
-                  <select
-                    value={receiveForm.warehouse_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, warehouse_id: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                  >
-                    {warehouses.map((wh) => (
-                      <option key={wh.id} value={wh.id}>
-                        {wh.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Product *</label>
-                  <select
-                    value={receiveForm.product_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, product_id: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                  >
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.product_code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Number *</label>
-                <input
-                  type="text"
-                  value={receiveForm.batch_number}
-                  onChange={(e) => setReceiveForm({ ...receiveForm, batch_number: e.target.value })}
-                  placeholder="e.g. BATCH-2026-WM-001"
-                  required
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-green-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Packaging Unit *</label>
-                  <select
-                    value={receiveForm.packaging_unit_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, packaging_unit_id: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                  >
-                    {packagingUnits.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} ({u.eggs_per_unit} eggs)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Quantity Received *</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={receiveForm.quantity}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, quantity: e.target.value })}
-                    placeholder="e.g. 50"
-                    required
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                  />
-                </div>
-              </div>
-
-              {/* Live Conversion Preview */}
-              {receiveBaseQuantity > 0 && (
-                <div className="p-3 bg-green-50 border border-green-200 rounded-lg text-xs flex items-center justify-between text-green-800">
-                  <span className="font-medium">Total Converted Base Quantity:</span>
-                  <span className="font-bold text-sm">{receiveBaseQuantity.toLocaleString()} Eggs</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Received Date</label>
-                  <input
-                    type="date"
-                    value={receiveForm.received_date}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, received_date: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Expiry Date (Optional)</label>
-                  <input
-                    type="date"
-                    value={receiveForm.expiry_date}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, expiry_date: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier PO / Invoice Ref</label>
-                <input
-                  type="text"
-                  value={receiveForm.reference_number}
-                  onChange={(e) => setReceiveForm({ ...receiveForm, reference_number: e.target.value })}
-                  placeholder="e.g. PO-SUPP-1001"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Intake Notes</label>
-                <textarea
-                  rows="2"
-                  value={receiveForm.notes}
-                  onChange={(e) => setReceiveForm({ ...receiveForm, notes: e.target.value })}
-                  placeholder="Inspection notes, cold chain verification, delivery temperature..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsReceiveModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={receiveSubmitting}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors shadow-sm disabled:opacity-50"
-                >
-                  {receiveSubmitting ? <Loader2 size={14} className="animate-spin" /> : <PlusCircle size={14} />}
-                  Confirm Stock Receipt
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* ------------------------------------------------------------------- */}
       {/* Inventory Adjustment Modal */}
@@ -1465,18 +1299,27 @@ export default function WarehouseStockPage() {
 
               {transferAvailableBatches.length > 0 && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch (Optional)</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Source Production Batch {transferAvailableBatches.some((b) => !b.is_legacy) ? '*' : '(Legacy Optional)'}
+                  </label>
                   <select
+                    required={transferAvailableBatches.some((b) => !b.is_legacy)}
                     value={transferForm.batch_id}
                     onChange={(e) => setTransferForm({ ...transferForm, batch_id: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800"
                   >
-                    <option value="">Any Available Batch (Total Warehouse Product Balance)</option>
-                    {transferAvailableBatches.map((b) => (
-                      <option key={b.batch_id} value={b.batch_id}>
-                        {b.batch_number} — {b.balance_eggs.toLocaleString()} eggs ({b.cartons} cartons)
-                      </option>
-                    ))}
+                    <option value="">
+                      {transferAvailableBatches.some((b) => !b.is_legacy)
+                        ? 'Select Exact Production / Supplier Batch...'
+                        : 'Legacy Unbatched Pool'}
+                    </option>
+                    {transferAvailableBatches
+                      .filter((b) => b.batch_id)
+                      .map((b) => (
+                        <option key={b.batch_id} value={b.batch_id}>
+                          {b.production_number || b.batch_number} — {b.origin_supplier_name || 'Supplier'} ({b.country_of_origin_name || 'Origin'}) — {b.balance_eggs.toLocaleString()} eggs
+                        </option>
+                      ))}
                   </select>
                 </div>
               )}

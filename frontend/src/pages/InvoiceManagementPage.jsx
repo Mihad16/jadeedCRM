@@ -1341,6 +1341,8 @@ export default function InvoiceManagementPage() {
                             {item.product_code}
                             {(item.egg_type || item.size) ? ` • ${[item.egg_type, item.size].filter(Boolean).join(' / ')}` : ''}
                             {item.country_of_origin_name ? ` • Origin: ${item.country_of_origin_name}` : ''}
+                            {item.source_supplier_name ? ` • Supplier: ${item.source_supplier_name}` : ''}
+                            {item.production_batch_number ? ` • Batch: ${item.production_batch_number}` : ''}
                           </div>
                         </td>
                         <td className="px-3 py-2 text-center text-slate-600">
