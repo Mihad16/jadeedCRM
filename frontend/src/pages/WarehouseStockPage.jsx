@@ -782,7 +782,7 @@ export default function WarehouseStockPage() {
           onOpenSalesAdjust={handleOpenAdjustModal}
           onSummaryLoaded={handleOriginSummaryLoaded}
           onStartProductionFromBatch={(rb) => {
-            setPreselectedProductionReceiptId(rb.id)
+            setPreselectedProductionReceiptId(rb.receipt_id || rb.id)
             setActiveTab('production')
           }}
           onOriginDataChanged={loadBalances}

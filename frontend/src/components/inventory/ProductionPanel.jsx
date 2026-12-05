@@ -183,14 +183,18 @@ export default function ProductionPanel({
   const handleAutoFillSingle = () => {
     if (totalEggsRequired <= 0 || allocations.length === 0) return
     if (allocations.length === 1) {
-      const receiptId = allocations[0].source_receipt_id || rawBatches[0]?.id || ''
+      const receiptId =
+        allocations[0].source_receipt_id ||
+        rawBatches[0]?.receipt_id ||
+        rawBatches[0]?.id ||
+        ''
       setAllocations([{ source_receipt_id: receiptId, eggs_consumed: String(totalEggsRequired) }])
       return
     }
     // Sequential fill across selected rows up to each batch remaining_eggs
     let remainingNeeded = totalEggsRequired
     const next = allocations.map((row) => {
-      const batch = rawBatches.find((r) => r.id === row.source_receipt_id)
+      const batch = rawBatches.find((r) => (r.receipt_id || r.id) === row.source_receipt_id)
       const cap = batch ? Number(batch.remaining_eggs) : 0
       const take = Math.min(remainingNeeded, cap)
       remainingNeeded -= take
@@ -482,7 +486,7 @@ export default function ProductionPanel({
             ) : (
               <div className="space-y-2.5">
                 {allocations.map((alloc, idx) => {
-                  const selectedBatch = rawBatches.find((r) => r.id === alloc.source_receipt_id)
+                  const selectedBatch = rawBatches.find((r) => (r.receipt_id || r.id) === alloc.source_receipt_id)
                   const exceeds = selectedBatch && Number(alloc.eggs_consumed) > Number(selectedBatch.remaining_eggs)
                   return (
                     <div
@@ -504,11 +508,14 @@ export default function ProductionPanel({
                           className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
                         >
                           <option value="">Select exact supplier raw batch...</option>
-                          {rawBatches.map((rb) => (
-                            <option key={rb.id} value={rb.id}>
-                              [{rb.batch_reference}] {rb.supplier_name} ({rb.country_name}) — Remaining: {Number(rb.remaining_eggs).toLocaleString()} eggs ({rb.receipt_date})
-                            </option>
-                          ))}
+                          {rawBatches.map((rb) => {
+                            const rid = rb.receipt_id || rb.id
+                            return (
+                              <option key={rid} value={rid}>
+                                [{rb.batch_reference}] {rb.supplier_name} ({rb.country_name}) — Remaining: {Number(rb.remaining_eggs).toLocaleString()} eggs ({rb.receipt_date})
+                              </option>
+                            )
+                          })}
                         </select>
                       </div>
 
@@ -635,7 +642,7 @@ export default function ProductionPanel({
                     <td className="px-4 py-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                          pb.status === 'ACTIVE'
+                          pb.status === 'COMPLETED'
                             ? 'bg-emerald-50 text-emerald-700'
                             : 'bg-slate-100 text-slate-500 line-through'
                         }`}
@@ -645,7 +652,7 @@ export default function ProductionPanel({
                     </td>
                     {canReverse && (
                       <td className="px-4 py-3 text-right">
-                        {pb.status === 'ACTIVE' && (
+                        {pb.status === 'COMPLETED' && (
                           <button
                             type="button"
                             onClick={() => {

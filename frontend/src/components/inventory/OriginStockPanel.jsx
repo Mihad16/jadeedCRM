@@ -1501,7 +1501,7 @@ export default function OriginStockPanel({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {balanceData.raw_batches.map((rb) => (
-                      <tr key={rb.id} className="hover:bg-slate-50 transition-colors">
+                      <tr key={rb.receipt_id || rb.id} className="hover:bg-slate-50 transition-colors">
                         <td className="px-4 py-3">
                           <div className="font-semibold text-slate-900">{rb.supplier_name}</div>
                           <div className="text-[11px] text-slate-400">{rb.warehouse_name} &middot; {rb.receipt_date}</div>

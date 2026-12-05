@@ -664,6 +664,7 @@ def get_origin_stock_balances(
 
         raw_batches.append(
             {
+                "id": str(rec.id),
                 "receipt_id": str(rec.id),
                 "receipt_number": rec.receipt_number,
                 "warehouse_id": w_id or None,

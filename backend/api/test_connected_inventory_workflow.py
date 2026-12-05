@@ -232,6 +232,8 @@ class ConnectedInventoryWorkflowTests(TestCase):
         self.assertEqual(bal_res.data["summary"]["total_current_eggs"], 1800)
         self.assertEqual(bal_res.data["summary"]["total_consumed_eggs"], 0)
         self.assertEqual(len(bal_res.data["raw_batches"]), 1)
+        self.assertEqual(bal_res.data["raw_batches"][0]["id"], res1.data["id"])
+        self.assertEqual(bal_res.data["raw_batches"][0]["receipt_id"], res1.data["id"])
         self.assertEqual(bal_res.data["raw_batches"][0]["batch_reference"], "RAW-IN-001")
         self.assertEqual(bal_res.data["raw_batches"][0]["remaining_eggs"], 1800)
 
