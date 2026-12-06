@@ -331,13 +331,9 @@ class UserAdminUpdateSerializer(serializers.ModelSerializer):
 # Day 3: Helper Code Generator
 # ===========================================================================
 def generate_code(prefix, model_class, field_name):
-    """Generates an incremental unique business identifier like CUST-0001."""
-    count = model_class.objects.count() + 1
-    code = f"{prefix}-{count:04d}"
-    while model_class.objects.filter(**{field_name: code}).exists():
-        count += 1
-        code = f"{prefix}-{count:04d}"
-    return code
+    """Delegates to centralized atomic UAE-timezone reference number generator."""
+    from .reference_service import generate_reference_number
+    return generate_reference_number(prefix, model_class, field_name)
 
 
 # ===========================================================================
@@ -453,7 +449,7 @@ class CustomerSerializer(serializers.ModelSerializer):
 
         # Auto-assign customer_code if omitted
         if not attrs.get("customer_code") and not self.instance:
-            attrs["customer_code"] = generate_code("CUST", Customer, "customer_code")
+            attrs["customer_code"] = generate_code("CUS", Customer, "customer_code")
 
         # Security: Salesman role restrictions
         if user and user.role == UserRole.SALESMAN:
@@ -735,7 +731,7 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         if not attrs.get("product_code") and not self.instance:
-            attrs["product_code"] = generate_code("PRD", Product, "product_code")
+            attrs["product_code"] = generate_code("PROD", Product, "product_code")
         return attrs
 
     def to_representation(self, instance):
@@ -909,6 +905,7 @@ class StockReturnRequestSerializer(serializers.ModelSerializer):
         model = StockReturnRequest
         fields = [
             "id",
+            "return_number",
             "salesman",
             "salesman_name",
             "warehouse",
@@ -934,6 +931,7 @@ class StockReturnRequestSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "return_number",
             "base_quantity",
             "status",
             "movement",
@@ -957,6 +955,7 @@ class DamageRecordSerializer(serializers.ModelSerializer):
         model = DamageRecord
         fields = [
             "id",
+            "damage_number",
             "product",
             "product_name",
             "batch",
@@ -974,7 +973,7 @@ class DamageRecordSerializer(serializers.ModelSerializer):
             "movement",
             "created_at",
         ]
-        read_only_fields = ["id", "base_quantity", "movement", "reported_by", "created_at"]
+        read_only_fields = ["id", "damage_number", "base_quantity", "movement", "reported_by", "created_at"]
 
 
 # ---------------------------------------------------------------------------
@@ -1328,6 +1327,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     salesman_phone = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     updated_by_name = serializers.SerializerMethodField()
+    cancelled_by_name = serializers.SerializerMethodField()
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     outstanding_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     items = InvoiceItemSerializer(many=True, read_only=True)
@@ -1384,6 +1384,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'created_by_name',
             'updated_by',
             'updated_by_name',
+            'cancelled_by',
+            'cancelled_by_name',
+            'cancelled_at',
+            'cancellation_reason',
             'items',
             'audit_logs',
             'payment_allocations',
@@ -1466,6 +1470,15 @@ class InvoiceSerializer(serializers.ModelSerializer):
         if obj.updated_by:
             return obj.updated_by.get_full_name() or obj.updated_by.email
         return ''
+
+    def get_cancelled_by_name(self, obj) -> str:
+        if obj.cancelled_by:
+            return obj.cancelled_by.get_full_name() or obj.cancelled_by.email
+        return ''
+
+
+class InvoiceVoidInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(min_length=3, max_length=1000)
 
 
 # ---------------------------------------------------------------------------

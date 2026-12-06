@@ -240,6 +240,12 @@ class Customer(models.Model):
     def __str__(self):
         return f"{self.customer_code} - {self.name}"
 
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.customer_code:
+            from .reference_service import generate_reference_number
+            self.customer_code = generate_reference_number("CUS", Customer, "customer_code")
+        super().save(*args, **kwargs)
+
     @property
     def has_business_history(self):
         """
@@ -330,6 +336,12 @@ class Supplier(models.Model):
     def __str__(self):
         return f"{self.supplier_code} - {self.name}"
 
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.supplier_code:
+            from .reference_service import generate_reference_number
+            self.supplier_code = generate_reference_number("SUP", Supplier, "supplier_code")
+        super().save(*args, **kwargs)
+
 
 # ===========================================================================
 # Day 3: Product, Packaging Units & Pricing
@@ -392,6 +404,12 @@ class Product(models.Model):
 
     def __str__(self):
         return f"{self.product_code} - {self.name}"
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.product_code:
+            from .reference_service import generate_reference_number
+            self.product_code = generate_reference_number("PROD", Product, "product_code")
+        super().save(*args, **kwargs)
 
     def clean(self):
         super().clean()
@@ -700,6 +718,12 @@ class StockBatch(models.Model):
     def __str__(self):
         return f"{self.product.name} - Batch {self.batch_number} ({self.warehouse.name})"
 
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.batch_number:
+            from .reference_service import generate_reference_number
+            self.batch_number = generate_reference_number("BAT", StockBatch, "batch_number", tx_date=self.received_date)
+        super().save(*args, **kwargs)
+
     def clean(self):
         super().clean()
         if self.origin_supplier_id and self.country_of_origin_id:
@@ -854,6 +878,12 @@ class StockMovement(models.Model):
             if self.source_location_id == self.destination_location_id:
                 raise ValidationError({"destination_location": _("Source and destination locations must differ.")})
 
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.reference_number:
+            from .reference_service import generate_reference_number
+            self.reference_number = generate_reference_number("ST", StockMovement, "reference_number", tx_date=self.movement_date)
+        super().save(*args, **kwargs)
+
 
 class ReturnRequestStatus(models.TextChoices):
     PENDING = "PENDING", _("Pending Approval")
@@ -868,6 +898,7 @@ class StockReturnRequest(models.Model):
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    return_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
     salesman = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
@@ -933,7 +964,13 @@ class StockReturnRequest(models.Model):
         verbose_name_plural = _("Stock Return Requests")
 
     def __str__(self):
-        return f"Return #{str(self.id)[:8]} ({self.get_status_display()}) - {self.base_quantity} eggs"
+        return f"{self.return_number or f'Return #{str(self.id)[:8]}'} ({self.get_status_display()}) - {self.base_quantity} eggs"
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.return_number:
+            from .reference_service import generate_reference_number
+            self.return_number = generate_reference_number("RET", StockReturnRequest, "return_number")
+        super().save(*args, **kwargs)
 
 
 class DamageRecord(models.Model):
@@ -943,6 +980,7 @@ class DamageRecord(models.Model):
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    damage_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
     product = models.ForeignKey(
         Product,
         on_delete=models.PROTECT,
@@ -991,7 +1029,13 @@ class DamageRecord(models.Model):
         verbose_name_plural = _("Damage Records")
 
     def __str__(self):
-        return f"Damage #{str(self.id)[:8]} - {self.base_quantity} eggs ({self.reason})"
+        return f"{self.damage_number or f'Damage #{str(self.id)[:8]}'} - {self.base_quantity} eggs ({self.reason})"
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.damage_number:
+            from .reference_service import generate_reference_number
+            self.damage_number = generate_reference_number("DMG", DamageRecord, "damage_number")
+        super().save(*args, **kwargs)
 
 
 # ===========================================================================
@@ -1445,6 +1489,15 @@ class Invoice(models.Model):
         on_delete=models.SET_NULL,
         related_name="updated_invoices",
     )
+    cancelled_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="cancelled_invoices",
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancellation_reason = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -1567,6 +1620,7 @@ class InvoiceAuditAction(models.TextChoices):
     CREATED = "CREATED", _("Created")
     UPDATED = "UPDATED", _("Updated")
     RECONCILED = "RECONCILED", _("Reconciled Manual Reference")
+    CANCELLED = "CANCELLED", _("Voided / Cancelled")
 
 
 class InvoiceAuditLog(models.Model):
@@ -2459,6 +2513,12 @@ class GoodsReceiptNote(models.Model):
     def __str__(self):
         return f"{self.grn_number or 'GRN-DRAFT'} - PO: {self.purchase_order.po_number} ({self.get_status_display()})"
 
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.grn_number:
+            from .reference_service import generate_reference_number
+            self.grn_number = generate_reference_number("GRN", GoodsReceiptNote, "grn_number", tx_date=self.received_date)
+        super().save(*args, **kwargs)
+
 
 class GoodsReceiptItem(models.Model):
     """
@@ -3330,16 +3390,8 @@ class OriginStockReceipt(models.Model):
                 if not self.current_unit_quantity:
                     self.current_unit_quantity = int(self.quantity)
         if not self.receipt_number:
-            prefix = "OREC-"
-            existing_nums = []
-            for code in OriginStockReceipt.objects.filter(receipt_number__startswith=prefix).values_list(
-                "receipt_number", flat=True
-            ):
-                tail = code[len(prefix):]
-                if tail.isdigit():
-                    existing_nums.append(int(tail))
-            next_num = (max(existing_nums) + 1) if existing_nums else 1
-            self.receipt_number = f"{prefix}{next_num:05d}"
+            from .reference_service import generate_reference_number
+            self.receipt_number = generate_reference_number("OREC", OriginStockReceipt, "receipt_number", tx_date=self.receipt_date)
         super().save(*args, **kwargs)
 
 
@@ -3496,16 +3548,8 @@ class ProductionBatch(models.Model):
 
     def save(self, *args, **kwargs):
         if "update_fields" not in kwargs and not self.production_number:
-            prefix = f"PRD-{self.production_date.strftime('%Y%m%d')}-"
-            existing_nums = []
-            for code in ProductionBatch.objects.filter(production_number__startswith=prefix).values_list(
-                "production_number", flat=True
-            ):
-                tail = code[len(prefix):]
-                if tail.isdigit():
-                    existing_nums.append(int(tail))
-            next_num = (max(existing_nums) + 1) if existing_nums else 1
-            self.production_number = f"{prefix}{next_num:04d}"
+            from .reference_service import generate_reference_number
+            self.production_number = generate_reference_number("PRD", ProductionBatch, "production_number", tx_date=self.production_date)
         super().save(*args, **kwargs)
 
 
@@ -3565,6 +3609,33 @@ class ProductionConsumption(models.Model):
                 raise ValidationError({"origin_supplier": _("Supplier must match source receipt supplier.")})
             if self.country_of_origin_id and self.source_receipt.country_id != self.country_of_origin_id:
                 raise ValidationError({"country_of_origin": _("Country must match source receipt country.")})
+
+
+class ReferenceSequence(models.Model):
+    """
+    Atomic sequence counter per (prefix, YYYYMMDD) in Asia/Dubai timezone.
+    Guarantees unique reference numbers under concurrency and prevents reuse
+    after deletions or cancellations.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    prefix = models.CharField(max_length=20)
+    date_key = models.CharField(max_length=8)
+    last_number = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["prefix", "date_key"],
+                name="unique_reference_sequence_prefix_date",
+            )
+        ]
+        verbose_name = _("Reference Sequence")
+        verbose_name_plural = _("Reference Sequences")
+
+    def __str__(self):
+        return f"{self.prefix}-{self.date_key}: {self.last_number}"
 
 
 

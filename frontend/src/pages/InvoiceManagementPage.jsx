@@ -122,9 +122,15 @@ function getPaymentBadge(paymentMode, paymentModeDisplay) {
 
 export default function InvoiceManagementPage() {
   const { user } = useAuth()
+  const isOwner = user?.role === 'OWNER'
   const canManageManual = ['OWNER', 'MANAGER', 'ACCOUNTANT'].includes(user?.role)
   const canEditTaxConfig = ['OWNER', 'ACCOUNTANT'].includes(user?.role)
   const iframeRef = useRef(null)
+
+  const [voidModalInvoice, setVoidModalInvoice] = useState(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidSubmitting, setVoidSubmitting] = useState(false)
+  const [voidError, setVoidError] = useState('')
 
   // Company tax profile
   const [salesConfig, setSalesConfig] = useState(null)
@@ -1258,6 +1264,25 @@ export default function InvoiceManagementPage() {
               </button>
             </div>
 
+            {selectedInvoice.status === 'CANCELLED' && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1">
+                <div className="font-bold uppercase tracking-wider text-rose-700">
+                  VOID / CANCELLED INVOICE
+                </div>
+                <div>
+                  <strong>Cancelled By:</strong> {selectedInvoice.cancelled_by_name || 'Owner'}
+                  {selectedInvoice.cancelled_at && (
+                    <> • <strong>At:</strong> {new Date(selectedInvoice.cancelled_at).toLocaleString()}</>
+                  )}
+                </div>
+                {selectedInvoice.cancellation_reason && (
+                  <div>
+                    <strong>Reason:</strong> {selectedInvoice.cancellation_reason}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="p-3 bg-slate-50 rounded-lg">
                 <span className="text-slate-400 block mb-0.5">Billed Customer:</span>
@@ -1480,6 +1505,18 @@ export default function InvoiceManagementPage() {
                 <Download size={14} />
                 Download PDF
               </button>
+              {isOwner && selectedInvoice.status !== 'CANCELLED' && (
+                <button
+                  onClick={() => {
+                    setVoidReason('')
+                    setVoidError('')
+                    setVoidModalInvoice(selectedInvoice)
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition cursor-pointer"
+                >
+                  Void Invoice
+                </button>
+              )}
               <button
                 onClick={() => setSelectedInvoice(null)}
                 className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
@@ -2328,6 +2365,88 @@ export default function InvoiceManagementPage() {
           invoice={thermalPreviewInvoice}
           onClose={() => setThermalPreviewInvoice(null)}
         />
+      )}
+
+      {/* Owner-only Void Invoice Confirmation Modal */}
+      {voidModalInvoice && isOwner && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-rose-700">Void Tax Invoice</h3>
+              <button
+                type="button"
+                onClick={() => setVoidModalInvoice(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1">
+              <div><span className="text-slate-500">Invoice #:</span> <strong className="font-mono text-slate-900">{voidModalInvoice.invoice_number}</strong></div>
+              <div><span className="text-slate-500">Customer:</span> <strong className="text-slate-900">{voidModalInvoice.customer_name}</strong></div>
+              <div><span className="text-slate-500">Amount:</span> <strong className="text-slate-900">AED {parseFloat(voidModalInvoice.total_amount || 0).toFixed(2)}</strong></div>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Voiding keeps the invoice permanently in the database as <strong>CANCELLED</strong>, reverses any deducted stock movements, and excludes it from sales totals and customer receivables.
+            </p>
+
+            {voidError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                {voidError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Cancellation Reason *
+              </label>
+              <textarea
+                rows={3}
+                required
+                placeholder="Enter reason for voiding this invoice (e.g., wrong quantity or duplicate entry)..."
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setVoidModalInvoice(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={voidSubmitting || voidReason.trim().length < 3}
+                onClick={async () => {
+                  setVoidSubmitting(true)
+                  setVoidError('')
+                  try {
+                    const updated = await salesApi.voidInvoice(voidModalInvoice.id, voidReason.trim())
+                    setVoidModalInvoice(null)
+                    setSelectedInvoice(updated)
+                    setSuccessMessage(`Invoice ${updated.invoice_number} has been voided and marked CANCELLED.`)
+                    loadInvoices()
+                  } catch (err) {
+                    const d = err.response?.data
+                    setVoidError(d?.detail || d?.error || d?.reason?.[0] || 'Failed to void invoice.')
+                  } finally {
+                    setVoidSubmitting(false)
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {voidSubmitting && <Loader2 size={14} className="animate-spin" />}
+                Confirm Void Invoice
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* PDF Viewer & Print Modal */}

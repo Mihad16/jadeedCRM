@@ -150,6 +150,7 @@ from .serializers import (
     ExpenseSerializer,
     InvoiceItemSerializer,
     InvoiceSerializer,
+    InvoiceVoidInputSerializer,
     ManualInvoiceCreateInputSerializer,
     ManualInvoiceUpdateInputSerializer,
     ManualReconcileInputSerializer,
@@ -232,6 +233,7 @@ from .sales_service import (
     get_company_tax_profile,
     prepare_sales_order,
     reconcile_manual_reference,
+    void_invoice,
     update_company_tax_profile,
     update_manual_invoice,
 )
@@ -871,6 +873,16 @@ class StockReturnRequestViewSet(viewsets.ModelViewSet):
         if status_param:
             qs = qs.filter(status=status_param)
 
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(return_number__icontains=search)
+                | models.Q(product__name__icontains=search)
+                | models.Q(salesman__first_name__icontains=search)
+                | models.Q(salesman__last_name__icontains=search)
+                | models.Q(reason__icontains=search)
+            )
+
         return qs.order_by("-created_at")
 
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated, IsAdjustmentAdmin])
@@ -974,6 +986,15 @@ class DamageRecordViewSet(viewsets.ModelViewSet):
         if user.role == UserRole.SALESMAN:
             salesman_loc = StockLocation.get_salesman_location(user)
             qs = qs.filter(models.Q(location=salesman_loc) | models.Q(reported_by=user))
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(damage_number__icontains=search)
+                | models.Q(product__name__icontains=search)
+                | models.Q(reason__icontains=search)
+                | models.Q(notes__icontains=search)
+            )
 
         return qs.order_by("-created_at")
 
@@ -1590,6 +1611,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
                 "stock_salesman",
                 "created_by",
                 "updated_by",
+                "cancelled_by",
             )
             .prefetch_related(
                 "items__product",
@@ -1768,6 +1790,27 @@ class InvoiceViewSet(viewsets.ModelViewSet):
                 {"error": "Attachment file could not be found on storage."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+
+    @action(detail=True, methods=["post"], url_path="void")
+    def void(self, request, pk=None):
+        """
+        Owner-only endpoint to void/cancel an invoice, reverse linked stock movements,
+        and record a full audit trail without deleting the invoice.
+        """
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"error": "Only the Owner is authorized to void or cancel invoices."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        invoice = self.get_object()
+        serializer = InvoiceVoidInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voided = void_invoice(
+            invoice=invoice,
+            actor=request.user,
+            reason=serializer.validated_data["reason"],
+        )
+        return Response(self.get_serializer(voided).data, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
@@ -2731,6 +2774,27 @@ class PurchaseOrderViewSet(viewsets.ModelViewSet):
         )
         return Response(self.get_serializer(cancelled).data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=["post"], url_path="void")
+    def void(self, request, pk=None):
+        """
+        Owner-only endpoint to void/cancel an invoice, reverse linked stock movements,
+        and record a full audit trail without deleting the invoice.
+        """
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"error": "Only the Owner is authorized to void or cancel invoices."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        invoice = self.get_object()
+        serializer = InvoiceVoidInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voided = void_invoice(
+            invoice=invoice,
+            actor=request.user,
+            reason=serializer.validated_data["reason"],
+        )
+        return Response(self.get_serializer(voided).data, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
         """
@@ -2876,6 +2940,27 @@ class BillViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_200_OK,
         )
+
+    @action(detail=True, methods=["post"], url_path="void")
+    def void(self, request, pk=None):
+        """
+        Owner-only endpoint to void/cancel an invoice, reverse linked stock movements,
+        and record a full audit trail without deleting the invoice.
+        """
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"error": "Only the Owner is authorized to void or cancel invoices."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        invoice = self.get_object()
+        serializer = InvoiceVoidInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voided = void_invoice(
+            invoice=invoice,
+            actor=request.user,
+            reason=serializer.validated_data["reason"],
+        )
+        return Response(self.get_serializer(voided).data, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):

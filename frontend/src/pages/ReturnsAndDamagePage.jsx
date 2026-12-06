@@ -242,7 +242,8 @@ export default function ReturnsAndDamagePage() {
               <table className="w-full text-left text-sm text-slate-600">
                 <thead className="bg-slate-50/75 text-xs uppercase font-semibold text-slate-500 border-b border-slate-100">
                   <tr>
-                    <th className="px-5 py-3.5">Date</th>
+                    <th className="px-5 py-3.5">Return #</th>
+                    <th className="px-4 py-3.5">Date</th>
                     <th className="px-4 py-3.5">Salesman</th>
                     <th className="px-4 py-3.5">Destination Warehouse</th>
                     <th className="px-4 py-3.5">Product</th>
@@ -256,7 +257,10 @@ export default function ReturnsAndDamagePage() {
                 <tbody className="divide-y divide-slate-100">
                   {returnRequests.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50/50">
-                      <td className="px-5 py-3.5 text-xs text-slate-500 whitespace-nowrap">
+                      <td className="px-5 py-3.5 font-mono text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                        {r.return_number || '—'}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-slate-500 whitespace-nowrap">
                         {new Date(r.created_at).toLocaleDateString()}
                       </td>
                       <td className="px-4 py-3.5 font-medium text-slate-800">{r.salesman_name}</td>
@@ -343,7 +347,8 @@ export default function ReturnsAndDamagePage() {
               <table className="w-full text-left text-sm text-slate-600">
                 <thead className="bg-slate-50/75 text-xs uppercase font-semibold text-slate-500 border-b border-slate-100">
                   <tr>
-                    <th className="px-5 py-3.5">Date / Time</th>
+                    <th className="px-5 py-3.5">Damage #</th>
+                    <th className="px-4 py-3.5">Date / Time</th>
                     <th className="px-4 py-3.5">Product</th>
                     <th className="px-4 py-3.5">Location Found</th>
                     <th className="px-4 py-3.5 text-right">Quantity</th>
@@ -355,7 +360,10 @@ export default function ReturnsAndDamagePage() {
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {damageRecords.map((d) => (
                     <tr key={d.id} className="hover:bg-slate-50/50">
-                      <td className="px-5 py-3.5 font-mono text-slate-500 whitespace-nowrap">
+                      <td className="px-5 py-3.5 font-mono text-xs font-semibold text-rose-700 whitespace-nowrap">
+                        {d.damage_number || '—'}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-slate-500 whitespace-nowrap">
                         {new Date(d.created_at).toLocaleString()}
                       </td>
                       <td className="px-4 py-3.5 font-medium text-slate-800">{d.product_name}</td>

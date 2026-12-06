@@ -32,6 +32,14 @@ import {
   Eye,
 } from 'lucide-react'
 
+function getUaeTodayString() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date())
+  } catch {
+    return new Date().toISOString().split('T')[0]
+  }
+}
+
 export default function PaymentsPage() {
   const { user } = useAuth()
   const { isOnline } = usePWA()
@@ -61,12 +69,13 @@ export default function PaymentsPage() {
   const [invoicesLoading, setInvoicesLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState('')
   const [formData, setFormData] = useState({
     customerId: '',
     amount: '',
     paymentMethod: 'CASH',
     referenceNumber: '',
-    paymentDate: new Date().toISOString().split('T')[0],
+    paymentDate: getUaeTodayString(),
     notes: '',
     autoAllocate: true,
     allocations: {},
@@ -98,12 +107,13 @@ export default function PaymentsPage() {
   // Load active customers for modal
   const openRecordModal = useCallback(async (preselectedCustomerId = '') => {
     setShowRecordModal(true)
+    setSelectedInvoiceId('')
     setFormData({
       customerId: preselectedCustomerId,
       amount: '',
       paymentMethod: 'CASH',
       referenceNumber: '',
-      paymentDate: new Date().toISOString().split('T')[0],
+      paymentDate: getUaeTodayString(),
       notes: '',
       autoAllocate: true,
       allocations: {},
@@ -119,8 +129,9 @@ export default function PaymentsPage() {
     }
   }, [])
 
-  // When customer changes, load their balance and open invoices
+  // When customer changes, load their balance and previous unpaid / partially paid invoices
   const handleCustomerChange = useCallback(async (cId) => {
+    setSelectedInvoiceId('')
     setFormData((prev) => ({ ...prev, customerId: cId, allocations: {} }))
     if (!cId) {
       setCustomerInvoices([])
@@ -133,8 +144,12 @@ export default function PaymentsPage() {
         salesApi.getInvoices({ customer: cId, status: 'ISSUED,PARTIALLY_PAID' }),
         paymentsApi.getCustomerBalance(cId),
       ])
-      const list = Array.isArray(invRes) ? invRes : invRes.results || []
-      setCustomerInvoices(list.filter((inv) => Number(inv.outstanding_balance) > 0))
+      const openFromBal = Array.isArray(balRes?.open_invoices) ? balRes.open_invoices : null
+      const list = openFromBal || (Array.isArray(invRes) ? invRes : invRes.results || [])
+      const openOnly = list
+        .filter((inv) => Number(inv.outstanding_balance) > 0)
+        .sort((a, b) => String(a.invoice_date).localeCompare(String(b.invoice_date)))
+      setCustomerInvoices(openOnly)
       setCustomerBalance(balRes)
     } catch (err) {
       console.error('Failed to load customer balance or open invoices:', err)
@@ -152,9 +167,38 @@ export default function PaymentsPage() {
     }
   }, [searchParams, setSearchParams, openRecordModal, handleCustomerChange])
 
-  const handleManualAllocationChange = (invoiceId, val) => {
+  const handleSelectOriginalInvoice = (invoice) => {
+    const due = Number(invoice.outstanding_balance)
+    const currentAmt = Number(formData.amount || 0)
+    const nextAmt = currentAmt > 0 ? Math.min(currentAmt, due) : due
+    setSelectedInvoiceId(invoice.id)
     setFormData((prev) => ({
       ...prev,
+      amount: currentAmt > 0 ? prev.amount : due.toFixed(2),
+      autoAllocate: false,
+      allocations: { [invoice.id]: nextAmt.toFixed(2) },
+    }))
+  }
+
+  const handleAmountChange = (val) => {
+    const num = Number(val || 0)
+    setFormData((prev) => {
+      if (!prev.autoAllocate && selectedInvoiceId) {
+        const inv = customerInvoices.find((i) => i.id === selectedInvoiceId)
+        if (inv) {
+          const alloc = num > 0 ? Math.min(num, Number(inv.outstanding_balance)).toFixed(2) : ''
+          return { ...prev, amount: val, allocations: { [selectedInvoiceId]: alloc } }
+        }
+      }
+      return { ...prev, amount: val }
+    })
+  }
+
+  const handleManualAllocationChange = (invoiceId, val) => {
+    setSelectedInvoiceId('')
+    setFormData((prev) => ({
+      ...prev,
+      autoAllocate: false,
       allocations: {
         ...prev.allocations,
         [invoiceId]: val,
@@ -164,8 +208,10 @@ export default function PaymentsPage() {
 
   const handleMaxAllocation = (invoice) => {
     const balance = Number(invoice.outstanding_balance)
+    setSelectedInvoiceId(invoice.id)
     setFormData((prev) => ({
       ...prev,
+      autoAllocate: false,
       allocations: {
         ...prev.allocations,
         [invoice.id]: balance.toFixed(2),
@@ -588,7 +634,7 @@ export default function PaymentsPage() {
                     required
                     placeholder="0.00"
                     value={formData.amount}
-                    onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                    onChange={(e) => handleAmountChange(e.target.value)}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none font-bold"
                   />
                 </div>
@@ -641,58 +687,100 @@ export default function PaymentsPage() {
               <div className="pt-2 border-t">
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-xs font-semibold text-gray-700 uppercase tracking-wider">
-                    Invoice Allocation
+                    Unpaid &amp; Partially Paid Invoices ({customerInvoices.length})
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-emerald-700">
                     <input
                       type="checkbox"
                       checked={formData.autoAllocate}
-                      onChange={(e) => setFormData({ ...formData, autoAllocate: e.target.checked })}
+                      onChange={(e) => {
+                        const checked = e.target.checked
+                        if (checked) setSelectedInvoiceId('')
+                        setFormData({ ...formData, autoAllocate: checked })
+                      }}
                       className="rounded text-emerald-600 focus:ring-emerald-500"
                     />
                     FIFO Auto-allocate (Oldest Invoices First)
                   </label>
                 </div>
 
-                {!formData.autoAllocate && (
+                {formData.customerId && (
                   <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 space-y-2">
-                    <div className="text-xs text-gray-500">
-                      Specify manual allocations for open invoices:
+                    <div className="text-xs text-gray-600">
+                      {formData.autoAllocate
+                        ? 'Auto-allocate is ON (oldest unpaid invoices settled first). Click "Select" on any invoice below to allocate to a specific invoice:'
+                        : 'Select an original invoice or enter the exact amount to allocate:'}
                     </div>
                     {invoicesLoading ? (
-                      <div className="text-center py-4 text-xs text-gray-400">Loading open invoices...</div>
+                      <div className="text-center py-4 text-xs text-gray-400">Loading unpaid invoices...</div>
                     ) : customerInvoices.length === 0 ? (
                       <div className="text-center py-3 text-xs text-gray-500 italic">
                         No outstanding issued invoices for this customer. Payment will be held as unallocated credit balance.
                       </div>
                     ) : (
-                      <div className="space-y-2 max-h-48 overflow-y-auto">
-                        {customerInvoices.map((inv) => (
-                          <div key={inv.id} className="flex items-center justify-between bg-white p-2 rounded border border-gray-200 text-xs gap-2">
-                            <div>
-                              <div className="font-semibold text-gray-800">{inv.invoice_number}</div>
-                              <div className="text-gray-400">Date: {inv.invoice_date} | Due: {Number(inv.outstanding_balance).toFixed(2)} AED</div>
+                      <div className="space-y-2 max-h-52 overflow-y-auto">
+                        {customerInvoices.map((inv) => {
+                          const isSelected = !formData.autoAllocate && selectedInvoiceId === inv.id
+                          return (
+                            <div
+                              key={inv.id}
+                              className={`flex flex-col sm:flex-row sm:items-center justify-between p-2.5 rounded border text-xs gap-2 ${
+                                isSelected
+                                  ? 'bg-emerald-50 border-emerald-400'
+                                  : 'bg-white border-gray-200'
+                              }`}
+                            >
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-bold text-gray-900">{inv.invoice_number}</span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                    inv.status === 'PARTIALLY_PAID'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-blue-100 text-blue-800'
+                                  }`}>
+                                    {inv.status_display || inv.status}
+                                  </span>
+                                </div>
+                                <div className="text-gray-500 mt-0.5">
+                                  Date: {inv.invoice_date} | Total: {Number(inv.total_amount).toFixed(2)} | Paid: {Number(inv.total_paid || 0).toFixed(2)} | <strong className="text-rose-600">Due: {Number(inv.outstanding_balance).toFixed(2)} AED</strong>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectOriginalInvoice(inv)}
+                                  className={`px-2.5 py-1 rounded font-semibold text-[11px] cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                                  }`}
+                                >
+                                  {isSelected ? 'Selected' : 'Select'}
+                                </button>
+                                {!formData.autoAllocate && (
+                                  <>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      placeholder="0.00"
+                                      max={Number(inv.outstanding_balance)}
+                                      value={formData.allocations[inv.id] || ''}
+                                      onChange={(e) => handleManualAllocationChange(inv.id, e.target.value)}
+                                      className="w-24 px-2 py-1 border border-gray-300 rounded text-right font-medium bg-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMaxAllocation(inv)}
+                                      className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded font-semibold text-[10px] cursor-pointer"
+                                    >
+                                      Max
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="number"
-                                step="0.01"
-                                placeholder="0.00"
-                                max={Number(inv.outstanding_balance)}
-                                value={formData.allocations[inv.id] || ''}
-                                onChange={(e) => handleManualAllocationChange(inv.id, e.target.value)}
-                                className="w-24 px-2 py-1 border border-gray-300 rounded text-right font-medium"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleMaxAllocation(inv)}
-                                className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded font-semibold text-[10px]"
-                              >
-                                Max
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     )}
                   </div>

@@ -45,17 +45,12 @@ from .models import (
 
 def generate_financial_code(prefix: str, model_class, field_name: str) -> str:
     """
-    Generates human-readable financial identifiers:
-    e.g. PAY-20261109-0001, CHO-20261109-0001, EXP-20261109-0001
+    Generates human-readable financial identifiers using centralized
+    atomic UAE-timezone sequence generation:
+    e.g. PAY-20261207-0001, CHO-20261207-0001, EXP-20261207-0001
     """
-    date_str = timezone.localdate().strftime("%Y%m%d")
-    base_prefix = f"{prefix}-{date_str}"
-    count = model_class.objects.filter(**{f"{field_name}__startswith": base_prefix}).count() + 1
-    code = f"{base_prefix}-{count:04d}"
-    while model_class.objects.filter(**{field_name: code}).exists():
-        count += 1
-        code = f"{base_prefix}-{count:04d}"
-    return code
+    from .reference_service import generate_reference_number
+    return generate_reference_number(prefix, model_class, field_name)
 
 
 # ===========================================================================

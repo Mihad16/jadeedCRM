@@ -42,7 +42,9 @@ from .models import (
     OrderStatus,
     PackagingUnit,
     Payment,
+    PaymentAllocation,
     PaymentMethod,
+    PaymentStatus,
     Product,
     ProductPrice,
     SalesOrder,
@@ -193,16 +195,12 @@ def _resolve_sale_batch(
 
 def generate_business_code(prefix: str, model_class, field_name: str) -> str:
     """
-    Generates unique human-readable business identifiers:
-    e.g. SO-20261109-0001, DEL-20261109-0001, INV-20261109-0001
+    Generates unique human-readable business identifiers using centralized
+    atomic UAE-timezone sequence generation:
+    e.g. SO-20261207-0001, DEL-20261207-0001, INV-20261207-0001
     """
-    date_str = timezone.localdate().strftime("%Y%m%d")
-    count = model_class.objects.filter(**{f"{field_name}__startswith": f"{prefix}-{date_str}"}).count() + 1
-    code = f"{prefix}-{date_str}-{count:04d}"
-    while model_class.objects.filter(**{field_name: code}).exists():
-        count += 1
-        code = f"{prefix}-{date_str}-{count:04d}"
-    return code
+    from .reference_service import generate_reference_number
+    return generate_reference_number(prefix, model_class, field_name)
 
 
 def _make_scoped_idempotency_key(prefix: str, clean_key: str | None) -> str | None:
@@ -1907,6 +1905,131 @@ def reconcile_manual_reference(
             changes={
                 "external_reference": {"from": prev_ref, "to": clean_ref},
                 "attachment": attachment.name if attachment else None,
+            },
+        )
+        return locked_inv
+
+
+def void_invoice(
+    *,
+    invoice: Invoice,
+    actor: User,
+    reason: str,
+) -> Invoice:
+    """
+    Owner-only invoice void / cancellation workflow.
+    Preserves the original invoice and audit trail, blocks double cancellation,
+    requires reversing any confirmed payments first (never silently deletes payments
+    or allocations), and creates compensating REVERSAL stock movements for any
+    SALE movements deducted by this invoice.
+    """
+    if not actor or actor.role != UserRole.OWNER:
+        raise ValidationError({"error": "Only the Owner is authorized to void or cancel invoices."})
+
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        raise ValidationError({"reason": "A cancellation reason (at least 3 characters) is required."})
+
+    with transaction.atomic():
+        locked_inv = Invoice.objects.select_for_update().get(id=invoice.id)
+
+        if locked_inv.status == InvoiceStatus.CANCELLED:
+            raise ValidationError({"detail": f"Invoice {locked_inv.invoice_number} is already voided/cancelled."})
+
+        # Check confirmed payment allocations — require proper payment reversal first
+        confirmed_allocs = list(
+            PaymentAllocation.objects.filter(
+                invoice=locked_inv,
+                payment__status=PaymentStatus.CONFIRMED,
+            ).select_related("payment")
+        )
+        if confirmed_allocs:
+            pay_nums = sorted({a.payment.payment_number for a in confirmed_allocs})
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Cannot void invoice {locked_inv.invoice_number} because it has confirmed payment(s) "
+                        f"({', '.join(pay_nums)}). Reverse the linked payment(s) first via Payments & Collections."
+                    )
+                }
+            )
+
+        # Collect linked SALE stock movements (via DeliveryItem and/or manual DEDUCT_NOW)
+        sale_movements_by_id = {}
+        if locked_inv.delivery_id:
+            for d_item in DeliveryItem.objects.filter(
+                delivery_id=locked_inv.delivery_id,
+                movement__isnull=False,
+            ).select_related("movement", "movement__source_location", "movement__destination_location"):
+                mov = d_item.movement
+                if mov.movement_type == MovementType.SALE and not mov.is_reversed:
+                    sale_movements_by_id[mov.id] = mov
+
+        for mov in StockMovement.objects.filter(
+            reference_number=locked_inv.invoice_number,
+            movement_type=MovementType.SALE,
+            is_reversed=False,
+        ).select_related("source_location", "destination_location"):
+            sale_movements_by_id[mov.id] = mov
+
+        reversed_movement_refs = []
+        for orig_id, orig_mov in sale_movements_by_id.items():
+            orig = StockMovement.objects.select_for_update().get(id=orig_id)
+            if orig.is_reversed:
+                continue
+            if orig.source_location_id and orig.destination_location_id:
+                for loc_id in sorted([orig.source_location_id, orig.destination_location_id]):
+                    StockLocation.objects.select_for_update().get(id=loc_id)
+
+            rev_mov = StockMovement.objects.create(
+                product=orig.product,
+                batch=orig.batch,
+                source_location=orig.destination_location,
+                destination_location=orig.source_location,
+                movement_type=MovementType.REVERSAL,
+                quantity=orig.quantity,
+                packaging_unit=orig.packaging_unit,
+                base_quantity=orig.base_quantity,
+                movement_date=timezone.localdate(),
+                reference_number=f"VOID-{locked_inv.invoice_number}",
+                reversal_reason=clean_reason,
+                notes=f"Stock reversal for voided invoice {locked_inv.invoice_number}: {clean_reason}",
+                created_by=actor,
+            )
+            orig.is_reversed = True
+            orig.reversed_by_movement = rev_mov
+            orig.reversal_reason = clean_reason
+            orig.save(update_fields=["is_reversed", "reversed_by_movement", "reversal_reason"])
+            reversed_movement_refs.append(rev_mov.reference_number)
+
+        prev_status = locked_inv.status
+        now_ts = timezone.now()
+        locked_inv.status = InvoiceStatus.CANCELLED
+        locked_inv.cancelled_by = actor
+        locked_inv.cancelled_at = now_ts
+        locked_inv.cancellation_reason = clean_reason
+        locked_inv.updated_by = actor
+        locked_inv.save(
+            update_fields=[
+                "status",
+                "cancelled_by",
+                "cancelled_at",
+                "cancellation_reason",
+                "updated_by",
+                "updated_at",
+            ]
+        )
+
+        InvoiceAuditLog.objects.create(
+            invoice=locked_inv,
+            action=InvoiceAuditAction.CANCELLED,
+            actor=actor,
+            reason=clean_reason,
+            changes={
+                "previous_status": prev_status,
+                "new_status": InvoiceStatus.CANCELLED,
+                "cancelled_at": now_ts.isoformat(),
+                "reversed_stock_movements": len(reversed_movement_refs),
             },
         )
         return locked_inv

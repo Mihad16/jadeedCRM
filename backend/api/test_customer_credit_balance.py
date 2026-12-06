@@ -366,3 +366,78 @@ class CustomerCreditBalanceScenarioTests(APITestCase):
             self.assertIn("INV-STMT-01", xml_text)
             self.assertIn("INV-STMT-02", xml_text)
             self.assertIn("735.00", xml_text)
+
+    def test_yesterday_credit_invoice_partial_collection_today(self):
+        """
+        Scenario:
+        - Yesterday: INV-001 AED 1,000 CREDIT.
+        - Today: Salesman collects AED 400 against INV-001.
+        - Verify original invoice remains AED 1,000 on yesterday's date,
+          total_paid=400, outstanding=600, status=PARTIALLY_PAID,
+          no new invoice created, statement shows payment under today's date,
+          and today's sales revenue is 0.00.
+        """
+        today = timezone.localdate()
+        yesterday = today - timedelta(days=1)
+
+        inv = Invoice.objects.create(
+            invoice_number="INV-001",
+            customer=self.customer,
+            invoice_date=yesterday,
+            payment_mode=InvoicePaymentMode.CREDIT,
+            subtotal=Decimal("952.38"),
+            taxable_amount=Decimal("952.38"),
+            tax_amount=Decimal("47.62"),
+            total_amount=Decimal("1000.00"),
+            status=InvoiceStatus.ISSUED,
+            created_by=self.salesman,
+        )
+
+        # Salesman sees yesterday's unpaid invoice in balance & invoices endpoint
+        bal_before = self.client.get(f"/api/v1/customers/{self.customer.id}/balance/", **self._auth(self.salesman))
+        self.assertEqual(bal_before.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(bal_before.data["open_invoices"]), 1)
+        self.assertEqual(bal_before.data["open_invoices"][0]["invoice_number"], "INV-001")
+
+        # Today's partial collection linked explicitly to INV-001
+        pay_resp = self.client.post(
+            "/api/v1/payments/",
+            {
+                "customer_id": str(self.customer.id),
+                "amount": "400.00",
+                "payment_method": PaymentMethod.CASH,
+                "payment_date": str(today),
+                "auto_allocate": False,
+                "allocations": [{"invoice_id": str(inv.id), "amount": "400.00"}],
+            },
+            format="json",
+            **self._auth(self.salesman),
+        )
+        self.assertEqual(pay_resp.status_code, status.HTTP_201_CREATED, pay_resp.data)
+
+        # No new invoice created; original invoice date & total preserved
+        self.assertEqual(Invoice.objects.filter(customer=self.customer).count(), 1)
+        inv.refresh_from_db()
+        self.assertEqual(inv.invoice_date, yesterday)
+        self.assertEqual(inv.total_amount, Decimal("1000.00"))
+        self.assertEqual(inv.total_paid, Decimal("400.00"))
+        self.assertEqual(inv.outstanding_balance, Decimal("600.00"))
+        self.assertEqual(inv.status, InvoiceStatus.PARTIALLY_PAID)
+
+        # Statement shows payment under today's actual collection date
+        stmt = get_customer_statement(self.customer)
+        self.assertEqual(len(stmt["transactions"]), 2)
+        self.assertEqual(stmt["transactions"][0]["date"], str(yesterday))
+        self.assertEqual(stmt["transactions"][1]["date"], str(today))
+        self.assertEqual(stmt["transactions"][1]["credit"], 400.0)
+        self.assertEqual(stmt["closing_balance"], 600.0)
+
+        # Today's collection is NOT counted as today's sales revenue
+        fin_today = get_finance_overview_data(
+            period="custom",
+            start_date_str=str(today),
+            end_date_str=str(today),
+            requesting_user=self.manager,
+        )
+        self.assertEqual(Decimal(str(fin_today["sales"]["total_invoiced"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(fin_today["collections"]["total"])), Decimal("400.00"))

@@ -101,6 +101,11 @@ export const salesApi = {
     return res.data
   },
 
+  voidInvoice: async (id, reason) => {
+    const res = await api.post(`/invoices/${id}/void/`, { reason })
+    return res.data
+  },
+
   getInvoiceAttachmentUrl: async (invoiceId) => {
     const res = await api.get(`/invoices/${invoiceId}/attachment/`, {
       responseType: 'blob',
