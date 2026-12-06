@@ -21,6 +21,7 @@ import { authApi } from '../api/auth'
 import { paymentsApi } from '../api/payments'
 import { useAuth } from '../context/AuthContext'
 import { getPaymentModeMeta, printThermalInvoiceReceipt } from '../utils/invoicePrint'
+import ThermalReceiptPreviewModal from '../components/invoices/ThermalReceiptPreviewModal'
 import {
   FileText,
   Search,
@@ -151,6 +152,7 @@ export default function InvoiceManagementPage() {
 
   // View & PDF modals
   const [selectedInvoice, setSelectedInvoice] = useState(null)
+  const [thermalPreviewInvoice, setThermalPreviewInvoice] = useState(null)
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null)
   const [pdfLoading, setPdfLoading] = useState(false)
   const [downloadingId, setDownloadingId] = useState(null)
@@ -1453,8 +1455,11 @@ export default function InvoiceManagementPage() {
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <button
                 onClick={() => {
-                  const opened = printThermalInvoiceReceipt(selectedInvoice)
-                  if (!opened) handlePreviewPdf(selectedInvoice)
+                  if (selectedInvoice) {
+                    setThermalPreviewInvoice(selectedInvoice)
+                  } else {
+                    printThermalInvoiceReceipt(selectedInvoice)
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition cursor-pointer"
               >
@@ -2316,6 +2321,13 @@ export default function InvoiceManagementPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {thermalPreviewInvoice && (
+        <ThermalReceiptPreviewModal
+          invoice={thermalPreviewInvoice}
+          onClose={() => setThermalPreviewInvoice(null)}
+        />
       )}
 
       {/* PDF Viewer & Print Modal */}

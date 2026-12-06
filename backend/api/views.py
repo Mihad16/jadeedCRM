@@ -1581,8 +1581,11 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         qs = (
             Invoice.objects.select_related(
                 "customer",
+                "customer__assigned_salesman",
                 "sales_order",
+                "sales_order__salesman",
                 "delivery",
+                "delivery__salesman",
                 "stock_warehouse",
                 "stock_salesman",
                 "created_by",

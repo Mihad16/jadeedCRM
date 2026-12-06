@@ -15,6 +15,7 @@ import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
 import { usePWA } from '../context/PWAContext'
 import { getPaymentModeMeta, printThermalInvoiceReceipt } from '../utils/invoicePrint'
+import ThermalReceiptPreviewModal from '../components/invoices/ThermalReceiptPreviewModal'
 import {
   Zap,
   Plus,
@@ -80,6 +81,7 @@ export default function DirectSalesPage() {
   const [completedResult, setCompletedResult] = useState(null)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null)
+  const [thermalPreviewInvoice, setThermalPreviewInvoice] = useState(null)
   const [pdfLoading, setPdfLoading] = useState(false)
   const iframeRef = useRef(null)
 
@@ -365,11 +367,11 @@ export default function DirectSalesPage() {
   }
 
   const handleThermalPrint = () => {
-    if (!completedResult?.invoice) return
-    const opened = printThermalInvoiceReceipt(completedResult.invoice)
-    if (!opened) {
-      handlePreviewPdf()
+    if (!completedResult?.invoice) {
+      printThermalInvoiceReceipt(completedResult?.invoice)
+      return
     }
+    setThermalPreviewInvoice(completedResult.invoice)
   }
 
   const handleResetForNewSale = () => {
@@ -510,6 +512,13 @@ export default function DirectSalesPage() {
             </button>
           </div>
         </div>
+
+        {thermalPreviewInvoice && (
+          <ThermalReceiptPreviewModal
+            invoice={thermalPreviewInvoice}
+            onClose={() => setThermalPreviewInvoice(null)}
+          />
+        )}
 
         {/* PDF Preview & Print Modal */}
         {pdfPreviewUrl && (

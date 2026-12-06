@@ -1311,6 +1311,11 @@ class InvoiceSerializer(serializers.ModelSerializer):
     customer_area = serializers.CharField(source='customer.area', read_only=True)
     customer_address = serializers.SerializerMethodField()
     customer_trn = serializers.SerializerMethodField()
+    company_name = serializers.SerializerMethodField()
+    company_address = serializers.SerializerMethodField()
+    company_phone = serializers.SerializerMethodField()
+    company_email = serializers.SerializerMethodField()
+    company_trn = serializers.SerializerMethodField()
     order_number = serializers.CharField(source='sales_order.order_number', read_only=True)
     delivery_number = serializers.CharField(source='delivery.delivery_number', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
@@ -1319,6 +1324,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
     stock_treatment_display = serializers.CharField(source='get_stock_treatment_display', read_only=True)
     stock_warehouse_name = serializers.CharField(source='stock_warehouse.name', read_only=True)
     stock_salesman_name = serializers.SerializerMethodField()
+    salesman_name = serializers.SerializerMethodField()
+    salesman_phone = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     updated_by_name = serializers.SerializerMethodField()
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
@@ -1345,6 +1352,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'stock_warehouse_name',
             'stock_salesman',
             'stock_salesman_name',
+            'salesman_name',
+            'salesman_phone',
             'customer',
             'customer_name',
             'customer_phone',
@@ -1398,6 +1407,50 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
     def get_customer_trn(self, obj) -> str:
         return obj.customer_trn or (obj.customer.trn if obj.customer else '')
+
+    def _company_profile(self):
+        if not hasattr(self, '_cached_company_profile'):
+            from .sales_service import get_company_tax_profile
+            self._cached_company_profile = get_company_tax_profile()
+        return self._cached_company_profile
+
+    def get_company_name(self, obj) -> str:
+        return obj.company_name or self._company_profile().get('company_name', '')
+
+    def get_company_address(self, obj) -> str:
+        return obj.company_address or self._company_profile().get('company_address', '')
+
+    def get_company_phone(self, obj) -> str:
+        return obj.company_phone or self._company_profile().get('company_phone', '')
+
+    def get_company_email(self, obj) -> str:
+        return obj.company_email or self._company_profile().get('company_email', '')
+
+    def get_company_trn(self, obj) -> str:
+        return obj.company_trn or self._company_profile().get('company_trn', '')
+
+    def _resolve_salesman(self, obj):
+        if obj.sales_order_id and obj.sales_order and obj.sales_order.salesman_id:
+            return obj.sales_order.salesman
+        if obj.delivery_id and obj.delivery and obj.delivery.salesman_id:
+            return obj.delivery.salesman
+        if obj.stock_salesman_id and obj.stock_salesman:
+            return obj.stock_salesman
+        if obj.customer_id and obj.customer and obj.customer.assigned_salesman_id:
+            return obj.customer.assigned_salesman
+        return obj.created_by
+
+    def get_salesman_name(self, obj) -> str:
+        salesman = self._resolve_salesman(obj)
+        if salesman:
+            return salesman.get_full_name() or salesman.email
+        return ''
+
+    def get_salesman_phone(self, obj) -> str:
+        salesman = self._resolve_salesman(obj)
+        if salesman:
+            return getattr(salesman, 'phone_number', '') or ''
+        return ''
 
     def get_stock_salesman_name(self, obj) -> str:
         if obj.stock_salesman:
