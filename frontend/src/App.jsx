@@ -122,13 +122,13 @@ export default function App() {
                 <Route path="finance" element={<FinanceOverviewPage />} />
                 <Route path="finance/overview" element={<FinanceOverviewPage />} />
                 <Route path="bills" element={<BillsPage />} />
-                <Route path="statement" element={<CustomerStatementPage />} />
                 <Route path="cash-handovers" element={<CashHandoverPage />} />
               </Route>
 
-              {/* Day 6 & 7: Salesman Collections, Expenses & Closings */}
+              {/* Day 6 & 7: Salesman Collections, Statements, Expenses & Closings */}
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'ACCOUNTANT']} />}>
                 <Route path="payments" element={<PaymentsPage />} />
+                <Route path="statement" element={<CustomerStatementPage />} />
                 <Route path="expenses" element={<ExpensesPage />} />
                 <Route path="daily-closings" element={<DailyClosingsPage />} />
               </Route>

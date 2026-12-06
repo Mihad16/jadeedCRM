@@ -13,7 +13,7 @@ Enforces:
 from decimal import Decimal, ROUND_HALF_UP
 import uuid
 from django.conf import settings
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -95,8 +95,10 @@ def record_payment(
         raise ValidationError({"amount": "Payment amount must be greater than zero."})
 
     # Check Idempotency Key
-    if idempotency_key:
-        existing = Payment.objects.filter(idempotency_key=idempotency_key).first()
+    clean_idempotency_key = idempotency_key.strip() if isinstance(idempotency_key, str) else idempotency_key
+    clean_idempotency_key = clean_idempotency_key or None
+    if clean_idempotency_key:
+        existing = Payment.objects.filter(idempotency_key=clean_idempotency_key).first()
         if existing:
             return existing
 
@@ -111,98 +113,105 @@ def record_payment(
             {"non_field_errors": [f"Cannot record payments for {tx_payment_date} because Daily Closing for salesman {received_by.get_full_name() or received_by.email} is already APPROVED. Authorized reopening is required."]}
         )
 
-    with transaction.atomic():
-        payment_number = generate_financial_code("PAY", Payment, "payment_number")
-        payment = Payment.objects.create(
-            payment_number=payment_number,
-            customer=customer,
-            received_by=received_by,
-            payment_date=tx_payment_date,
-            amount=pay_amount,
-            payment_method=payment_method,
-            reference_number=reference_number or "",
-            notes=notes or "",
-            status=PaymentStatus.CONFIRMED,
-            idempotency_key=idempotency_key,
-        )
-
-        remaining_unallocated = pay_amount
-
-        # 1. Explicit invoice allocations
-        if invoice_allocations:
-            for item in invoice_allocations:
-                inv_id = item.get("invoice_id")
-                alloc_amt = Decimal(str(item.get("amount", "0"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                if alloc_amt <= Decimal("0.00"):
-                    continue
-
-                if alloc_amt > remaining_unallocated:
-                    raise ValidationError(
-                        {"allocations": f"Allocated amount ({alloc_amt}) exceeds available unallocated payment amount ({remaining_unallocated})."}
-                    )
-
-                invoice = Invoice.objects.select_for_update().filter(id=inv_id, customer=customer).first()
-                if not invoice:
-                    raise ValidationError({"allocations": f"Invoice '{inv_id}' does not belong to this customer or does not exist."})
-
-                if invoice.status in [InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]:
-                    raise ValidationError({"allocations": f"Cannot allocate payment to {invoice.status} invoice {invoice.invoice_number}."})
-
-                current_outstanding = invoice.outstanding_balance
-                if alloc_amt > current_outstanding:
-                    raise ValidationError(
-                        {"allocations": f"Allocation ({alloc_amt} AED) exceeds outstanding balance ({current_outstanding} AED) for invoice {invoice.invoice_number}."}
-                    )
-
-                PaymentAllocation.objects.create(
-                    payment=payment,
-                    invoice=invoice,
-                    allocated_amount=alloc_amt,
-                )
-                remaining_unallocated -= alloc_amt
-
-                # Update invoice status
-                new_outstanding = invoice.outstanding_balance
-                if new_outstanding == Decimal("0.00"):
-                    invoice.status = InvoiceStatus.PAID
-                else:
-                    invoice.status = InvoiceStatus.PARTIALLY_PAID
-                invoice.save(update_fields=["status", "updated_at"])
-
-        # 2. Auto-allocate against open invoices (FIFO) if requested
-        elif auto_allocate and remaining_unallocated > Decimal("0.00"):
-            open_invoices = (
-                Invoice.objects.select_for_update()
-                .filter(
-                    customer=customer,
-                    status__in=[InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID],
-                )
-                .order_by("invoice_date", "created_at")
+    try:
+        with transaction.atomic():
+            payment_number = generate_financial_code("PAY", Payment, "payment_number")
+            payment = Payment.objects.create(
+                payment_number=payment_number,
+                customer=customer,
+                received_by=received_by,
+                payment_date=tx_payment_date,
+                amount=pay_amount,
+                payment_method=payment_method,
+                reference_number=reference_number or "",
+                notes=notes or "",
+                status=PaymentStatus.CONFIRMED,
+                idempotency_key=clean_idempotency_key,
             )
 
-            for invoice in open_invoices:
-                if remaining_unallocated <= Decimal("0.00"):
-                    break
+            remaining_unallocated = pay_amount
 
-                out_bal = invoice.outstanding_balance
-                if out_bal <= Decimal("0.00"):
-                    continue
+            # 1. Explicit invoice allocations
+            if invoice_allocations:
+                for item in invoice_allocations:
+                    inv_id = item.get("invoice_id")
+                    alloc_amt = Decimal(str(item.get("amount", "0"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    if alloc_amt <= Decimal("0.00"):
+                        continue
 
-                alloc_amt = min(remaining_unallocated, out_bal)
-                PaymentAllocation.objects.create(
-                    payment=payment,
-                    invoice=invoice,
-                    allocated_amount=alloc_amt,
+                    if alloc_amt > remaining_unallocated:
+                        raise ValidationError(
+                            {"allocations": f"Allocated amount ({alloc_amt}) exceeds available unallocated payment amount ({remaining_unallocated})."}
+                        )
+
+                    invoice = Invoice.objects.select_for_update().filter(id=inv_id, customer=customer).first()
+                    if not invoice:
+                        raise ValidationError({"allocations": f"Invoice '{inv_id}' does not belong to this customer or does not exist."})
+
+                    if invoice.status in [InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]:
+                        raise ValidationError({"allocations": f"Cannot allocate payment to {invoice.status} invoice {invoice.invoice_number}."})
+
+                    current_outstanding = invoice.outstanding_balance
+                    if alloc_amt > current_outstanding:
+                        raise ValidationError(
+                            {"allocations": f"Allocation ({alloc_amt} AED) exceeds outstanding balance ({current_outstanding} AED) for invoice {invoice.invoice_number}."}
+                        )
+
+                    PaymentAllocation.objects.create(
+                        payment=payment,
+                        invoice=invoice,
+                        allocated_amount=alloc_amt,
+                    )
+                    remaining_unallocated -= alloc_amt
+
+                    # Update invoice status
+                    new_outstanding = invoice.outstanding_balance
+                    if new_outstanding == Decimal("0.00"):
+                        invoice.status = InvoiceStatus.PAID
+                    else:
+                        invoice.status = InvoiceStatus.PARTIALLY_PAID
+                    invoice.save(update_fields=["status", "updated_at"])
+
+            # 2. Auto-allocate against open invoices (FIFO) if requested
+            elif auto_allocate and remaining_unallocated > Decimal("0.00"):
+                open_invoices = (
+                    Invoice.objects.select_for_update()
+                    .filter(
+                        customer=customer,
+                        status__in=[InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID],
+                    )
+                    .order_by("invoice_date", "created_at")
                 )
-                remaining_unallocated -= alloc_amt
 
-                if invoice.outstanding_balance == Decimal("0.00"):
-                    invoice.status = InvoiceStatus.PAID
-                else:
-                    invoice.status = InvoiceStatus.PARTIALLY_PAID
-                invoice.save(update_fields=["status", "updated_at"])
+                for invoice in open_invoices:
+                    if remaining_unallocated <= Decimal("0.00"):
+                        break
 
-        return payment
+                    out_bal = invoice.outstanding_balance
+                    if out_bal <= Decimal("0.00"):
+                        continue
+
+                    alloc_amt = min(remaining_unallocated, out_bal)
+                    PaymentAllocation.objects.create(
+                        payment=payment,
+                        invoice=invoice,
+                        allocated_amount=alloc_amt,
+                    )
+                    remaining_unallocated -= alloc_amt
+
+                    if invoice.outstanding_balance == Decimal("0.00"):
+                        invoice.status = InvoiceStatus.PAID
+                    else:
+                        invoice.status = InvoiceStatus.PARTIALLY_PAID
+                    invoice.save(update_fields=["status", "updated_at"])
+
+            return payment
+    except IntegrityError:
+        if clean_idempotency_key:
+            existing = Payment.objects.filter(idempotency_key=clean_idempotency_key).first()
+            if existing:
+                return existing
+        raise
 
 
 def allocate_payment(payment: Payment, allocations_data: list) -> list[PaymentAllocation]:
@@ -323,6 +332,14 @@ def get_customer_account_balance(customer: Customer) -> dict:
     )
 
     total_invoiced = valid_invoices.aggregate(models.Sum("total_amount"))["total_amount__sum"] or Decimal("0.00")
+    total_credit_sales = (
+        valid_invoices.filter(payment_mode=InvoicePaymentMode.CREDIT).aggregate(models.Sum("total_amount"))["total_amount__sum"]
+        or Decimal("0.00")
+    )
+    total_cash_sales = (
+        valid_invoices.filter(payment_mode=InvoicePaymentMode.CASH).aggregate(models.Sum("total_amount"))["total_amount__sum"]
+        or Decimal("0.00")
+    )
 
     confirmed_payments = Payment.objects.filter(
         customer=customer,
@@ -341,6 +358,13 @@ def get_customer_account_balance(customer: Customer) -> dict:
 
     total_outstanding = max(Decimal("0.00"), total_invoiced - total_allocated)
     unallocated_payments = max(Decimal("0.00"), total_payments - total_allocated)
+    net_balance = total_outstanding - unallocated_payments
+    outstanding_balance = max(Decimal("0.00"), total_invoiced - total_payments)
+    available_credit = (
+        max(Decimal("0.00"), customer.credit_limit - outstanding_balance)
+        if customer.credit_limit > Decimal("0.00")
+        else Decimal("0.00")
+    )
 
     open_invoices_qs = Invoice.objects.filter(
         customer=customer,
@@ -369,59 +393,119 @@ def get_customer_account_balance(customer: Customer) -> dict:
         "customer_name": customer.name,
         "credit_limit": customer.credit_limit,
         "total_invoiced": total_invoiced,
+        "total_credit_sales": total_credit_sales,
+        "total_cash_sales": total_cash_sales,
         "total_payments": total_payments,
         "total_allocated": total_allocated,
         "outstanding_receivables": total_outstanding,
+        "outstanding_balance": outstanding_balance,
+        "available_credit": available_credit,
         "unallocated_payments": unallocated_payments,
-        "net_balance": total_outstanding - unallocated_payments,
+        "net_balance": net_balance,
         "open_invoices": open_invoices,
     }
 
 
-def get_customer_statement(customer: Customer, start_date=None, end_date=None) -> dict:
+def get_customer_statement(customer: Customer, start_date=None, end_date=None, transaction_type: str | None = None) -> dict:
     """
     Generates a full chronological statement of account:
-      - Debits: Invoices issued
+      - Debits: Invoices issued (Credit Sales & Cash/Card/Bank Sales)
       - Credits: Payments confirmed
-      - Running Balance
+      - Running Balance (always computed chronologically across all transactions)
+      - Optional transaction_type filter ('ALL', 'CREDIT_SALE', 'CASH_SALE', 'PAYMENT', 'INVOICE')
     """
+    valid_statuses = [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.PAID]
     invoices_qs = Invoice.objects.filter(
         customer=customer,
-        status__in=[InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.PAID],
-    )
+        status__in=valid_statuses,
+    ).select_related("sales_order", "created_by")
     payments_qs = Payment.objects.filter(
         customer=customer,
         status=PaymentStatus.CONFIRMED,
-    )
+    ).select_related("received_by")
 
+    opening_balance = Decimal("0.00")
     if start_date:
+        prior_invoiced = (
+            Invoice.objects.filter(
+                customer=customer,
+                status__in=valid_statuses,
+                invoice_date__lt=start_date,
+            ).aggregate(models.Sum("total_amount"))["total_amount__sum"]
+            or Decimal("0.00")
+        )
+        prior_payments = (
+            Payment.objects.filter(
+                customer=customer,
+                status=PaymentStatus.CONFIRMED,
+                payment_date__lt=start_date,
+            ).aggregate(models.Sum("amount"))["amount__sum"]
+            or Decimal("0.00")
+        )
+        opening_balance = prior_invoiced - prior_payments
         invoices_qs = invoices_qs.filter(invoice_date__gte=start_date)
         payments_qs = payments_qs.filter(payment_date__gte=start_date)
     if end_date:
         invoices_qs = invoices_qs.filter(invoice_date__lte=end_date)
         payments_qs = payments_qs.filter(payment_date__lte=end_date)
 
+    total_credit_sales = (
+        invoices_qs.filter(payment_mode=InvoicePaymentMode.CREDIT).aggregate(models.Sum("total_amount"))["total_amount__sum"]
+        or Decimal("0.00")
+    )
+    total_cash_sales = (
+        invoices_qs.exclude(payment_mode=InvoicePaymentMode.CREDIT).aggregate(models.Sum("total_amount"))["total_amount__sum"]
+        or Decimal("0.00")
+    )
+    total_discounts = (
+        invoices_qs.aggregate(models.Sum("discount_amount"))["discount_amount__sum"]
+        or Decimal("0.00")
+    )
+
     entries = []
 
     for inv in invoices_qs:
+        mode_label = inv.get_payment_mode_display()
+        recorder_name = (inv.created_by.get_full_name() or inv.created_by.email) if inv.created_by_id else ""
+        category = "CREDIT_SALE" if inv.payment_mode == InvoicePaymentMode.CREDIT else "CASH_SALE"
+        ref = inv.invoice_number
+        if inv.external_reference:
+            ref = f"{inv.invoice_number} ({inv.external_reference})"
         entries.append({
             "date": inv.invoice_date,
             "created_at": inv.created_at,
+            "date_time": f"{inv.invoice_date} {timezone.localtime(inv.created_at).strftime('%H:%M')}" if inv.created_at else str(inv.invoice_date),
             "type": "INVOICE",
-            "reference": inv.invoice_number,
-            "description": f"Egg Supplies - Tax Invoice (VAT 5%)",
+            "category": category,
+            "reference": ref,
+            "description": f"{mode_label} Sale - Tax Invoice (VAT 5%)" + (f" [Order {inv.sales_order.order_number}]" if inv.sales_order_id else ""),
+            "payment_mode": inv.payment_mode,
+            "payment_method": mode_label,
+            "recorded_by": recorder_name,
+            "received_by_name": recorder_name,
             "debit": inv.total_amount,
             "credit": Decimal("0.00"),
-            "order_number": inv.order_number if hasattr(inv, "order_number") else "",
+            "order_number": inv.sales_order.order_number if inv.sales_order_id else "",
         })
 
     for pay in payments_qs:
+        collector_name = (pay.received_by.get_full_name() or pay.received_by.email) if pay.received_by_id else ""
+        method_label = pay.get_payment_method_display()
         entries.append({
             "date": pay.payment_date,
             "created_at": pay.created_at,
+            "date_time": f"{pay.payment_date} {timezone.localtime(pay.created_at).strftime('%H:%M')}" if pay.created_at else str(pay.payment_date),
             "type": "PAYMENT",
+            "category": "PAYMENT",
             "reference": pay.payment_number,
-            "description": f"Payment received via {pay.get_payment_method_display()}" + (f" ({pay.reference_number})" if pay.reference_number else ""),
+            "description": (
+                f"Payment received via {method_label}"
+                + (f" ({pay.reference_number})" if pay.reference_number else "")
+            ),
+            "payment_mode": pay.payment_method,
+            "payment_method": method_label,
+            "recorded_by": collector_name,
+            "received_by_name": collector_name,
             "debit": Decimal("0.00"),
             "credit": pay.amount,
             "order_number": "",
@@ -430,8 +514,8 @@ def get_customer_statement(customer: Customer, start_date=None, end_date=None) -
     # Sort chronologically
     entries.sort(key=lambda x: (x["date"], x["created_at"]))
 
-    running_balance = Decimal("0.00")
-    statement_lines = []
+    running_balance = opening_balance
+    all_lines = []
     total_debit = Decimal("0.00")
     total_credit = Decimal("0.00")
 
@@ -439,15 +523,34 @@ def get_customer_statement(customer: Customer, start_date=None, end_date=None) -
         running_balance = running_balance + e["debit"] - e["credit"]
         total_debit += e["debit"]
         total_credit += e["credit"]
-        statement_lines.append({
+        all_lines.append({
             "date": str(e["date"]),
+            "date_time": e["date_time"],
+            "timestamp": e["created_at"].isoformat() if e["created_at"] else "",
             "type": e["type"],
+            "category": e["category"],
             "reference": e["reference"],
             "description": e["description"],
+            "payment_mode": e["payment_mode"],
+            "payment_method": e["payment_method"],
+            "recorded_by": e["recorded_by"],
+            "received_by_name": e["received_by_name"],
             "debit": float(e["debit"]),
             "credit": float(e["credit"]),
             "balance": float(running_balance),
+            "running_balance": float(running_balance),
         })
+
+    tx_filter = (transaction_type or "").strip().upper()
+    if tx_filter and tx_filter != "ALL":
+        if tx_filter == "INVOICE":
+            statement_lines = [line for line in all_lines if line["type"] == "INVOICE"]
+        else:
+            statement_lines = [line for line in all_lines if line["category"] == tx_filter]
+    else:
+        statement_lines = all_lines
+
+    outstanding_bal = max(Decimal("0.00"), running_balance)
 
     return {
         "customer": {
@@ -457,15 +560,38 @@ def get_customer_statement(customer: Customer, start_date=None, end_date=None) -
             "phone": customer.phone,
             "address": customer.address,
             "area": customer.area,
+            "trn": customer.trn or "",
             "credit_limit": float(customer.credit_limit),
         },
         "period": {
             "start_date": str(start_date) if start_date else None,
             "end_date": str(end_date) if end_date else None,
+            "transaction_type": tx_filter or "ALL",
         },
+        "opening_balance": float(opening_balance),
+        "total_credit_sales": float(total_credit_sales),
+        "total_cash_sales": float(total_cash_sales),
+        "total_discounts": float(total_discounts),
+        "total_invoiced": float(total_debit),
+        "total_payments": float(total_credit),
         "total_debit": float(total_debit),
         "total_credit": float(total_credit),
         "closing_balance": float(running_balance),
+        "outstanding_balance": float(outstanding_bal),
+        "summary": {
+            "opening_balance": float(opening_balance),
+            "credit_sales": float(total_credit_sales),
+            "cash_sales": float(total_cash_sales),
+            "payments_received": float(total_credit),
+            "additional_charges": 0.0,
+            "customer_expenses": 0.0,
+            "sales_returns": 0.0,
+            "discounts": float(total_discounts),
+            "debit_adjustments": 0.0,
+            "credit_adjustments": 0.0,
+            "closing_balance": float(running_balance),
+            "outstanding_balance": float(outstanding_bal),
+        },
         "transactions": statement_lines,
     }
 

@@ -21,6 +21,7 @@ import SalesmanInventoryPage from '../pages/SalesmanInventoryPage'
 import DirectSalesPage from '../pages/DirectSalesPage'
 import InvoiceManagementPage from '../pages/InvoiceManagementPage'
 import PaymentsPage from '../pages/PaymentsPage'
+import CustomerStatementPage from '../pages/CustomerStatementPage'
 import ReturnsAndDamagePage from '../pages/ReturnsAndDamagePage'
 import ExpensesPage from '../pages/ExpensesPage'
 import DailyClosingsPage from '../pages/DailyClosingsPage'
@@ -121,8 +122,9 @@ export default function SalesmanApp() {
             <Route path="invoices" element={<InvoiceManagementPage />} />
             <Route path="invoices/:id" element={<InvoiceManagementPage />} />
 
-            {/* 7. Customer Payments */}
+            {/* 7. Customer Payments & Statements */}
             <Route path="payments" element={<PaymentsPage />} />
+            <Route path="statement" element={<CustomerStatementPage />} />
 
             {/* 8. Returns and Damaged Eggs */}
             <Route path="returns" element={<ReturnsAndDamagePage />} />

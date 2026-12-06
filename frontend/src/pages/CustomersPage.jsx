@@ -5,7 +5,9 @@
  * Respects salesman assignment boundaries.
  */
 import { useState, useEffect, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { customerApi } from '../api/customers'
+import { paymentsApi } from '../api/payments'
 import { authApi } from '../api/auth'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -29,6 +31,8 @@ import {
   Store,
   Utensils,
   Package,
+  FileText,
+  DollarSign,
 } from 'lucide-react'
 
 const CUSTOMER_TYPE_LABELS = {
@@ -48,6 +52,7 @@ const CUSTOMER_TYPE_ICONS = {
 }
 
 export default function CustomersPage() {
+  const navigate = useNavigate()
   const { user, isSalesman, isOwner, isManager } = useAuth()
   const [customers, setCustomers] = useState([])
   const [salesmen, setSalesmen] = useState([])
@@ -62,6 +67,9 @@ export default function CustomersPage() {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [viewingCustomer, setViewingCustomer] = useState(null)
+  const [customerBalance, setCustomerBalance] = useState(null)
+  const [customerStatement, setCustomerStatement] = useState(null)
+  const [ledgerLoading, setLedgerLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   // Form State
@@ -115,6 +123,37 @@ export default function CustomersPage() {
     }, 250)
     return () => clearTimeout(delayDebounce)
   }, [fetchCustomers])
+
+  // Load customer credit balance & transaction history when drawer opens
+  useEffect(() => {
+    if (!viewingCustomer?.id) {
+      setCustomerBalance(null)
+      setCustomerStatement(null)
+      return
+    }
+    let cancelled = false
+    async function loadCustomerLedger() {
+      setLedgerLoading(true)
+      try {
+        const [balData, stmtData] = await Promise.all([
+          paymentsApi.getCustomerBalance(viewingCustomer.id),
+          paymentsApi.getCustomerStatement(viewingCustomer.id),
+        ])
+        if (!cancelled) {
+          setCustomerBalance(balData)
+          setCustomerStatement(stmtData)
+        }
+      } catch (err) {
+        console.error('Failed to load customer ledger:', err)
+      } finally {
+        if (!cancelled) setLedgerLoading(false)
+      }
+    }
+    loadCustomerLedger()
+    return () => {
+      cancelled = true
+    }
+  }, [viewingCustomer])
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -327,6 +366,7 @@ export default function CustomersPage() {
                   <th className="px-5 py-3">Type</th>
                   <th className="px-5 py-3">Phone & Area</th>
                   <th className="px-5 py-3">Credit Limit</th>
+                  <th className="px-5 py-3">Outstanding Balance</th>
                   <th className="px-5 py-3">Assigned Salesman</th>
                   <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Actions</th>
@@ -363,6 +403,20 @@ export default function CustomersPage() {
                       </td>
                       <td className="px-5 py-3.5 text-xs font-semibold text-slate-800">
                         AED {parseFloat(c.credit_limit || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs">
+                        {parseFloat(c.outstanding_balance || 0) > 0 ? (
+                          <span className="font-bold text-rose-600">
+                            AED {parseFloat(c.outstanding_balance || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}
+                          </span>
+                        ) : (
+                          <span className="font-medium text-emerald-600">AED 0.00</span>
+                        )}
+                        {parseFloat(c.total_credit_sales || 0) > 0 && (
+                          <div className="text-[11px] text-slate-400">
+                            Credit: AED {parseFloat(c.total_credit_sales || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}
+                          </div>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-xs">
                         {c.assigned_salesman_detail ? (
@@ -686,19 +740,92 @@ export default function CustomersPage() {
                   )}
                 </div>
 
-                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-slate-600 flex items-center gap-1">
+                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-700 flex items-center gap-1">
                       <CreditCard size={14} className="text-green-600" />
-                      Credit Limit:
+                      Credit & Balance Summary
                     </span>
-                    <span className="font-bold text-sm text-slate-900">
-                      AED {parseFloat(viewingCustomer.credit_limit || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}
+                    <span className="text-[11px] text-slate-500">
+                      Limit: AED {parseFloat(viewingCustomer.credit_limit || 0).toLocaleString('en-AE', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    Maximum credit balance permitted before orders require cash on delivery.
-                  </p>
+
+                  {ledgerLoading ? (
+                    <div className="py-3 text-center text-slate-400 flex items-center justify-center gap-1.5">
+                      <Loader2 size={14} className="animate-spin" /> Loading credit ledger...
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                        <p className="text-[10px] font-semibold text-slate-500 uppercase">Credit Sales</p>
+                        <p className="text-xs font-bold text-slate-900 mt-0.5">
+                          AED {Number(customerBalance?.total_credit_sales ?? viewingCustomer.total_credit_sales ?? 0).toLocaleString('en-AE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </p>
+                      </div>
+                      <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                        <p className="text-[10px] font-semibold text-slate-500 uppercase">Payments Received</p>
+                        <p className="text-xs font-bold text-emerald-700 mt-0.5">
+                          AED {Number(customerBalance?.total_payments ?? viewingCustomer.total_payments ?? 0).toLocaleString('en-AE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </p>
+                      </div>
+                      <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                        <p className="text-[10px] font-semibold text-slate-500 uppercase">Outstanding</p>
+                        <p className={`text-xs font-bold mt-0.5 ${Number(customerBalance?.outstanding_balance ?? viewingCustomer.outstanding_balance ?? 0) > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                          AED {Number(customerBalance?.outstanding_balance ?? viewingCustomer.outstanding_balance ?? 0).toLocaleString('en-AE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Transaction History */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider">
+                      Transaction History ({customerStatement?.transactions?.length || 0})
+                    </p>
+                  </div>
+                  {ledgerLoading ? null : !customerStatement || customerStatement.transactions.length === 0 ? (
+                    <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-slate-500 text-center">
+                      No invoices or payments recorded yet.
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden max-h-56 overflow-y-auto divide-y divide-slate-100">
+                      {customerStatement.transactions.map((tx, idx) => (
+                        <div key={idx} className="p-2.5 bg-white flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                tx.type === 'INVOICE'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}>
+                                {tx.type === 'INVOICE' ? 'Sale' : 'Payment'}
+                              </span>
+                              <span className="font-mono font-semibold text-slate-800">{tx.reference}</span>
+                              <span className="text-slate-400">{tx.date}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">{tx.description}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            {Number(tx.debit) > 0 ? (
+                              <div className="font-mono font-semibold text-blue-700">
+                                +{Number(tx.debit).toFixed(2)}
+                              </div>
+                            ) : (
+                              <div className="font-mono font-semibold text-emerald-700">
+                                -{Number(tx.credit).toFixed(2)}
+                              </div>
+                            )}
+                            <div className="text-[10px] font-mono text-slate-400">
+                              Bal: {Number(tx.running_balance ?? tx.balance ?? 0).toFixed(2)}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -721,7 +848,27 @@ export default function CustomersPage() {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+              <button
+                onClick={() => {
+                  const cid = viewingCustomer.id
+                  setViewingCustomer(null)
+                  navigate(`/payments?customer=${cid}`)
+                }}
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                <DollarSign size={13} /> Collect Payment
+              </button>
+              <button
+                onClick={() => {
+                  const cid = viewingCustomer.id
+                  setViewingCustomer(null)
+                  navigate(`/statement?customer=${cid}`)
+                }}
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                <FileText size={13} /> Statement
+              </button>
               <button
                 onClick={() => {
                   setViewingCustomer(null)

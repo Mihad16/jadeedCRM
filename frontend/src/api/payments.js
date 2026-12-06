@@ -88,9 +88,9 @@ export const paymentsApi = {
     return res.data
   },
 
-  downloadStatementCsv: async (customerId, customerCode = 'Statement') => {
+  downloadStatementCsv: async (customerId, customerCode = 'Statement', params = {}) => {
     const res = await api.get(`/customers/${customerId}/statement/`, {
-      params: { format: 'csv' },
+      params: { ...params, format: 'csv' },
       responseType: 'blob',
     })
     const url = window.URL.createObjectURL(new Blob([res.data], { type: 'text/csv' }))
@@ -100,11 +100,31 @@ export const paymentsApi = {
     document.body.appendChild(link)
     link.click()
     link.remove()
+    window.URL.revokeObjectURL(url)
   },
 
-  downloadStatementPdf: async (customerId, customerCode = 'Statement') => {
+  downloadStatementExcel: async (customerId, customerCode = 'Statement', params = {}) => {
     const res = await api.get(`/customers/${customerId}/statement/`, {
-      params: { format: 'pdf' },
+      params: { ...params, format: 'xlsx' },
+      responseType: 'blob',
+    })
+    const url = window.URL.createObjectURL(
+      new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      })
+    )
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', `Statement_${customerCode}.xlsx`)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(url)
+  },
+
+  downloadStatementPdf: async (customerId, customerCode = 'Statement', params = {}) => {
+    const res = await api.get(`/customers/${customerId}/statement/`, {
+      params: { ...params, format: 'pdf' },
       responseType: 'blob',
     })
     const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
@@ -114,6 +134,7 @@ export const paymentsApi = {
     document.body.appendChild(link)
     link.click()
     link.remove()
+    window.URL.revokeObjectURL(url)
   },
 
   // --- Owner Dashboard Metrics ---

@@ -48,6 +48,7 @@ from .models import (
     Invoice,
     InvoiceItem,
     InvoiceSource,
+    InvoicePaymentMode,
     InvoiceStatus,
     ManualStockTreatment,
     MovementType,
@@ -217,6 +218,7 @@ from .report_service import (
     export_outstanding_receivables_csv,
     export_statement_csv,
     export_statement_pdf,
+    export_statement_xlsx,
 )
 from .sales_service import (
     approve_sales_order,
@@ -516,7 +518,47 @@ class CustomerViewSet(viewsets.ModelViewSet):
         if salesman_id and user.role != UserRole.SALESMAN:
             qs = qs.filter(assigned_salesman_id=salesman_id)
 
-        return qs.select_related("assigned_salesman").order_by("name")
+        valid_invoice_statuses = [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.PAID]
+        zero_decimal = Value(Decimal("0.00"), output_field=models.DecimalField(max_digits=12, decimal_places=2))
+
+        invoiced_subquery = (
+            Invoice.objects.filter(
+                customer=OuterRef("pk"),
+                status__in=valid_invoice_statuses,
+            )
+            .values("customer")
+            .annotate(total=Sum("total_amount"))
+            .values("total")[:1]
+        )
+        credit_sales_subquery = (
+            Invoice.objects.filter(
+                customer=OuterRef("pk"),
+                status__in=valid_invoice_statuses,
+                payment_mode=InvoicePaymentMode.CREDIT,
+            )
+            .values("customer")
+            .annotate(total=Sum("total_amount"))
+            .values("total")[:1]
+        )
+        payments_subquery = (
+            Payment.objects.filter(
+                customer=OuterRef("pk"),
+                status=PaymentStatus.CONFIRMED,
+            )
+            .values("customer")
+            .annotate(total=Sum("amount"))
+            .values("total")[:1]
+        )
+
+        return (
+            qs.select_related("assigned_salesman")
+            .annotate(
+                annotated_total_invoiced=Coalesce(Subquery(invoiced_subquery), zero_decimal),
+                annotated_total_credit_sales=Coalesce(Subquery(credit_sales_subquery), zero_decimal),
+                annotated_total_payments=Coalesce(Subquery(payments_subquery), zero_decimal),
+            )
+            .order_by("name")
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -2203,13 +2245,27 @@ class CustomerStatementView(APIView):
 
         start_date = request.query_params.get("start_date")
         end_date = request.query_params.get("end_date")
-        statement_data = get_customer_statement(customer, start_date=start_date, end_date=end_date)
+        transaction_type = request.query_params.get("transaction_type")
+        statement_data = get_customer_statement(
+            customer,
+            start_date=start_date,
+            end_date=end_date,
+            transaction_type=transaction_type,
+        )
 
         export_format = request.query_params.get("format", "json").lower()
         if export_format == "csv":
             csv_content = export_statement_csv(statement_data)
             response = HttpResponse(csv_content, content_type="text/csv")
             response["Content-Disposition"] = f'attachment; filename="Statement_{customer.customer_code}.csv"'
+            return response
+        elif export_format in ("xlsx", "excel"):
+            xlsx_bytes = export_statement_xlsx(statement_data)
+            response = HttpResponse(
+                xlsx_bytes,
+                content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+            response["Content-Disposition"] = f'attachment; filename="Statement_{customer.customer_code}.xlsx"'
             return response
         elif export_format == "pdf":
             pdf_bytes = export_statement_pdf(statement_data)

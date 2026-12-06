@@ -19,6 +19,7 @@ const ROUTE_TITLES = {
   '/invoices': 'Sales History & Invoices',
   '/customers': 'My Route Customers',
   '/payments': 'Customer Payments',
+  '/statement': 'Customer Statement',
   '/returns': 'Returns & Damaged Eggs',
   '/expenses': 'Daily Expenses',
   '/daily-closing': 'Daily Cash Closing',

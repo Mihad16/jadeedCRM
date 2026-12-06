@@ -6,6 +6,7 @@ import json
 from decimal import Decimal
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
+from django.db.models import Sum
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -355,6 +356,10 @@ class CustomerSerializer(serializers.ModelSerializer):
     assigned_salesman_detail = UserPublicSerializer(
         source="assigned_salesman", read_only=True
     )
+    total_credit_sales = serializers.SerializerMethodField()
+    total_invoiced = serializers.SerializerMethodField()
+    total_payments = serializers.SerializerMethodField()
+    outstanding_balance = serializers.SerializerMethodField()
 
     class Meta:
         model = Customer
@@ -371,13 +376,71 @@ class CustomerSerializer(serializers.ModelSerializer):
             "customer_type",
             "customer_type_display",
             "credit_limit",
+            "total_credit_sales",
+            "total_invoiced",
+            "total_payments",
+            "outstanding_balance",
             "assigned_salesman",
             "assigned_salesman_detail",
             "is_active",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "total_credit_sales",
+            "total_invoiced",
+            "total_payments",
+            "outstanding_balance",
+            "created_at",
+            "updated_at",
+        ]
+
+    def _get_invoiced_total(self, obj) -> Decimal:
+        if hasattr(obj, "annotated_total_invoiced") and obj.annotated_total_invoiced is not None:
+            return obj.annotated_total_invoiced
+        return (
+            Invoice.objects.filter(
+                customer=obj,
+                status__in=[InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.PAID],
+            ).aggregate(Sum("total_amount"))["total_amount__sum"]
+            or Decimal("0.00")
+        )
+
+    def _get_payments_total(self, obj) -> Decimal:
+        if hasattr(obj, "annotated_total_payments") and obj.annotated_total_payments is not None:
+            return obj.annotated_total_payments
+        return (
+            Payment.objects.filter(
+                customer=obj,
+                status=PaymentStatus.CONFIRMED,
+            ).aggregate(Sum("amount"))["amount__sum"]
+            or Decimal("0.00")
+        )
+
+    def get_total_credit_sales(self, obj) -> str:
+        if hasattr(obj, "annotated_total_credit_sales") and obj.annotated_total_credit_sales is not None:
+            val = obj.annotated_total_credit_sales
+        else:
+            val = (
+                Invoice.objects.filter(
+                    customer=obj,
+                    status__in=[InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.PAID],
+                    payment_mode=InvoicePaymentMode.CREDIT,
+                ).aggregate(Sum("total_amount"))["total_amount__sum"]
+                or Decimal("0.00")
+            )
+        return f"{val:.2f}"
+
+    def get_total_invoiced(self, obj) -> str:
+        return f"{self._get_invoiced_total(obj):.2f}"
+
+    def get_total_payments(self, obj) -> str:
+        return f"{self._get_payments_total(obj):.2f}"
+
+    def get_outstanding_balance(self, obj) -> str:
+        outstanding = max(Decimal("0.00"), self._get_invoiced_total(obj) - self._get_payments_total(obj))
+        return f"{outstanding:.2f}"
 
     def validate_credit_limit(self, value):
         if value < 0:

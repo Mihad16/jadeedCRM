@@ -9,7 +9,7 @@
  *  - Idempotency protection against duplicate network requests
  */
 import { useState, useEffect, useCallback } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
 import { customersApi } from '../api/customers'
 import { salesApi } from '../api/sales'
@@ -35,6 +35,7 @@ import {
 export default function PaymentsPage() {
   const { user } = useAuth()
   const { isOnline } = usePWA()
+  const [searchParams, setSearchParams] = useSearchParams()
   const isManagerOrOwner = ['OWNER', 'MANAGER', 'ACCOUNTANT'].includes(user?.role)
 
   const [payments, setPayments] = useState([])
@@ -56,6 +57,7 @@ export default function PaymentsPage() {
   // Record Payment Form State
   const [customers, setCustomers] = useState([])
   const [customerInvoices, setCustomerInvoices] = useState([])
+  const [customerBalance, setCustomerBalance] = useState(null)
   const [invoicesLoading, setInvoicesLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
@@ -94,10 +96,10 @@ export default function PaymentsPage() {
   }, [loadPayments])
 
   // Load active customers for modal
-  const openRecordModal = async () => {
+  const openRecordModal = useCallback(async (preselectedCustomerId = '') => {
     setShowRecordModal(true)
     setFormData({
-      customerId: '',
+      customerId: preselectedCustomerId,
       amount: '',
       paymentMethod: 'CASH',
       referenceNumber: '',
@@ -108,32 +110,47 @@ export default function PaymentsPage() {
       idempotencyKey: `PAY-UI-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
     })
     setCustomerInvoices([])
+    setCustomerBalance(null)
     try {
       const res = await customersApi.getCustomers({ is_active: true })
       setCustomers(Array.isArray(res) ? res : res.results || [])
     } catch (err) {
       console.error('Failed to load customers:', err)
     }
-  }
+  }, [])
 
-  // When customer changes, load their open invoices
-  const handleCustomerChange = async (cId) => {
+  // When customer changes, load their balance and open invoices
+  const handleCustomerChange = useCallback(async (cId) => {
     setFormData((prev) => ({ ...prev, customerId: cId, allocations: {} }))
     if (!cId) {
       setCustomerInvoices([])
+      setCustomerBalance(null)
       return
     }
     setInvoicesLoading(true)
     try {
-      const res = await salesApi.getInvoices({ customer: cId, status: 'ISSUED,PARTIALLY_PAID' })
-      const list = Array.isArray(res) ? res : res.results || []
+      const [invRes, balRes] = await Promise.all([
+        salesApi.getInvoices({ customer: cId, status: 'ISSUED,PARTIALLY_PAID' }),
+        paymentsApi.getCustomerBalance(cId),
+      ])
+      const list = Array.isArray(invRes) ? invRes : invRes.results || []
       setCustomerInvoices(list.filter((inv) => Number(inv.outstanding_balance) > 0))
+      setCustomerBalance(balRes)
     } catch (err) {
-      console.error('Failed to load customer open invoices:', err)
+      console.error('Failed to load customer balance or open invoices:', err)
     } finally {
       setInvoicesLoading(false)
     }
-  }
+  }, [])
+
+  // Auto-open Record Modal if ?customer=<id> is passed
+  useEffect(() => {
+    const preselect = searchParams.get('customer')
+    if (preselect) {
+      openRecordModal(preselect).then(() => handleCustomerChange(preselect))
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams, openRecordModal, handleCustomerChange])
 
   const handleManualAllocationChange = (invoiceId, val) => {
     setFormData((prev) => ({
@@ -257,7 +274,7 @@ export default function PaymentsPage() {
           </button>
 
           <button
-            onClick={openRecordModal}
+            onClick={() => openRecordModal()}
             className="inline-flex items-center gap-1.5 px-4 py-2 border border-transparent rounded-lg text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -389,6 +406,7 @@ export default function PaymentsPage() {
                   <th className="py-3 px-4">Payment #</th>
                   <th className="py-3 px-4">Date</th>
                   <th className="py-3 px-4">Customer</th>
+                  <th className="py-3 px-4">Collected By</th>
                   <th className="py-3 px-4">Method</th>
                   <th className="py-3 px-4">Reference</th>
                   <th className="py-3 px-4 text-right">Amount (AED)</th>
@@ -410,6 +428,9 @@ export default function PaymentsPage() {
                       <td className="py-3 px-4">
                         <div className="font-medium text-gray-900">{p.customer_name}</div>
                         <div className="text-xs text-gray-400">{p.customer_code}</div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-gray-700 font-medium">
+                        {p.received_by_name || '—'}
                       </td>
                       <td className="py-3 px-4">
                         <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${
@@ -525,10 +546,35 @@ export default function PaymentsPage() {
                   {customers.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} ({c.customer_code}) — {c.area}
+                      {Number(c.outstanding_balance || 0) > 0 ? ` [Due: AED ${Number(c.outstanding_balance).toFixed(2)}]` : ''}
                     </option>
                   ))}
                 </select>
               </div>
+
+              {/* Customer Credit Balance Banner */}
+              {formData.customerId && customerBalance && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <span className="text-gray-500 block">Credit Sales</span>
+                    <span className="font-bold text-gray-900">
+                      AED {Number(customerBalance.total_credit_sales ?? customerBalance.total_invoiced ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-gray-500 block">Payments Received</span>
+                    <span className="font-bold text-emerald-700">
+                      AED {Number(customerBalance.total_payments ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-gray-500 block">Outstanding Balance</span>
+                    <span className={`font-bold ${Number(customerBalance.outstanding_balance ?? customerBalance.outstanding_receivables ?? 0) > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                      AED {Number(customerBalance.outstanding_balance ?? customerBalance.outstanding_receivables ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* Amount & Method */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -708,6 +754,10 @@ export default function PaymentsPage() {
               <div>
                 <span className="text-gray-400 block">Customer</span>
                 <span className="font-semibold text-gray-900">{selectedPayment.customer_name}</span>
+              </div>
+              <div>
+                <span className="text-gray-400 block">Collected By (Salesman)</span>
+                <span className="font-semibold text-gray-900">{selectedPayment.received_by_name || '—'}</span>
               </div>
               <div>
                 <span className="text-gray-400 block">Total Amount</span>
