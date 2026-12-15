@@ -263,6 +263,10 @@ export default function BillsPage() {
       setErrorMessage('Please enter a valid amount before VAT.')
       return
     }
+    if (newBill.category === 'SUPPLIER_PURCHASE' && !newBill.supplier_id) {
+      setErrorMessage('Please select a supplier for a Supplier Purchase bill.')
+      return
+    }
     if (!newBill.vendor_name.trim() && !newBill.supplier_id) {
       setErrorMessage('Please provide a vendor or supplier name.')
       return

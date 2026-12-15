@@ -44,7 +44,7 @@ export default function CustomerStatementPage() {
   useEffect(() => {
     async function fetchCustomers() {
       try {
-        const res = await customersApi.getCustomers({ is_active: true })
+        const res = await customersApi.getCustomers()
         const list = Array.isArray(res) ? res : res.results || []
         setCustomers(list)
         if (!initialCustomerId && list.length > 0) {

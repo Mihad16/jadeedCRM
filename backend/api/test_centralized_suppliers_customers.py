@@ -20,6 +20,7 @@ from api.models import (
     OriginSupplier,
     PackagingUnit,
     Product,
+    ProductPrice,
     PurchaseOrder,
     SalesOrder,
     Supplier,
@@ -366,6 +367,122 @@ class CentralizedSupplierCustomerManagementTests(TestCase):
                     "unit_label": "CARTON",
                     "eggs_per_unit": 360,
                     "batch_reference": "BATCH-BR-5002",
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_customer_salesman_assignment_and_deactivation_preserves_history(self):
+        """
+        Salesman can only access assigned customers.
+        Deactivating a customer preserves orders, invoices, payments, and statements while blocking new orders.
+        """
+        other_salesman = User.objects.create_user(
+            email="other_salesman@jadeed.ae",
+            password="Password123!",
+            first_name="Other",
+            last_name="Salesman",
+            role=UserRole.SALESMAN,
+        )
+        other_customer = Customer.objects.create(
+            customer_code="CUS-5002",
+            name="Other Route Shop",
+            phone="+971507776655",
+            area="Bur Dubai",
+            assigned_salesman=other_salesman,
+            is_active=True,
+        )
+
+        # Salesman cannot view, balance-check, or statement-check unassigned customer
+        self._auth(self.salesman)
+        self.assertEqual(
+            self.client.get(f"/api/v1/customers/{other_customer.id}/").status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/customers/{other_customer.id}/balance/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/customers/{other_customer.id}/statement/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Set up product price for sales order
+        ProductPrice.objects.create(
+            product=self.product,
+            packaging_unit=self.unit,
+            selling_price=Decimal("120.00"),
+            is_active=True,
+        )
+
+        # Assigned salesman can create a sales order for self.customer
+        so_resp = self.client.post(
+            "/api/v1/orders/",
+            {
+                "customer_id": str(self.customer.id),
+                "warehouse_id": str(self.warehouse.id),
+                "items": [
+                    {
+                        "product_id": str(self.product.id),
+                        "packaging_unit_id": str(self.unit.id),
+                        "quantity": 2,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(so_resp.status_code, status.HTTP_201_CREATED)
+        so_id = so_resp.data["id"]
+
+        # Unassigned salesman cannot create order for self.customer
+        self._auth(other_salesman)
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/orders/",
+                {
+                    "customer_id": str(self.customer.id),
+                    "warehouse_id": str(self.warehouse.id),
+                    "items": [
+                        {
+                            "product_id": str(self.product.id),
+                            "packaging_unit_id": str(self.unit.id),
+                            "quantity": 1,
+                        }
+                    ],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Owner deactivates self.customer (via delete -> safe deactivation)
+        self._auth(self.owner)
+        del_resp = self.client.delete(f"/api/v1/customers/{self.customer.id}/")
+        self.assertEqual(del_resp.status_code, status.HTTP_200_OK)
+        self.customer.refresh_from_db()
+        self.assertFalse(self.customer.is_active)
+
+        # Historical order and statement remain intact
+        self.assertTrue(SalesOrder.objects.filter(id=so_id, customer=self.customer).exists())
+        stmt_resp = self.client.get(f"/api/v1/customers/{self.customer.id}/statement/")
+        self.assertEqual(stmt_resp.status_code, status.HTTP_200_OK)
+
+        # New order for deactivated customer is blocked
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/orders/",
+                {
+                    "customer_id": str(self.customer.id),
+                    "warehouse_id": str(self.warehouse.id),
+                    "items": [
+                        {
+                            "product_id": str(self.product.id),
+                            "packaging_unit_id": str(self.unit.id),
+                            "quantity": 1,
+                        }
+                    ],
                 },
                 format="json",
             ).status_code,

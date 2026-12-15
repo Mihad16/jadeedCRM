@@ -108,7 +108,7 @@ export default function CreatePurchaseOrderPage() {
     setErrorMessage('')
     try {
       const [supData, whData, prodData, pkgData, priceData] = await Promise.all([
-        supplierApi.getSuppliers({ is_active: true }),
+        supplierApi.getSuppliers(isEditing ? {} : { is_active: true }),
         inventoryApi.getWarehouses(),
         productApi.getProducts(),
         productApi.getPackagingUnits(),
