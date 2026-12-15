@@ -15,6 +15,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { billsApi } from '../api/bills'
 import { supplierApi } from '../api/suppliers'
+import { SupplierSelect } from '../components/common/SearchableSelect'
 import { purchaseApi } from '../api/purchases'
 import { useAuth } from '../context/AuthContext'
 import { usePWA } from '../context/PWAContext'
@@ -225,7 +226,7 @@ export default function BillsPage() {
     fetchBills()
 
     // Preload suppliers and POs for dropdown
-    supplierApi.getSuppliers().then(res => {
+    supplierApi.getSuppliers({ is_active: true }).then(res => {
       setSuppliers(Array.isArray(res) ? res : (res?.results || []))
     }).catch(() => {})
 
@@ -245,14 +246,13 @@ export default function BillsPage() {
   }, [newBill.amount_before_vat, newBill.vat_rate])
 
   // Handle Supplier Selection in Create Form
-  const handleSupplierChange = (e) => {
-    const sId = e.target.value
+  const handleSupplierChange = (sId) => {
     const found = suppliers.find(s => String(s.id) === String(sId))
     setNewBill(prev => ({
       ...prev,
       supplier_id: sId,
-      vendor_name: found ? found.name : prev.vendor_name,
-      vendor_trn: found?.trn || prev.vendor_trn,
+      vendor_name: found ? found.name : '',
+      vendor_trn: found?.trn || '',
     }))
   }
 
@@ -1005,18 +1005,14 @@ export default function BillsPage() {
                 {newBill.category === 'SUPPLIER_PURCHASE' ? (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-                      Select Supplier
+                      Select Supplier <span className="text-red-500">*</span>
                     </label>
-                    <select
+                    <SupplierSelect
+                      suppliers={suppliers}
                       value={newBill.supplier_id}
                       onChange={handleSupplierChange}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white"
-                    >
-                      <option value="">-- Choose Existing Supplier --</option>
-                      {suppliers.map(s => (
-                        <option key={s.id} value={s.id}>{s.name} ({s.code || 'SUP'})</option>
-                      ))}
-                    </select>
+                      placeholder="Search & select active supplier..."
+                    />
                   </div>
                 ) : (
                   <div>

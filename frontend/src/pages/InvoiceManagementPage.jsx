@@ -15,6 +15,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { salesApi } from '../api/sales'
 import { customerApi } from '../api/customers'
+import { CustomerSelect } from '../components/common/SearchableSelect'
 import { productApi } from '../api/products'
 import { inventoryApi } from '../api/inventory'
 import { authApi } from '../api/auth'
@@ -1607,29 +1608,21 @@ export default function InvoiceManagementPage() {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Customer <span className="text-red-500">*</span>
                   </label>
-                  <select
-                    required
+                  <CustomerSelect
+                    customers={customers}
                     disabled={!!editingInvoice}
                     value={manualForm.customer_id}
-                    onChange={(e) => {
-                      const c = customers.find((x) => x.id === e.target.value)
+                    onChange={(val, c) => {
                       setManualForm({
                         ...manualForm,
-                        customer_id: e.target.value,
+                        customer_id: val,
                         customer_trn: c?.trn || '',
                         sales_order_id: '',
                         existing_payment_id: '',
                       })
                     }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-purple-500 disabled:bg-slate-100"
-                  >
-                    <option value="">Select customer...</option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.customer_code} — {c.name} {c.trn ? `(TRN: ${c.trn})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Search & select active customer..."
+                  />
                 </div>
 
                 <div className="md:col-span-2">

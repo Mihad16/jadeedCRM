@@ -12,6 +12,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
 import { customersApi } from '../api/customers'
+import { CustomerSelect } from '../components/common/SearchableSelect'
 import { salesApi } from '../api/sales'
 import { useAuth } from '../context/AuthContext'
 import { usePWA } from '../context/PWAContext'
@@ -582,20 +583,12 @@ export default function PaymentsPage() {
                 <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
                   Customer *
                 </label>
-                <select
-                  required
+                <CustomerSelect
+                  customers={customers}
                   value={formData.customerId}
-                  onChange={(e) => handleCustomerChange(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                >
-                  <option value="">Select Customer...</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.customer_code}) — {c.area}
-                      {Number(c.outstanding_balance || 0) > 0 ? ` [Due: AED ${Number(c.outstanding_balance).toFixed(2)}]` : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => handleCustomerChange(val)}
+                  placeholder="Search & select active customer..."
+                />
               </div>
 
               {/* Customer Credit Balance Banner */}

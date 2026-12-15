@@ -118,50 +118,54 @@ class IsUserManagementAllowed(BaseRolePermission):
 # ===========================================================================
 class IsCustomerPermission(BaseRolePermission):
     """
-    Customer permission policy:
-      - OWNER, MANAGER, ACCOUNTANT: Full view / create / edit.
-      - SALESMAN: Can view and manage their assigned customers. Cannot delete.
-      - WAREHOUSE: Denied.
-      - Deletion: Restricted strictly to OWNER and MANAGER.
+    Customer permission policy (Centralized Owner-Only Management):
+      - OWNER: Full view / create / edit / activate / deactivate / safe delete.
+      - MANAGER, ACCOUNTANT: Read-only access (needed for orders, invoices, payments, statements).
+      - SALESMAN: Read-only access to their assigned customers.
+      - WAREHOUSE: Denied (403).
     """
 
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
 
-        # Warehouse staff does not manage customers
+        # Warehouse staff does not manage or view customers
         if request.user.role == UserRole.WAREHOUSE:
             return False
 
-        # Only Owner and Manager can delete customer records
-        if request.method == "DELETE":
-            return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.ACCOUNTANT,
+                UserRole.SALESMAN,
+            )
 
-        return True
+        # Create, update, activate/deactivate, delete: OWNER only
+        return request.user.role == UserRole.OWNER
 
     def has_object_permission(self, request, view, obj):
         if not super().has_permission(request, view):
             return False
 
-        if request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT):
-            if request.method == "DELETE":
-                return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
+        if request.user.role == UserRole.OWNER:
             return True
 
-        if request.user.role == UserRole.SALESMAN:
-            if request.method == "DELETE":
-                return False
-            return obj.assigned_salesman_id == request.user.id
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            if request.user.role in (UserRole.MANAGER, UserRole.ACCOUNTANT):
+                return True
+            if request.user.role == UserRole.SALESMAN:
+                return obj.assigned_salesman_id == request.user.id
 
         return False
 
 
 class IsSupplierPermission(BaseRolePermission):
     """
-    Supplier permission policy:
-      - OWNER, MANAGER, ACCOUNTANT: Full access.
-      - WAREHOUSE: Read-only access (needed for receiving egg shipments).
-      - SALESMAN: Denied (salesmen do not purchase or manage supplier inventory).
+    Supplier permission policy (Centralized Owner-Only Management):
+      - OWNER: Full view / create / edit / activate / deactivate / safe delete.
+      - MANAGER, ACCOUNTANT, WAREHOUSE: Read-only access (for POs, bills, receiving).
+      - SALESMAN: Denied (403).
     """
 
     def has_permission(self, request, view):
@@ -172,12 +176,16 @@ class IsSupplierPermission(BaseRolePermission):
         if request.user.role == UserRole.SALESMAN:
             return False
 
-        # Warehouse has read-only access for intake verification
-        if request.user.role == UserRole.WAREHOUSE:
-            return request.method in ("GET", "HEAD", "OPTIONS")
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.ACCOUNTANT,
+                UserRole.WAREHOUSE,
+            )
 
-        # Owner, Manager, Accountant have full access
-        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+        # Create, update, activate/deactivate, delete: OWNER only
+        return request.user.role == UserRole.OWNER
 
 
 class IsProductCatalogAdminOrReadOnly(BaseRolePermission):
@@ -704,9 +712,9 @@ class IsOriginCountryAdminOrReadOnly(BaseRolePermission):
 
 class IsOriginSupplierPermission(BaseRolePermission):
     """
-    Origin Supplier management:
-      - OWNER, MANAGER, ACCOUNTANT: Create, edit, activate, deactivate suppliers.
-      - WAREHOUSE: Read-only.
+    Origin Supplier management (Owner-Only write):
+      - OWNER: Create, edit, activate, deactivate, delete suppliers.
+      - MANAGER, WAREHOUSE, ACCOUNTANT: Read-only.
       - SALESMAN: Strictly forbidden (403).
     """
 
@@ -722,7 +730,7 @@ class IsOriginSupplierPermission(BaseRolePermission):
                 UserRole.WAREHOUSE,
                 UserRole.ACCOUNTANT,
             )
-        return request.user.role in (UserRole.OWNER, UserRole.MANAGER, UserRole.ACCOUNTANT)
+        return request.user.role == UserRole.OWNER
 
 
 class IsOriginEggGradeAdminOrReadOnly(BaseRolePermission):

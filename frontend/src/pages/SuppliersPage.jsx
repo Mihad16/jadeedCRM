@@ -25,10 +25,12 @@ import {
 } from 'lucide-react'
 
 export default function SuppliersPage() {
-  const { isWarehouse } = useAuth()
+  const { isOwner } = useAuth()
+  const canManageSuppliers = isOwner
   const [suppliers, setSuppliers] = useState([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
 
@@ -48,7 +50,9 @@ export default function SuppliersPage() {
     email: '',
     trn: '',
     city: '',
+    country: 'United Arab Emirates',
     address: '',
+    notes: '',
     is_active: true,
   })
   const [formErrors, setFormErrors] = useState({})
@@ -60,6 +64,7 @@ export default function SuppliersPage() {
       setLoading(true)
       const params = {}
       if (searchTerm.trim()) params.search = searchTerm.trim()
+      if (statusFilter !== 'ALL') params.is_active = statusFilter === 'ACTIVE'
 
       const data = await supplierApi.getSuppliers(params)
       setSuppliers(data)
@@ -68,7 +73,7 @@ export default function SuppliersPage() {
     } finally {
       setLoading(false)
     }
-  }, [searchTerm])
+  }, [searchTerm, statusFilter])
 
   useEffect(() => {
     const delayDebounce = setTimeout(() => {
@@ -89,7 +94,9 @@ export default function SuppliersPage() {
       email: '',
       trn: '',
       city: '',
+      country: 'United Arab Emirates',
       address: '',
+      notes: '',
       is_active: true,
     })
     setFormErrors({})
@@ -111,7 +118,9 @@ export default function SuppliersPage() {
       email: sup.email || '',
       trn: sup.trn || '',
       city: sup.city || '',
+      country: sup.country || 'United Arab Emirates',
       address: sup.address || '',
+      notes: sup.notes || '',
       is_active: sup.is_active,
     })
     setFormErrors({})
@@ -170,7 +179,9 @@ export default function SuppliersPage() {
         email: formData.email.trim(),
         trn: formData.trn.trim(),
         city: formData.city.trim(),
+        country: formData.country.trim() || 'United Arab Emirates',
         address: formData.address.trim(),
+        notes: formData.notes.trim(),
         is_active: formData.is_active,
       }
       const trimmedCode = formData.supplier_code.trim()
@@ -213,15 +224,39 @@ export default function SuppliersPage() {
     }
   }
 
+  // Handle Activate / Deactivate
+  const handleToggleStatus = async (sup) => {
+    setErrorMessage('')
+    setSuccessMessage('')
+    try {
+      if (sup.is_active) {
+        await supplierApi.deactivateSupplier(sup.id)
+        setSuccessMessage(`Supplier "${sup.name}" deactivated. Historical records remain intact.`)
+      } else {
+        await supplierApi.activateSupplier(sup.id)
+        setSuccessMessage(`Supplier "${sup.name}" activated.`)
+      }
+      if (viewingSupplier?.id === sup.id) {
+        setViewingSupplier((prev) => (prev ? { ...prev, is_active: !sup.is_active } : null))
+      }
+      fetchSuppliers()
+    } catch (err) {
+      setErrorMessage(err.response?.data?.detail || 'Failed to update supplier status.')
+    }
+  }
+
   // Handle Delete
   const handleDeleteSupplier = async (sup) => {
-    if (!confirm(`Are you sure you want to remove supplier "${sup.name}"?`)) {
+    const confirmMsg = sup.has_business_history
+      ? `Supplier "${sup.name}" has historical transactions and will be deactivated rather than permanently deleted. Continue?`
+      : `Are you sure you want to permanently delete supplier "${sup.name}"?`
+    if (!confirm(confirmMsg)) {
       return
     }
 
     try {
-      await supplierApi.deleteSupplier(sup.id)
-      setSuccessMessage(`Supplier "${sup.name}" removed successfully.`)
+      const res = await supplierApi.deleteSupplier(sup.id)
+      setSuccessMessage(res?.detail || `Supplier "${sup.name}" removed successfully.`)
       if (viewingSupplier?.id === sup.id) setViewingSupplier(null)
       fetchSuppliers()
     } catch (err) {
@@ -242,7 +277,7 @@ export default function SuppliersPage() {
             Directory of source poultry farms and egg hatcheries delivering inventory.
           </p>
         </div>
-        {!isWarehouse && (
+        {canManageSuppliers && (
           <button
             onClick={handleOpenAdd}
             className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold rounded-lg shadow-sm transition cursor-pointer"
@@ -272,12 +307,21 @@ export default function SuppliersPage() {
           <Search size={16} className="absolute left-3 top-3 text-slate-400" />
           <input
             type="text"
-            placeholder="Search by supplier farm name, contact person, code, city, TRN or phone..."
+            placeholder="Search by supplier farm name, contact person, code, city, country, TRN or phone..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
           />
         </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-green-500"
+        >
+          <option value="ALL">All Statuses</option>
+          <option value="ACTIVE">Active Only</option>
+          <option value="INACTIVE">Inactive Only</option>
+        </select>
       </div>
 
       {/* Supplier Table */}
@@ -361,7 +405,7 @@ export default function SuppliersPage() {
                       >
                         <Eye size={16} />
                       </button>
-                      {!isWarehouse && (
+                      {canManageSuppliers && (
                         <>
                           <button
                             onClick={() => handleOpenEdit(s)}
@@ -369,6 +413,17 @@ export default function SuppliersPage() {
                             className="text-blue-600 hover:text-blue-800 p-1.5 rounded-lg hover:bg-blue-50 transition cursor-pointer"
                           >
                             <Edit2 size={16} />
+                          </button>
+                          <button
+                            onClick={() => handleToggleStatus(s)}
+                            title={s.is_active ? 'Deactivate Supplier' : 'Activate Supplier'}
+                            className={`p-1.5 rounded-lg transition cursor-pointer ${
+                              s.is_active
+                                ? 'text-amber-600 hover:text-amber-800 hover:bg-amber-50'
+                                : 'text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {s.is_active ? <XCircle size={16} /> : <CheckCircle size={16} />}
                           </button>
                           <button
                             onClick={() => handleDeleteSupplier(s)}
@@ -522,22 +577,36 @@ export default function SuppliersPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Supplier TRN (Optional — UAE VAT)
-                </label>
-                <input
-                  type="text"
-                  value={formData.trn}
-                  onChange={(e) => updateField('trn', e.target.value)}
-                  placeholder="15-digit UAE Tax Registration Number"
-                  className={`w-full px-3 py-2 border rounded-lg text-sm font-mono focus:ring-2 focus:ring-green-500 focus:outline-none ${
-                    formErrors.trn ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
-                  }`}
-                />
-                {formErrors.trn && (
-                  <p className="text-xs text-red-600 mt-1">{formErrors.trn}</p>
-                )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Country of Origin
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.country}
+                    onChange={(e) => updateField('country', e.target.value)}
+                    placeholder="United Arab Emirates, Brazil, Turkey..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Supplier TRN (Optional — UAE VAT)
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.trn}
+                    onChange={(e) => updateField('trn', e.target.value)}
+                    placeholder="15-digit UAE Tax Registration Number"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm font-mono focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      formErrors.trn ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
+                  />
+                  {formErrors.trn && (
+                    <p className="text-xs text-red-600 mt-1">{formErrors.trn}</p>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -549,6 +618,19 @@ export default function SuppliersPage() {
                   value={formData.address}
                   onChange={(e) => updateField('address', e.target.value)}
                   placeholder="Al Hayer Road, Al Ain, UAE"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={formData.notes}
+                  onChange={(e) => updateField('notes', e.target.value)}
+                  placeholder="Internal notes, delivery schedule, or quality remarks..."
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
                 />
               </div>
@@ -638,15 +720,28 @@ export default function SuppliersPage() {
                   </p>
                 </div>
 
-                <div>
-                  <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">City</p>
-                  <p className="text-sm font-medium text-slate-800">{viewingSupplier.city || '—'}</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Country of Origin</p>
+                    <p className="text-sm font-medium text-slate-800">{viewingSupplier.country || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">City</p>
+                    <p className="text-sm font-medium text-slate-800">{viewingSupplier.city || '—'}</p>
+                  </div>
                 </div>
 
                 <div>
                   <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Location / Address</p>
                   <p className="text-sm font-medium text-slate-800">{viewingSupplier.address || '—'}</p>
                 </div>
+
+                {viewingSupplier.notes && (
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Notes</p>
+                    <p className="text-sm text-slate-700 whitespace-pre-wrap">{viewingSupplier.notes}</p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3 pt-2 text-[11px] text-slate-400 border-t border-slate-100">
                   <div>
@@ -662,7 +757,7 @@ export default function SuppliersPage() {
             </div>
 
             <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
-              {!isWarehouse && (
+              {canManageSuppliers && (
                 <button
                   onClick={() => {
                     setViewingSupplier(null)

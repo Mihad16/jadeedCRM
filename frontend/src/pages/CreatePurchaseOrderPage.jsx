@@ -13,6 +13,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { purchaseApi } from '../api/purchases'
 import { supplierApi } from '../api/suppliers'
+import { SupplierSelect } from '../components/common/SearchableSelect'
 import { inventoryApi } from '../api/inventory'
 import { productApi } from '../api/products'
 import { useAuth } from '../context/AuthContext'
@@ -107,7 +108,7 @@ export default function CreatePurchaseOrderPage() {
     setErrorMessage('')
     try {
       const [supData, whData, prodData, pkgData, priceData] = await Promise.all([
-        supplierApi.getSuppliers(),
+        supplierApi.getSuppliers({ is_active: true }),
         inventoryApi.getWarehouses(),
         productApi.getProducts(),
         productApi.getPackagingUnits(),
@@ -480,18 +481,12 @@ export default function CreatePurchaseOrderPage() {
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Supplier / Farm *
                 </label>
-                <select
+                <SupplierSelect
+                  suppliers={suppliers}
                   value={supplierId}
-                  onChange={(e) => setSupplierId(e.target.value)}
-                  className="w-full py-2 px-3 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="">Select Supplier</option>
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.supplier_code})
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSupplierId(val)}
+                  placeholder="Search & select supplier..."
+                />
                 {selectedSupplier && (
                   <div className="mt-1.5 text-xs text-slate-500 space-y-0.5">
                     {selectedSupplier.contact_person && <p>Contact: {selectedSupplier.contact_person}</p>}

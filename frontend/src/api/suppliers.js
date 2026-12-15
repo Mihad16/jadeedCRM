@@ -28,4 +28,14 @@ export const supplierApi = {
     const response = await api.delete(`/suppliers/${id}/`)
     return response.data
   },
+
+  async activateSupplier(id) {
+    const response = await api.post(`/suppliers/${id}/activate/`)
+    return response.data
+  },
+
+  async deactivateSupplier(id) {
+    const response = await api.post(`/suppliers/${id}/deactivate/`)
+    return response.data
+  },
 }

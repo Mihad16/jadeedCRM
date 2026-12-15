@@ -207,6 +207,8 @@ class Customer(models.Model):
     address = models.TextField(blank=True, default="")
     area = models.CharField(
         max_length=150,
+        blank=True,
+        default="",
         help_text=_("Neighborhood, commercial zone, or delivery route (e.g. Deira, Al Barsha, Sharjah Industrial)"),
     )
     customer_type = models.CharField(
@@ -219,6 +221,17 @@ class Customer(models.Model):
         decimal_places=2,
         default=Decimal("0.00"),
         help_text=_("Maximum allowed credit balance in AED"),
+    )
+    payment_terms = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text=_("Agreed payment terms (e.g. Cash on Delivery, Net 15, Net 30)"),
+    )
+    notes = models.TextField(
+        blank=True,
+        default="",
+        help_text=_("Internal notes about this customer"),
     )
     assigned_salesman = models.ForeignKey(
         User,
@@ -256,6 +269,8 @@ class Customer(models.Model):
         if hasattr(self, "orders") and self.orders.exists():
             return True
         if hasattr(self, "invoices") and self.invoices.exists():
+            return True
+        if hasattr(self, "payments") and self.payments.exists():
             return True
         return False
 
@@ -324,6 +339,11 @@ class Supplier(models.Model):
         default=Decimal("0.00"),
         help_text=_("Opening payable balance in AED"),
     )
+    notes = models.TextField(
+        blank=True,
+        default="",
+        help_text=_("Internal notes about this supplier"),
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -341,6 +361,24 @@ class Supplier(models.Model):
             from .reference_service import generate_reference_number
             self.supplier_code = generate_reference_number("SUP", Supplier, "supplier_code")
         super().save(*args, **kwargs)
+
+    @property
+    def has_business_history(self):
+        """
+        Returns True if the supplier has POs, GRNs, bills, or linked origin stock receipts.
+        When business history exists, deletion is safely converted to deactivation.
+        """
+        if hasattr(self, "purchase_orders") and self.purchase_orders.exists():
+            return True
+        if hasattr(self, "goods_receipts") and self.goods_receipts.exists():
+            return True
+        if hasattr(self, "bills") and self.bills.exists():
+            return True
+        if hasattr(self, "linked_origin_suppliers"):
+            for osup in self.linked_origin_suppliers.all():
+                if osup.has_history:
+                    return True
+        return False
 
 
 # ===========================================================================

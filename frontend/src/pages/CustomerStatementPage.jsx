@@ -12,6 +12,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
 import { customersApi } from '../api/customers'
+import { CustomerSelect } from '../components/common/SearchableSelect'
 import {
   FileText,
   Download,
@@ -202,17 +203,13 @@ export default function CustomerStatementPage() {
           <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
             Select Customer Account
           </label>
-          <select
+          <CustomerSelect
+            customers={customers}
+            includeInactive
             value={selectedCustomerId}
-            onChange={(e) => setSelectedCustomerId(e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-          >
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.customer_code}) — {c.area}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setSelectedCustomerId(val)}
+            placeholder="Search & select customer..."
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-3">

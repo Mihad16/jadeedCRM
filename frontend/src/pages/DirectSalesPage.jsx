@@ -10,6 +10,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { salesApi } from '../api/sales'
 import { customerApi } from '../api/customers'
+import { CustomerSelect } from '../components/common/SearchableSelect'
 import { productApi } from '../api/products'
 import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
@@ -631,18 +632,12 @@ export default function DirectSalesPage() {
           <label className="block text-xs font-semibold text-slate-700">
             Select Customer Account <span className="text-red-500">*</span>
           </label>
-          <select
+          <CustomerSelect
+            customers={customers}
             value={customerId}
-            onChange={(e) => setCustomerId(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
-            required
-          >
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.customer_code} — {c.name} ({c.area || 'Dubai'})
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setCustomerId(val)}
+            placeholder="Search & select active customer..."
+          />
         </div>
 
         {/* Payment Mode Selection (Required) */}

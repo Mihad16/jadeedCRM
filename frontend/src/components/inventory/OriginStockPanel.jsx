@@ -15,6 +15,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { originStockApi } from '../../api/originStock'
 import { supplierApi } from '../../api/suppliers'
+import { SupplierSelect } from '../common/SearchableSelect'
 import { useAuth } from '../../context/AuthContext'
 import {
   Globe,
@@ -72,9 +73,9 @@ export default function OriginStockPanel({
   onStartProductionFromBatch,
   onOriginDataChanged,
 }) {
-  const { isOwner, isManager, isWarehouse, isAccountant } = useAuth()
+  const { isOwner, isManager, isWarehouse } = useAuth()
   const canManageCountries = isOwner || isManager
-  const canManageSuppliers = isOwner || isManager || isAccountant
+  const canManageSuppliers = isOwner
   const canManageBrands = isOwner || isManager
   const canManageGrades = isOwner || isManager
   const canManageUnits = isOwner || isManager
@@ -356,8 +357,6 @@ export default function OriginStockPanel({
       }
       if (!next.country_id && activeCountries[0]?.id) {
         next.country_id = activeCountries[0].id
-        const firstSup = suppliers.find((s) => s.is_active && s.country === next.country_id)
-        if (firstSup) next.supplier_id = firstSup.id
         changed = true
       }
       if (!next.packaging_unit_id && activeUnits.length > 0) {
@@ -374,14 +373,6 @@ export default function OriginStockPanel({
       return changed ? next : prev
     })
   }, [defaultWarehouseId, activeCountries, suppliers, activeUnits])
-
-  const receiveCountrySuppliers = useMemo(
-    () =>
-      suppliers.filter(
-        (s) => s.is_active && (!receiveForm.country_id || s.country === receiveForm.country_id)
-      ),
-    [suppliers, receiveForm.country_id]
-  )
 
   const editCountrySuppliers = useMemo(
     () =>
@@ -1063,33 +1054,26 @@ export default function OriginStockPanel({
                   </select>
                 </div>
 
-                {/* 3. Origin Supplier */}
+                {/* 3. Centralized Supplier */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Origin Supplier *</label>
+                    <label className="text-xs font-semibold text-slate-700">Supplier *</label>
                     {canManageSuppliers && (
                       <button
                         type="button"
                         onClick={() => openAddSupplier(receiveForm.country_id)}
                         className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
                       >
-                        + Add Supplier
+                        + Add Origin Supplier
                       </button>
                     )}
                   </div>
-                  <select
-                    required
+                  <SupplierSelect
+                    suppliers={apSuppliers}
                     value={receiveForm.supplier_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, supplier_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">Select Supplier...</option>
-                    {receiveCountrySuppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.supplier_code})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setReceiveForm({ ...receiveForm, supplier_id: val })}
+                    placeholder="Search & select supplier..."
+                  />
                 </div>
 
                 {/* 4. Optional Brand Note */}

@@ -22,6 +22,7 @@ from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -566,7 +567,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         if instance.has_business_history:
             instance.is_active = False
-            instance.save()
+            instance.save(update_fields=["is_active", "updated_at"])
             return Response(
                 {
                     "detail": "Customer has active business history; account deactivated rather than deleted."
@@ -576,13 +577,30 @@ class CustomerViewSet(viewsets.ModelViewSet):
         self.perform_destroy(instance)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        customer = self.get_object()
+        customer.is_active = True
+        customer.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=customer.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        customer = self.get_object()
+        customer.is_active = False
+        customer.save(update_fields=["is_active", "updated_at"])
+        serializer = self.get_serializer(self.get_queryset().get(pk=customer.pk))
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
 
 # ---------------------------------------------------------------------------
 # Day 3: Supplier Management ViewSet
 # ---------------------------------------------------------------------------
 class SupplierViewSet(viewsets.ModelViewSet):
     """
-    CRUD API for egg suppliers and poultry farms.
+    CRUD API for centralized egg suppliers and poultry farms.
+    Owner-only create, edit, activate, deactivate, and safe delete.
     """
 
     serializer_class = SupplierSerializer
@@ -590,7 +608,7 @@ class SupplierViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if not user or not user.is_authenticated:
+        if not user or not user.is_authenticated or user.role == UserRole.SALESMAN:
             return Supplier.objects.none()
 
         qs = Supplier.objects.all()
@@ -602,6 +620,7 @@ class SupplierViewSet(viewsets.ModelViewSet):
                 | models.Q(phone__icontains=search)
                 | models.Q(contact_person__icontains=search)
                 | models.Q(city__icontains=search)
+                | models.Q(country__icontains=search)
                 | models.Q(trn__icontains=search)
             )
 
@@ -613,6 +632,64 @@ class SupplierViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(is_active=False)
 
         return qs.order_by("name")
+
+    def _sync_linked_origin_suppliers(self, supplier):
+        for osup in supplier.linked_origin_suppliers.all():
+            osup.name = supplier.name
+            osup.contact_person = supplier.contact_person or ""
+            osup.phone = supplier.phone or ""
+            osup.email = supplier.email or ""
+            osup.address = supplier.address or ""
+            osup.is_active = supplier.is_active
+            osup.save(
+                update_fields=[
+                    "name",
+                    "contact_person",
+                    "phone",
+                    "email",
+                    "address",
+                    "is_active",
+                    "updated_at",
+                ]
+            )
+
+    def perform_update(self, serializer):
+        supplier = serializer.save()
+        self._sync_linked_origin_suppliers(supplier)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.has_business_history:
+            instance.is_active = False
+            instance.save(update_fields=["is_active", "updated_at"])
+            self._sync_linked_origin_suppliers(instance)
+            return Response(
+                {
+                    "detail": (
+                        f"Supplier '{instance.name}' has historical transactions "
+                        "and was deactivated instead of deleted."
+                    )
+                },
+                status=status.HTTP_200_OK,
+            )
+        self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        supplier = self.get_object()
+        supplier.is_active = True
+        supplier.save(update_fields=["is_active", "updated_at"])
+        self._sync_linked_origin_suppliers(supplier)
+        return Response(self.get_serializer(supplier).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        supplier = self.get_object()
+        supplier.is_active = False
+        supplier.save(update_fields=["is_active", "updated_at"])
+        self._sync_linked_origin_suppliers(supplier)
+        return Response(self.get_serializer(supplier).data, status=status.HTTP_200_OK)
 
 
 # ---------------------------------------------------------------------------
@@ -3587,6 +3664,55 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
 
         return qs.order_by("-receipt_date", "-created_at")
 
+    def _resolve_origin_supplier(self, supplier_id, country, user, require_active=True):
+        """
+        Resolve an OriginSupplier from either an OriginSupplier ID or a central Supplier ID.
+        When a central Supplier ID is provided, finds or creates the linked OriginSupplier
+        for traceability without duplicating supplier master data.
+        """
+        osup = OriginSupplier.objects.select_related("country", "linked_supplier").filter(id=supplier_id).first()
+        if osup is not None:
+            return osup
+
+        central_sup = Supplier.objects.filter(id=supplier_id).first()
+        if central_sup is None:
+            raise OriginSupplier.DoesNotExist()
+
+        if require_active and not central_sup.is_active:
+            raise ValidationError(
+                {"supplier_id": f"Supplier '{central_sup.name}' is inactive and cannot receive new stock."}
+            )
+
+        linked = (
+            OriginSupplier.objects.select_related("country")
+            .filter(models.Q(linked_supplier=central_sup) | models.Q(name__iexact=central_sup.name))
+            .first()
+        )
+        if linked is not None:
+            if linked.linked_supplier_id != central_sup.id:
+                linked.linked_supplier = central_sup
+            if country and linked.country_id != country.id and not linked.has_history:
+                linked.country = country
+            linked.is_active = central_sup.is_active
+            linked.save()
+            return linked
+
+        if country is None:
+            raise ValidationError({"country_id": "Country of origin is required for this supplier."})
+
+        return OriginSupplier.objects.create(
+            country=country,
+            linked_supplier=central_sup,
+            name=central_sup.name,
+            contact_person=central_sup.contact_person or "",
+            phone=central_sup.phone or "",
+            email=central_sup.email or "",
+            address=central_sup.address or "",
+            notes=central_sup.notes or "",
+            is_active=central_sup.is_active,
+            created_by=user,
+        )
+
     def create(self, request, *args, **kwargs):
         input_serializer = OriginStockReceiptCreateSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
@@ -3595,7 +3721,7 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
         try:
             warehouse = Warehouse.objects.get(id=data["warehouse_id"])
             country = CountryOfOrigin.objects.get(id=data["country_id"])
-            supplier = OriginSupplier.objects.select_related("country").get(id=data["supplier_id"])
+            supplier = self._resolve_origin_supplier(data["supplier_id"], country, request.user, require_active=True)
             egg_grade = (
                 OriginEggGrade.objects.get(id=data["egg_grade_id"])
                 if data.get("egg_grade_id")
@@ -3662,7 +3788,12 @@ class OriginStockReceiptViewSet(viewsets.ModelViewSet):
             warehouse = Warehouse.objects.get(id=data["warehouse_id"]) if "warehouse_id" in data else None
             country = CountryOfOrigin.objects.get(id=data["country_id"]) if "country_id" in data else None
             supplier = (
-                OriginSupplier.objects.select_related("country").get(id=data["supplier_id"])
+                self._resolve_origin_supplier(
+                    data["supplier_id"],
+                    country or receipt.country,
+                    request.user,
+                    require_active=False,
+                )
                 if "supplier_id" in data
                 else None
             )

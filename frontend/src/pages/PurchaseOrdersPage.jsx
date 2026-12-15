@@ -16,6 +16,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { purchaseApi } from '../api/purchases'
 import { supplierApi } from '../api/suppliers'
+import { SupplierSelect } from '../components/common/SearchableSelect'
 import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -399,18 +400,15 @@ export default function PurchaseOrdersPage() {
 
           {/* Supplier Filter */}
           <div>
-            <select
+            <SupplierSelect
+              suppliers={suppliers}
+              includeInactive
+              allowClear
+              clearLabel="All Suppliers"
               value={supplierFilter}
-              onChange={(e) => setSupplierFilter(e.target.value)}
-              className="w-full py-2 px-3 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white"
-            >
-              <option value="">All Suppliers</option>
-              {suppliers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.supplier_code})
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setSupplierFilter(val)}
+              placeholder="All Suppliers"
+            />
           </div>
 
           {/* Warehouse Filter */}

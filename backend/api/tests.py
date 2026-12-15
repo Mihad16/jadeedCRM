@@ -871,8 +871,8 @@ class CustomerAPITestCase(TestCase):
         self.assertEqual(data["assigned_salesman"], self.salesman_a.id)
 
     def test_update_customer(self):
-        """Manager can update customer details."""
-        resp = self.client.patch(
+        """Owner can update customer details; Manager is forbidden (403)."""
+        mgr_resp = self.client.patch(
             f"/api/v1/customers/{self.customer_a.id}/",
             data=json.dumps({
                 "name": "Supermarket One Renamed",
@@ -881,6 +881,18 @@ class CustomerAPITestCase(TestCase):
             }),
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+        )
+        self.assertEqual(mgr_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        resp = self.client.patch(
+            f"/api/v1/customers/{self.customer_a.id}/",
+            data=json.dumps({
+                "name": "Supermarket One Renamed",
+                "credit_limit": "7500.00",
+                "area": "Deira Clock Tower",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.customer_a.refresh_from_db()
@@ -928,7 +940,7 @@ class CustomerAPITestCase(TestCase):
         self.assertEqual(direct_resp.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_salesman_creating_customer_auto_assigns_self(self):
-        """Salesman creating customer automatically assigns himself."""
+        """Security: Salesman cannot create customer master records (403 Forbidden)."""
         resp = self.client.post(
             "/api/v1/customers/",
             data=json.dumps({
@@ -940,29 +952,25 @@ class CustomerAPITestCase(TestCase):
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
         )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        created = Customer.objects.get(id=resp.json()["id"])
-        self.assertEqual(created.assigned_salesman, self.salesman_a)
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_salesman_cannot_modify_credit_limit_or_reassign(self):
-        """Security: Salesman cannot alter credit limit or reassign customer."""
-        # Attempt to change credit limit
+        """Security: Salesman cannot modify customer records (403 Forbidden)."""
         resp = self.client.patch(
             f"/api/v1/customers/{self.customer_a.id}/",
             data=json.dumps({"credit_limit": "99999.00"}),
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
         )
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
-        # Attempt to reassign salesman
         resp_reassign = self.client.patch(
             f"/api/v1/customers/{self.customer_a.id}/",
             data=json.dumps({"assigned_salesman": self.salesman_b.id}),
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.salesman_a_token}",
         )
-        self.assertEqual(resp_reassign.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp_reassign.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_customer_deletion_permissions_and_deactivation(self):
         """Owner can delete customer; salesman cannot. Business history triggers deactivation."""
@@ -3522,7 +3530,7 @@ class Day7DailyClosingAndWorkflowTests(TestCase):
             "/api/v1/customers/",
             data=json.dumps(cust_payload),
             content_type="application/json",
-            HTTP_AUTHORIZATION=f"Bearer {self.manager_token}",
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
         )
         self.assertEqual(cust_resp.status_code, status.HTTP_201_CREATED)
         customer_id = cust_resp.json()["id"]
@@ -7249,13 +7257,13 @@ class DynamicCountryAndSupplierManagementTests(TestCase):
             "/api/v1/origin/suppliers/",
             {"country_id": c_turkey, "name": "Bosphorus Golden Eggs"},
             format="json",
-            **self._auth(self.manager),
+            **self._auth(self.owner),
         ).data["id"]
         s_tr_2 = self.client.post(
             "/api/v1/origin/suppliers/",
             {"country_id": c_turkey, "name": "Izmir Valley Farms"},
             format="json",
-            **self._auth(self.manager),
+            **self._auth(self.owner),
         ).data["id"]
 
         r_tr_1 = self.client.post(

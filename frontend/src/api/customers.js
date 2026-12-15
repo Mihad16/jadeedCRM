@@ -28,6 +28,16 @@ export const customerApi = {
     const response = await api.delete(`/customers/${id}/`)
     return response.data
   },
+
+  async activateCustomer(id) {
+    const response = await api.post(`/customers/${id}/activate/`)
+    return response.data
+  },
+
+  async deactivateCustomer(id) {
+    const response = await api.post(`/customers/${id}/deactivate/`)
+    return response.data
+  },
 }
 
 export const customersApi = customerApi

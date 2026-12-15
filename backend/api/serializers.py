@@ -356,6 +356,7 @@ class CustomerSerializer(serializers.ModelSerializer):
     total_invoiced = serializers.SerializerMethodField()
     total_payments = serializers.SerializerMethodField()
     outstanding_balance = serializers.SerializerMethodField()
+    has_business_history = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Customer
@@ -372,6 +373,9 @@ class CustomerSerializer(serializers.ModelSerializer):
             "customer_type",
             "customer_type_display",
             "credit_limit",
+            "payment_terms",
+            "notes",
+            "has_business_history",
             "total_credit_sales",
             "total_invoiced",
             "total_payments",
@@ -384,6 +388,7 @@ class CustomerSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "has_business_history",
             "total_credit_sales",
             "total_invoiced",
             "total_payments",
@@ -514,6 +519,7 @@ class SupplierSerializer(serializers.ModelSerializer):
     supplier_type_display = serializers.CharField(
         source="get_supplier_type_display", read_only=True
     )
+    has_business_history = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Supplier
@@ -534,11 +540,13 @@ class SupplierSerializer(serializers.ModelSerializer):
             "supplier_type_display",
             "credit_limit",
             "opening_balance",
+            "notes",
+            "has_business_history",
             "is_active",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "has_business_history", "created_at", "updated_at"]
 
     _OPTIONAL_STRING_FIELDS = (
         "contact_person",
@@ -547,6 +555,7 @@ class SupplierSerializer(serializers.ModelSerializer):
         "address",
         "state",
         "postcode",
+        "notes",
     )
 
     def to_internal_value(self, data):
@@ -568,6 +577,11 @@ class SupplierSerializer(serializers.ModelSerializer):
         clean = value.strip()
         if not clean:
             raise serializers.ValidationError("Supplier name cannot be blank.")
+        qs = Supplier.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f"A supplier named '{clean}' already exists.")
         return clean
 
     def validate_phone(self, value):

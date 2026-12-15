@@ -53,7 +53,8 @@ const CUSTOMER_TYPE_ICONS = {
 
 export default function CustomersPage() {
   const navigate = useNavigate()
-  const { user, isSalesman, isOwner, isManager } = useAuth()
+  const { isSalesman, isOwner } = useAuth()
+  const canManageCustomers = isOwner
   const [customers, setCustomers] = useState([])
   const [salesmen, setSalesmen] = useState([])
   const [loading, setLoading] = useState(true)
@@ -85,19 +86,21 @@ export default function CustomersPage() {
     area: '',
     customer_type: 'SHOP',
     credit_limit: '0.00',
+    payment_terms: '',
+    notes: '',
     assigned_salesman: '',
     is_active: true,
   })
 
-  // Load Salesmen for assignment dropdown (Owner & Manager)
+  // Load Salesmen for assignment dropdown (Owner only)
   useEffect(() => {
-    if (isOwner || isManager) {
+    if (isOwner) {
       authApi.listUsers().then((users) => {
         const salesStaff = users.filter((u) => u.role === 'SALESMAN' && u.is_active)
         setSalesmen(salesStaff)
       }).catch(() => {})
     }
-  }, [isOwner, isManager])
+  }, [isOwner])
 
   // Load Customers
   const fetchCustomers = useCallback(async () => {
@@ -170,7 +173,9 @@ export default function CustomersPage() {
       area: '',
       customer_type: 'SHOP',
       credit_limit: '0.00',
-      assigned_salesman: isSalesman ? user?.id : '',
+      payment_terms: '',
+      notes: '',
+      assigned_salesman: '',
       is_active: true,
     })
     setIsFormModalOpen(true)
@@ -193,6 +198,8 @@ export default function CustomersPage() {
       area: customer.area,
       customer_type: customer.customer_type,
       credit_limit: customer.credit_limit || '0.00',
+      payment_terms: customer.payment_terms || '',
+      notes: customer.notes || '',
       assigned_salesman: customer.assigned_salesman || '',
       is_active: customer.is_active,
     })
@@ -242,9 +249,33 @@ export default function CustomersPage() {
     }
   }
 
+  // Handle Activate / Deactivate
+  const handleToggleStatus = async (cust) => {
+    setErrorMessage('')
+    setSuccessMessage('')
+    try {
+      if (cust.is_active) {
+        await customerApi.deactivateCustomer(cust.id)
+        setSuccessMessage(`Customer "${cust.name}" deactivated. Historical records remain intact.`)
+      } else {
+        await customerApi.activateCustomer(cust.id)
+        setSuccessMessage(`Customer "${cust.name}" activated.`)
+      }
+      if (viewingCustomer?.id === cust.id) {
+        setViewingCustomer((prev) => (prev ? { ...prev, is_active: !cust.is_active } : null))
+      }
+      fetchCustomers()
+    } catch (err) {
+      setErrorMessage(err.response?.data?.detail || 'Failed to update customer status.')
+    }
+  }
+
   // Handle Delete / Deactivation
   const handleDeleteCustomer = async (cust) => {
-    if (!confirm(`Are you sure you want to remove or deactivate customer "${cust.name}"?`)) {
+    const confirmMsg = cust.has_business_history
+      ? `Customer "${cust.name}" has historical transactions and will be deactivated rather than permanently deleted. Continue?`
+      : `Are you sure you want to permanently delete customer "${cust.name}"?`
+    if (!confirm(confirmMsg)) {
       return
     }
 
@@ -277,12 +308,14 @@ export default function CustomersPage() {
               : 'Company-wide directory of grocery shops, supermarkets, and wholesale accounts.'}
           </p>
         </div>
-        <button
-          onClick={handleOpenAdd}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold rounded-lg shadow-sm transition cursor-pointer"
-        >
-          <UserPlus size={16} /> Add Customer
-        </button>
+        {canManageCustomers && (
+          <button
+            onClick={handleOpenAdd}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold rounded-lg shadow-sm transition cursor-pointer"
+          >
+            <UserPlus size={16} /> Add Customer
+          </button>
+        )}
       </div>
 
       {/* Notifications */}
@@ -449,21 +482,34 @@ export default function CustomersPage() {
                         >
                           <Eye size={16} />
                         </button>
-                        <button
-                          onClick={() => handleOpenEdit(c)}
-                          title="Edit Customer"
-                          className="text-blue-600 hover:text-blue-800 p-1.5 rounded-lg hover:bg-blue-50 transition cursor-pointer"
-                        >
-                          <Edit2 size={16} />
-                        </button>
-                        {(isOwner || isManager) && (
-                          <button
-                            onClick={() => handleDeleteCustomer(c)}
-                            title="Delete or Deactivate Customer"
-                            className="text-red-500 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50 transition cursor-pointer"
-                          >
-                            <Trash2 size={16} />
-                          </button>
+                        {canManageCustomers && (
+                          <>
+                            <button
+                              onClick={() => handleOpenEdit(c)}
+                              title="Edit Customer"
+                              className="text-blue-600 hover:text-blue-800 p-1.5 rounded-lg hover:bg-blue-50 transition cursor-pointer"
+                            >
+                              <Edit2 size={16} />
+                            </button>
+                            <button
+                              onClick={() => handleToggleStatus(c)}
+                              title={c.is_active ? 'Deactivate Customer' : 'Activate Customer'}
+                              className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                c.is_active
+                                  ? 'text-amber-600 hover:text-amber-800 hover:bg-amber-50'
+                                  : 'text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {c.is_active ? <XCircle size={16} /> : <CheckCircle size={16} />}
+                            </button>
+                            <button
+                              onClick={() => handleDeleteCustomer(c)}
+                              title="Delete or Deactivate Customer"
+                              className="text-red-500 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50 transition cursor-pointer"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </>
                         )}
                       </td>
                     </tr>
@@ -616,35 +662,55 @@ export default function CustomersPage() {
                     type="number"
                     step="0.01"
                     min="0"
-                    disabled={isSalesman && isEditing}
                     value={formData.credit_limit}
                     onChange={(e) => setFormData({ ...formData, credit_limit: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
                   />
-                  {isSalesman && isEditing && (
-                    <p className="text-[10px] text-slate-400 mt-0.5">Credit limit modification requires Manager approval.</p>
-                  )}
                 </div>
 
-                {!isSalesman && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Assigned Salesman
-                    </label>
-                    <select
-                      value={formData.assigned_salesman}
-                      onChange={(e) => setFormData({ ...formData, assigned_salesman: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
-                    >
-                      <option value="">-- Unassigned --</option>
-                      {salesmen.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.full_name} ({s.email})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Payment Terms
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.payment_terms}
+                    onChange={(e) => setFormData({ ...formData, payment_terms: e.target.value })}
+                    placeholder="e.g. Cash on Delivery, Net 15, Net 30"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Assigned Salesman
+                </label>
+                <select
+                  value={formData.assigned_salesman}
+                  onChange={(e) => setFormData({ ...formData, assigned_salesman: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
+                >
+                  <option value="">-- Unassigned --</option>
+                  {salesmen.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.full_name} ({s.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={formData.notes}
+                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                  placeholder="Delivery instructions, credit remarks, or shop notes..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:outline-none"
+                />
               </div>
 
               <div className="flex items-center gap-2 pt-1">
@@ -734,11 +800,25 @@ export default function CustomersPage() {
 
                 <div>
                   <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Delivery Route & Area</p>
-                  <p className="text-sm font-medium text-slate-800">{viewingCustomer.area}</p>
+                  <p className="text-sm font-medium text-slate-800">{viewingCustomer.area || '—'}</p>
                   {viewingCustomer.address && (
                     <p className="text-xs text-slate-500 mt-0.5">{viewingCustomer.address}</p>
                   )}
                 </div>
+
+                {viewingCustomer.payment_terms && (
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Payment Terms</p>
+                    <p className="text-sm font-medium text-slate-800">{viewingCustomer.payment_terms}</p>
+                  </div>
+                )}
+
+                {viewingCustomer.notes && (
+                  <div>
+                    <p className="font-semibold text-slate-500 uppercase tracking-wider mb-1">Notes</p>
+                    <p className="text-sm text-slate-700 whitespace-pre-wrap">{viewingCustomer.notes}</p>
+                  </div>
+                )}
 
                 <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -869,15 +949,17 @@ export default function CustomersPage() {
               >
                 <FileText size={13} /> Statement
               </button>
-              <button
-                onClick={() => {
-                  setViewingCustomer(null)
-                  handleOpenEdit(viewingCustomer)
-                }}
-                className="px-3.5 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold cursor-pointer"
-              >
-                Edit Account
-              </button>
+              {canManageCustomers && (
+                <button
+                  onClick={() => {
+                    setViewingCustomer(null)
+                    handleOpenEdit(viewingCustomer)
+                  }}
+                  className="px-3.5 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  Edit Account
+                </button>
+              )}
               <button
                 onClick={() => setViewingCustomer(null)}
                 className="px-3.5 py-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-xs font-semibold cursor-pointer"

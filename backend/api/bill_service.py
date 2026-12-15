@@ -73,8 +73,14 @@ def create_bill(
         supplier = Supplier.objects.filter(id=supplier_id).first()
         if not supplier:
             raise ValidationError({"supplier": "Selected supplier does not exist."})
+        if not supplier.is_active:
+            raise ValidationError(
+                {"supplier": f"Supplier '{supplier.name}' is inactive and cannot be used for new bills."}
+            )
         if not vendor_name:
             vendor_name = supplier.name
+        if not vendor_trn and supplier.trn:
+            vendor_trn = supplier.trn
 
     if not vendor_name.strip():
         raise ValidationError({"vendor_name": "Vendor name or supplier is required."})
