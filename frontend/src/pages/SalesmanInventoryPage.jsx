@@ -13,6 +13,7 @@ import { inventoryApi } from '../api/inventory'
 import { productApi } from '../api/products'
 import { authApi } from '../api/auth'
 import { useAuth } from '../context/AuthContext'
+import { SearchableSelect } from '../components/common/SearchableSelect'
 import {
   Truck,
   Package,
@@ -376,17 +377,22 @@ export default function SalesmanInventoryPage() {
               {user.full_name} ({user.email})
             </span>
           ) : (
-            <select
-              value={selectedSalesmanId}
-              onChange={(e) => setSelectedSalesmanId(e.target.value)}
-              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-green-500"
-            >
-              {salesmen.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.full_name} ({s.email})
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-72">
+              <SearchableSelect
+                value={selectedSalesmanId}
+                onChange={(val) => setSelectedSalesmanId(val)}
+                options={salesmen}
+                getOptionValue={(s) => String(s.id)}
+                getOptionLabel={(s) => {
+                  const vanEggs = allVanRows
+                    .filter((r) => String(r.salesman_id) === String(s.id))
+                    .reduce((acc, r) => acc + Number(r.balance_eggs || 0), 0)
+                  return `${s.full_name} — ${vanEggs.toLocaleString()} eggs`
+                }}
+                getOptionSubtext={(s) => s.email}
+                placeholder="Search & select van / salesman..."
+              />
+            </div>
           )}
         </div>
 
@@ -446,20 +452,38 @@ export default function SalesmanInventoryPage() {
                     </div>
 
                     <div className="text-right">
-                      <div className="text-xl font-black text-slate-900">
-                        {item.balance_eggs.toLocaleString()}{' '}
-                        <span className="text-xs font-normal text-slate-500">Eggs</span>
+                      <div className="flex items-center justify-end gap-2">
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 uppercase">
+                          Saleable Stock
+                        </span>
+                        <div className="text-xl font-black text-slate-900">
+                          {Number(item.balance_eggs || 0).toLocaleString()}{' '}
+                          <span className="text-xs font-semibold text-slate-500">eggs</span>
+                        </div>
                       </div>
-                      <div className="text-xs text-green-700 font-semibold mt-0.5">
-                        {item.remaining_stock?.remainder_pieces > 0 || item.remaining_stock?.remainder_eggs > 0
-                          ? `${item.remaining_stock.cartons_decimal} Cartons (${item.cartons} ctn ${item.remaining_stock.remainder_pieces} pcs)`
-                          : `${item.cartons} Cartons`}{' '}
-                        • {Number(item.pieces ?? item.trays ?? 0).toLocaleString()} Pieces
+                      <div className="text-xs text-emerald-700 font-semibold mt-0.5">
+                        Equivalent:{' '}
+                        {Number(item.pieces ?? item.trays ?? 0).toLocaleString()} pieces
+                        {item.remaining_stock?.remainder_eggs > 0
+                          ? ` + ${item.remaining_stock.remainder_eggs} eggs`
+                          : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Carton equivalent:{' '}
+                        {item.remaining_stock?.cartons_decimal ?? item.cartons_decimal ?? item.cartons} cartons
+                        {item.cartons > 0 &&
+                        (item.remaining_stock?.remainder_pieces > 0 || item.remaining_stock?.remainder_eggs > 0)
+                          ? ` (${item.cartons} ctn + ${item.remaining_stock.remainder_pieces} pcs${
+                              item.remaining_stock.remainder_eggs > 0
+                                ? ` + ${item.remaining_stock.remainder_eggs} eggs`
+                                : ''
+                            })`
+                          : ''}
                       </div>
                     </div>
                   </div>
 
-                  {/* Salesman Stock Dashboard: Opening / Received / Sold / Returned / Damaged / Remaining */}
+                  {/* Salesman Stock Dashboard: Opening / Received / Sold / Returned / Damaged / Saleable Balance */}
                   {item.remaining_stock && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
                       {[
@@ -468,18 +492,21 @@ export default function SalesmanInventoryPage() {
                         { label: 'Extra Received', data: item.additional_received, cls: 'bg-blue-50 border-blue-200 text-blue-900' },
                         { label: 'Sold', data: item.sold_stock, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
                         { label: 'Good Returns', data: item.good_returns, cls: 'bg-teal-50 border-teal-200 text-teal-900' },
-                        { label: 'Damaged', data: item.damaged_stock, cls: 'bg-red-50 border-red-200 text-red-900' },
-                        { label: 'Remaining', data: item.remaining_stock, cls: 'bg-amber-50 border-amber-300 text-amber-950 font-semibold' },
+                        { label: 'Damaged (Quarantine)', data: item.damaged_stock, cls: 'bg-red-50 border-red-200 text-red-900' },
+                        { label: 'Saleable Balance', data: item.remaining_stock, cls: 'bg-amber-50 border-amber-300 text-amber-950 font-semibold' },
                       ].map((col) => {
-                        const d = col.data || { cartons: 0, cartons_decimal: 0, pieces: 0, eggs: 0 }
+                        const d = col.data || { cartons: 0, cartons_decimal: 0, pieces: 0, eggs: 0, remainder_eggs: 0 }
                         const ctnText =
                           d.remainder_pieces > 0 || d.remainder_eggs > 0 ? d.cartons_decimal : d.cartons
                         return (
                           <div key={col.label} className={`rounded-lg border p-2 ${col.cls}`}>
                             <div className="text-[10px] uppercase tracking-wide opacity-75">{col.label}</div>
-                            <div className="text-sm font-bold mt-0.5">{ctnText} ctn</div>
-                            <div className="text-[11px] opacity-80">
-                              {Number(d.pieces || 0).toLocaleString()} pcs &middot; {Number(d.eggs || 0).toLocaleString()} eggs
+                            <div className="text-sm font-black mt-0.5">
+                              {Number(d.eggs || 0).toLocaleString()} <span className="text-[10px] font-semibold">eggs</span>
+                            </div>
+                            <div className="text-[11px] opacity-85">
+                              {Number(d.pieces || 0).toLocaleString()} pcs
+                              {d.remainder_eggs > 0 ? ` + ${d.remainder_eggs}e` : ''} &middot; {ctnText} ctn
                             </div>
                           </div>
                         )

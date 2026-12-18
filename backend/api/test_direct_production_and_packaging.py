@@ -20,19 +20,20 @@ Covers:
 
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
-from django.db import close_old_connections
+from django.db import close_old_connections, connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .inventory_service import get_available_stock
+from .inventory_service import get_available_stock, get_location_balance, get_location_batch_breakdown
 from .models import (
     CountryOfOrigin,
     Customer,
     CustomerType,
     OriginPackagingUnit,
+    OriginStockReceipt,
     OriginSupplier,
     PackagingUnit,
     PackagingUnitType,
@@ -382,6 +383,24 @@ class DirectProductionAndDynamicPackagingTests(TestCase):
         self.assertEqual(jad_row["remaining_stock"]["remainder_pieces"], 19)
         self.assertEqual(jad_row["remaining_stock"]["cartons_decimal"], 9.79)
 
+        # 5b. Salesman isolation: salesman sees only their own van even if querying another salesman_id
+        other_salesman = User.objects.create_user(
+            email="sales2_dp@jadeed.test",
+            password="Password123!",
+            first_name="Other",
+            last_name="Van",
+            role=UserRole.SALESMAN,
+        )
+        other_sc = self._client_for(other_salesman)
+        own_dash = sc.get(f"/api/v1/inventory/balances/salesman/?salesman_id={other_salesman.id}")
+        self.assertEqual(own_dash.status_code, status.HTTP_200_OK)
+        self.assertTrue(all(r["salesman_id"] == self.salesman.id for r in own_dash.data))
+        other_dash = other_sc.get(f"/api/v1/inventory/balances/salesman/?salesman_id={self.salesman.id}")
+        self.assertEqual(other_dash.status_code, status.HTTP_200_OK)
+        self.assertTrue(
+            all(r["salesman_id"] == other_salesman.id and r["balance_eggs"] == 0 for r in other_dash.data)
+        )
+
         # 6. Historical preservation: changing Piba packaging later must NOT alter existing balances
         edit_res = oc.patch(
             f"/api/v1/products/{piba_prod.id}/",
@@ -432,6 +451,156 @@ class DirectProductionAndDynamicPackagingTests(TestCase):
         self.assertEqual(get_available_stock(van_loc, jadeed_prod), 0)
         bal_res = oc.get(f"/api/v1/origin/receipts/{rec['id']}/")
         self.assertEqual(bal_res.data["remaining_eggs"], 1800)
+
+    def test_zero_stock_clean_start_and_all_four_packaging_workflows(self):
+        # 1. Confirm isolated test database and zero initial stock
+        self.assertTrue(connection.settings_dict["NAME"].startswith("test_"))
+        self.assertEqual(OriginStockReceipt.objects.count(), 0)
+        self.assertEqual(ProductionBatch.objects.count(), 0)
+        self.assertEqual(StockMovement.objects.count(), 0)
+
+        wh_loc = StockLocation.get_warehouse_location(self.warehouse)
+        van_loc = StockLocation.get_salesman_location(self.salesman)
+        damaged_loc = StockLocation.get_damaged_location()
+        self.assertEqual(get_location_balance(wh_loc), 0)
+        self.assertEqual(get_location_balance(van_loc), 0)
+
+        # 2. Configure all 4 packaging products
+        p_jad, _ = self._create_product("Z-JAD-15X24", "Jadeed 15 x 24", 15, 24)
+        p_pib, _ = self._create_product("Z-PIB-20X10", "Piba 20 x 10", 20, 10)
+        p_j30, _ = self._create_product("Z-JAZ-30X12", "Jazeera 30 x 12", 30, 12)
+        p_j6, _ = self._create_product("Z-JAZ-6X60", "Jazeera 6 x 60", 6, 60)
+
+        # 3. Receive 10 cartons (3,600 raw eggs)
+        rec = self._receive_raw(cartons=10, key="z-rec-1")
+        self.assertEqual(rec["remaining_eggs"], 3600)
+
+        oc = self._client_for(self.owner)
+        sc = self._client_for(self.salesman)
+        today = str(timezone.localdate())
+
+        # 4. Direct production-to-van: 2 cartons of each product (720 + 400 + 720 + 720 = 2,560 eggs)
+        batches = {}
+        for idx, (prod, expected_eggs) in enumerate(
+            [(p_jad, 720), (p_pib, 400), (p_j30, 720), (p_j6, 720)], start=1
+        ):
+            resp = oc.post(
+                "/api/v1/inventory/productions/",
+                {
+                    "warehouse_id": str(self.warehouse.id),
+                    "product_id": str(prod.id),
+                    "packaging_unit_id": str(self.carton_unit.id),
+                    "quantity_produced": 2,
+                    "destination_type": "SALESMAN",
+                    "destination_salesman_id": self.salesman.id,
+                    "production_date": today,
+                    "idempotency_key": f"z-prod-{idx}",
+                    "allocations": [{"source_receipt_id": rec["id"], "eggs_consumed": expected_eggs}],
+                },
+                format="json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+            self.assertEqual(resp.data["total_eggs_required"], expected_eggs)
+            self.assertEqual(get_available_stock(wh_loc, prod), 0)
+            self.assertEqual(get_available_stock(van_loc, prod), expected_eggs)
+            batches[prod.product_code] = resp.data["finished_batches"][0]["id"]
+
+        # Origin stock deducted once: 3,600 - 2,560 = 1,040 eggs remaining
+        self.assertEqual(
+            oc.get(f"/api/v1/origin/receipts/{rec['id']}/").data["remaining_eggs"],
+            1040,
+        )
+
+        # 5. Test sale: 1 carton of Jadeed 15x24 (360 eggs) + 3 pieces of Piba 20x10 (60 eggs)
+        sale = sc.post(
+            "/api/v1/sales/direct/",
+            {
+                "customer_id": str(self.customer.id),
+                "payment_mode": "CASH",
+                "items": [
+                    {
+                        "product_id": str(p_jad.id),
+                        "batch_id": batches["Z-JAD-15X24"],
+                        "packaging_unit_id": str(self.carton_unit.id),
+                        "quantity": 1,
+                        "unit_price": "100.00",
+                    },
+                    {
+                        "product_id": str(p_pib.id),
+                        "batch_id": batches["Z-PIB-20X10"],
+                        "packaging_unit_id": str(self.piece_unit.id),
+                        "quantity": 3,
+                        "unit_price": "10.00",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(sale.status_code, status.HTTP_201_CREATED, sale.data)
+
+        # 6. Good GRV (30 eggs) + Damaged (30 eggs) on Jazeera 30x12
+        vr = sc.post(
+            "/api/v1/van-returns/",
+            {
+                "warehouse_id": str(self.warehouse.id),
+                "return_date": today,
+                "notes": "Zero-stock test return",
+                "idempotency_key": "z-vr-1",
+                "items": [
+                    {
+                        "product_id": str(p_j30.id),
+                        "batch_id": batches["Z-JAZ-30X12"],
+                        "packaging_unit_id": None,
+                        "reported_good_qty": 30,
+                        "reported_damaged_qty": 30,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(vr.status_code, status.HTTP_201_CREATED, vr.data)
+        vr_item_id = vr.data["items"][0]["id"]
+        self.assertEqual(
+            oc.post(
+                f"/api/v1/van-returns/{vr.data['id']}/verify/",
+                {"items": [{"item_id": vr_item_id, "verified_good_qty": 30, "verified_damaged_qty": 30}]},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            oc.post(f"/api/v1/van-returns/{vr.data['id']}/approve/", {}, format="json").status_code,
+            status.HTTP_200_OK,
+        )
+
+        # 7. Final balance reconciliation: API vs StockMovement vs StockBatch
+        dash = oc.get(f"/api/v1/inventory/balances/salesman/?salesman_id={self.salesman.id}").data
+        by_code = {r["product_code"]: r for r in dash}
+
+        expected = {
+            "Z-JAD-15X24": (720, 360, 0, 0, 360, 1, 24),
+            "Z-PIB-20X10": (400, 60, 0, 0, 340, 1, 17),
+            "Z-JAZ-30X12": (720, 0, 30, 30, 660, 1, 22),
+            "Z-JAZ-6X60": (720, 0, 0, 0, 720, 2, 120),
+        }
+        for code, (recv, sold, good_ret, dmg, rem, exp_ctn, exp_pcs) in expected.items():
+            row = by_code[code]
+            self.assertEqual(row["received_from_production"]["eggs"], recv)
+            self.assertEqual(row["sold_stock"]["eggs"], sold)
+            self.assertEqual(row["good_returns"]["eggs"], good_ret)
+            self.assertEqual(row["damaged_stock"]["eggs"], dmg)
+            self.assertEqual(row["remaining_stock"]["eggs"], rem)
+            self.assertEqual(row["remaining_stock"]["cartons"], exp_ctn)
+            self.assertEqual(row["remaining_stock"]["pieces"], exp_pcs)
+
+            prod_obj = Product.objects.get(product_code=code)
+            self.assertEqual(get_available_stock(van_loc, prod_obj), rem)
+            self.assertEqual(get_location_batch_breakdown(van_loc, prod_obj)["total_eggs"], rem)
+            self.assertGreaterEqual(rem, 0)
+
+        # Saleable good GRV went to warehouse (30 eggs); damaged went to quarantine (30 eggs)
+        self.assertEqual(get_available_stock(wh_loc, p_j30), 30)
+        self.assertEqual(get_available_stock(damaged_loc, p_j30), 30)
 
 
 class ConcurrentDirectProductionTests(TransactionTestCase):
