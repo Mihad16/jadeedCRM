@@ -12,6 +12,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
+import VanReturnsPanel from '../components/inventory/VanReturnsPanel'
 import {
   TrendingUp,
   DollarSign,
@@ -547,6 +548,25 @@ export default function OwnerDashboardPage() {
           )}
         </>
       )}
+
+      {/* Van GRV & Damaged Returns Verification & Owner Approval */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-3">
+          <div>
+            <h2 className="text-base font-bold text-gray-900">Van GRV &amp; Damaged Returns</h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Review warehouse-verified van returns, approve or reject submissions, or record a direct owner return.
+            </p>
+          </div>
+          <Link
+            to="/returns-damage"
+            className="text-xs font-semibold text-emerald-700 hover:underline self-start sm:self-auto"
+          >
+            Open Full Returns Page &rarr;
+          </Link>
+        </div>
+        <VanReturnsPanel onReturnChanged={loadMetrics} />
+      </div>
     </div>
   )
 }

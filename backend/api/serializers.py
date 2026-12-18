@@ -70,6 +70,10 @@ from .models import (
     OriginSupplier,
     User,
     UserRole,
+    VanReturn,
+    VanReturnAuditLog,
+    VanReturnItem,
+    VanReturnStatus,
     Warehouse,
     _normalize_name,
 )
@@ -2923,6 +2927,159 @@ class StockMovementReverseInputSerializer(serializers.Serializer):
         if not clean:
             raise serializers.ValidationError("A reason is required to reverse a stock movement.")
         return clean
+
+
+class VanReturnAuditLogSerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source="actor.get_full_name", read_only=True)
+    actor_role = serializers.CharField(source="actor.role", read_only=True)
+
+    class Meta:
+        model = VanReturnAuditLog
+        fields = ["id", "action", "actor", "actor_name", "actor_role", "notes", "metadata", "created_at"]
+
+
+class VanReturnItemSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    origin_country_name = serializers.CharField(source="batch.country_of_origin.name", read_only=True)
+    origin_supplier_name = serializers.CharField(source="batch.origin_supplier.name", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+    eggs_per_unit = serializers.SerializerMethodField()
+    good_diff_qty = serializers.IntegerField(read_only=True)
+    damaged_diff_qty = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = VanReturnItem
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "product_code",
+            "batch",
+            "batch_number",
+            "origin_country_name",
+            "origin_supplier_name",
+            "packaging_unit",
+            "packaging_unit_name",
+            "eggs_per_unit",
+            "reported_good_qty",
+            "reported_damaged_qty",
+            "reported_good_base_qty",
+            "reported_damaged_base_qty",
+            "verified_good_qty",
+            "verified_damaged_qty",
+            "verified_good_base_qty",
+            "verified_damaged_base_qty",
+            "good_diff_qty",
+            "damaged_diff_qty",
+            "item_discrepancy_reason",
+            "good_movement",
+            "damaged_movement",
+            "damage_record",
+        ]
+
+    def get_eggs_per_unit(self, obj):
+        return obj.packaging_unit.eggs_per_unit if obj.packaging_unit else 1
+
+
+class VanReturnSerializer(serializers.ModelSerializer):
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    submitted_by_name = serializers.CharField(source="submitted_by.get_full_name", read_only=True)
+    verified_by_name = serializers.CharField(source="verified_by.get_full_name", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.get_full_name", read_only=True)
+    rejected_by_name = serializers.CharField(source="rejected_by.get_full_name", read_only=True)
+    reversed_by_name = serializers.CharField(source="reversed_by.get_full_name", read_only=True)
+    items = VanReturnItemSerializer(many=True, read_only=True)
+    audit_logs = VanReturnAuditLogSerializer(many=True, read_only=True)
+    has_discrepancy = serializers.SerializerMethodField()
+
+    class Meta:
+        model = VanReturn
+        fields = [
+            "id",
+            "return_number",
+            "salesman",
+            "salesman_name",
+            "warehouse",
+            "warehouse_name",
+            "status",
+            "status_display",
+            "is_direct_owner_entry",
+            "notes",
+            "discrepancy_reason",
+            "rejection_reason",
+            "reversal_reason",
+            "submitted_by",
+            "submitted_by_name",
+            "verified_by",
+            "verified_by_name",
+            "approved_by",
+            "approved_by_name",
+            "rejected_by",
+            "rejected_by_name",
+            "reversed_by",
+            "reversed_by_name",
+            "created_at",
+            "verified_at",
+            "approved_at",
+            "rejected_at",
+            "reversed_at",
+            "has_discrepancy",
+            "items",
+            "audit_logs",
+        ]
+
+    def get_has_discrepancy(self, obj):
+        return any(it.good_diff_qty != 0 or it.damaged_diff_qty != 0 for it in obj.items.all())
+
+
+class VanReturnItemInputSerializer(serializers.Serializer):
+    product_id = serializers.UUIDField(required=True)
+    batch_id = serializers.UUIDField(required=False, allow_null=True)
+    packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
+    reported_good_qty = serializers.IntegerField(min_value=0, default=0)
+    reported_damaged_qty = serializers.IntegerField(min_value=0, default=0)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            for k in ("batch_id", "packaging_unit_id"):
+                if k in data and data[k] == "":
+                    data[k] = None
+        return super().to_internal_value(data)
+
+
+class VanReturnCreateInputSerializer(serializers.Serializer):
+    salesman_id = serializers.IntegerField(required=False, allow_null=True)
+    warehouse_id = serializers.UUIDField(required=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, default=None)
+    auto_approve = serializers.BooleanField(required=False, default=False)
+    items = VanReturnItemInputSerializer(many=True)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            for k in ("salesman_id", "idempotency_key"):
+                if k in data and data[k] == "":
+                    data[k] = None
+        return super().to_internal_value(data)
+
+
+class VanReturnVerifyItemInputSerializer(serializers.Serializer):
+    item_id = serializers.UUIDField(required=True)
+    verified_good_qty = serializers.IntegerField(min_value=0, required=True)
+    verified_damaged_qty = serializers.IntegerField(min_value=0, required=True)
+    discrepancy_reason = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class VanReturnVerifyInputSerializer(serializers.Serializer):
+    discrepancy_reason = serializers.CharField(required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    items = VanReturnVerifyItemInputSerializer(many=True)
 
 
 

@@ -1076,6 +1076,204 @@ class DamageRecord(models.Model):
         super().save(*args, **kwargs)
 
 
+class VanReturnStatus(models.TextChoices):
+    PENDING_VERIFICATION = "PENDING_VERIFICATION", _("Pending Physical Verification")
+    PENDING_APPROVAL = "PENDING_APPROVAL", _("Waiting for Owner Approval")
+    APPROVED = "APPROVED", _("Approved")
+    REJECTED = "REJECTED", _("Rejected")
+    REVERSED = "REVERSED", _("Reversed / Corrected")
+
+
+class VanReturn(models.Model):
+    """
+    Multi-item Van GRV (Good Return) & Damaged Stock Return with
+    2-stage Warehouse Verification and Owner Final Approval.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    return_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="van_returns",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="van_returns",
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=VanReturnStatus.choices,
+        default=VanReturnStatus.PENDING_VERIFICATION,
+        db_index=True,
+    )
+    is_direct_owner_entry = models.BooleanField(default=False)
+    idempotency_key = models.CharField(max_length=120, unique=True, null=True, blank=True)
+    notes = models.TextField(blank=True, default="")
+    discrepancy_reason = models.TextField(blank=True, default="")
+    rejection_reason = models.TextField(blank=True, default="")
+    reversal_reason = models.TextField(blank=True, default="")
+
+    submitted_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="submitted_van_returns",
+    )
+    verified_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_van_returns",
+    )
+    approved_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_van_returns",
+    )
+    rejected_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="rejected_van_returns",
+    )
+    reversed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reversed_van_returns",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Van Return")
+        verbose_name_plural = _("Van Returns")
+
+    def __str__(self):
+        return f"{self.return_number or str(self.id)[:8]} ({self.get_status_display()})"
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.return_number:
+            from .reference_service import generate_reference_number
+            self.return_number = generate_reference_number("VRET", VanReturn, "return_number")
+        super().save(*args, **kwargs)
+
+
+class VanReturnItem(models.Model):
+    """Line item for VanReturn tracking Good GRV and Damaged quantities separately."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    van_return = models.ForeignKey(
+        VanReturn,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="van_return_items",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="van_return_items",
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+
+    # Salesman-reported (or initial owner-entered) quantities
+    reported_good_qty = models.PositiveIntegerField(default=0)
+    reported_damaged_qty = models.PositiveIntegerField(default=0)
+    reported_good_base_qty = models.PositiveIntegerField(default=0)
+    reported_damaged_base_qty = models.PositiveIntegerField(default=0)
+
+    # Physically verified quantities (set during Warehouse/Accountant verification or Owner direct)
+    verified_good_qty = models.PositiveIntegerField(null=True, blank=True)
+    verified_damaged_qty = models.PositiveIntegerField(null=True, blank=True)
+    verified_good_base_qty = models.PositiveIntegerField(null=True, blank=True)
+    verified_damaged_base_qty = models.PositiveIntegerField(null=True, blank=True)
+
+    item_discrepancy_reason = models.CharField(max_length=255, blank=True, default="")
+
+    # Resulting ledger links created ONLY upon Owner Approval
+    good_movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="van_return_good_items",
+    )
+    damaged_movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="van_return_damaged_items",
+    )
+    damage_record = models.ForeignKey(
+        DamageRecord,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="van_return_items",
+    )
+
+    class Meta:
+        ordering = ["id"]
+
+    @property
+    def good_diff_qty(self) -> int:
+        if self.verified_good_qty is None:
+            return 0
+        return int(self.verified_good_qty) - int(self.reported_good_qty)
+
+    @property
+    def damaged_diff_qty(self) -> int:
+        if self.verified_damaged_qty is None:
+            return 0
+        return int(self.verified_damaged_qty) - int(self.reported_damaged_qty)
+
+
+class VanReturnAuditLog(models.Model):
+    """Immutable audit log for every action on a VanReturn."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    van_return = models.ForeignKey(
+        VanReturn,
+        on_delete=models.CASCADE,
+        related_name="audit_logs",
+    )
+    action = models.CharField(max_length=40)
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="van_return_audit_logs",
+    )
+    notes = models.TextField(blank=True, default="")
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
 # ===========================================================================
 # Day 5: Sales Orders, Deliveries, Invoices & Commercial Ledger
 # ===========================================================================

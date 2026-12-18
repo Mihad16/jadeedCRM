@@ -11,6 +11,7 @@ import { inventoryApi } from '../api/inventory'
 import { productApi } from '../api/products'
 import { authApi } from '../api/auth'
 import { useAuth } from '../context/AuthContext'
+import VanReturnsPanel from '../components/inventory/VanReturnsPanel'
 import {
   RotateCcw,
   ShieldAlert,
@@ -19,13 +20,14 @@ import {
   Loader2,
   X,
   Check,
+  Truck,
 } from 'lucide-react'
 
 export default function ReturnsAndDamagePage() {
   const { isSalesman, isOwner, isManager, isWarehouse } = useAuth()
   const canConfirmReturn = isOwner || isManager || isWarehouse
 
-  const [activeTab, setActiveTab] = useState('RETURNS') // 'RETURNS' | 'DAMAGE'
+  const [activeTab, setActiveTab] = useState('VAN_RETURNS') // 'VAN_RETURNS' | 'RETURNS' | 'DAMAGE'
   const [returnRequests, setReturnRequests] = useState([])
   const [damageRecords, setDamageRecords] = useState([])
   const [products, setProducts] = useState([])
@@ -196,10 +198,21 @@ export default function ReturnsAndDamagePage() {
       )}
 
       {/* Tabs Header */}
-      <div className="flex border-b border-slate-200 text-sm font-semibold">
+      <div className="flex flex-wrap border-b border-slate-200 text-sm font-semibold">
+        <button
+          onClick={() => setActiveTab('VAN_RETURNS')}
+          className={`pb-3 px-4 border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
+            activeTab === 'VAN_RETURNS'
+              ? 'border-green-600 text-green-700'
+              : 'border-transparent text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <Truck size={16} />
+          Van GRV &amp; Damaged Returns
+        </button>
         <button
           onClick={() => setActiveTab('RETURNS')}
-          className={`pb-3 px-4 border-b-2 transition-all flex items-center gap-2 ${
+          className={`pb-3 px-4 border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
             activeTab === 'RETURNS'
               ? 'border-green-600 text-green-700'
               : 'border-transparent text-slate-500 hover:text-slate-700'
@@ -220,6 +233,9 @@ export default function ReturnsAndDamagePage() {
           Damaged / Quarantine Stock ({damageRecords.length})
         </button>
       </div>
+
+      {/* TAB 0: VAN GRV & DAMAGED RETURNS (Verification & Owner Approval) */}
+      {activeTab === 'VAN_RETURNS' && <VanReturnsPanel onReturnChanged={loadData} />}
 
       {/* ------------------------------------------------------------------- */}
       {/* Tab 1: Unsold Stock Returns */}

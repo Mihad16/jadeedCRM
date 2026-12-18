@@ -74,6 +74,7 @@ from .models import (
     StockLocationType,
     StockMovement,
     StockReturnRequest,
+    VanReturn,
     Supplier,
     Bill,
     BillCategory,
@@ -113,6 +114,7 @@ from .permissions import (
     IsProductCatalogAdminOrReadOnly,
     IsPurchaseOrderPermission,
     IsReturnRequestAllowed,
+    IsVanReturnAllowed,
     IsSalesOrderPermission,
     IsStockReceivingAllowed,
     IsStockTransferAllowed,
@@ -193,6 +195,9 @@ from .serializers import (
     StockReceiveInputSerializer,
     StockReturnCreateInputSerializer,
     StockReturnRequestSerializer,
+    VanReturnCreateInputSerializer,
+    VanReturnSerializer,
+    VanReturnVerifyInputSerializer,
     StockTransferInputSerializer,
     SupplierSerializer,
     UserAdminCreateSerializer,
@@ -256,6 +261,13 @@ from .purchase_service import (
     reject_purchase_order,
     submit_purchase_order,
     update_purchase_order,
+)
+from .van_return_service import (
+    approve_van_return,
+    reject_van_return,
+    reverse_van_return,
+    submit_van_return,
+    verify_van_return,
 )
 from .inventory_service import (
     adjust_stock,
@@ -1025,6 +1037,163 @@ class StockReturnRequestViewSet(viewsets.ModelViewSet):
         output_serializer = StockReturnRequestSerializer(return_req)
         return Response(output_serializer.data, status=status.HTTP_200_OK)
 
+
+class VanReturnViewSet(viewsets.ModelViewSet):
+    """
+    Van GRV (Good Return) & Damaged Stock Return Verification and Approval workflow.
+      - SALESMAN: submit & view own van returns
+      - WAREHOUSE / ACCOUNTANT: view & record physical verification
+      - OWNER: direct create, verify, approve, reject, reverse
+      - MANAGER: view-only
+    """
+
+    serializer_class = VanReturnSerializer
+    permission_classes = [IsAuthenticated, IsVanReturnAllowed]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            VanReturn.objects.select_related(
+                "salesman",
+                "warehouse",
+                "submitted_by",
+                "verified_by",
+                "approved_by",
+                "rejected_by",
+                "reversed_by",
+            )
+            .prefetch_related(
+                "items__product",
+                "items__batch__country_of_origin",
+                "items__batch__origin_supplier",
+                "items__packaging_unit",
+                "audit_logs__actor",
+            )
+            .all()
+        )
+        if user.role == UserRole.SALESMAN:
+            qs = qs.filter(salesman=user)
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+
+        salesman_param = self.request.query_params.get("salesman")
+        if salesman_param and user.role != UserRole.SALESMAN:
+            qs = qs.filter(salesman_id=salesman_param)
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(return_number__icontains=search)
+                | models.Q(salesman__first_name__icontains=search)
+                | models.Q(salesman__last_name__icontains=search)
+                | models.Q(notes__icontains=search)
+            )
+        return qs.order_by("-created_at")
+
+    def create(self, request, *args, **kwargs):
+        inp = VanReturnCreateInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+
+        is_direct = request.user.role == UserRole.OWNER and bool(data.get("salesman_id"))
+        if request.user.role == UserRole.SALESMAN:
+            salesman_user = request.user
+        elif request.user.role == UserRole.OWNER:
+            if not data.get("salesman_id"):
+                return Response({"salesman_id": "Please select a salesman / van."}, status=status.HTTP_400_BAD_REQUEST)
+            salesman_user = User.objects.filter(id=data["salesman_id"], role=UserRole.SALESMAN).first()
+            if not salesman_user:
+                return Response({"salesman_id": "Invalid salesman selected."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            return Response(
+                {"detail": "Only Salesmen or the Owner can submit van return entries."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        warehouse = Warehouse.objects.filter(id=data["warehouse_id"]).first()
+        if not warehouse:
+            return Response({"warehouse_id": "Warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        van_return = submit_van_return(
+            salesman=salesman_user,
+            warehouse=warehouse,
+            items_data=data["items"],
+            submitted_by=request.user,
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+            is_direct_owner_entry=is_direct,
+            auto_approve=bool(data.get("auto_approve", False)),
+        )
+        return Response(VanReturnSerializer(van_return).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def verify(self, request, pk=None):
+        if request.user.role not in (UserRole.WAREHOUSE, UserRole.ACCOUNTANT, UserRole.OWNER):
+            return Response(
+                {"detail": "Only Warehouse, Accountant, or Owner can verify physical return quantities."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        inp = VanReturnVerifyInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+        updated = verify_van_return(
+            van_return=vr,
+            verified_items_data=data["items"],
+            verified_by=request.user,
+            discrepancy_reason=data.get("discrepancy_reason", ""),
+            notes=data.get("notes", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can give final approval for van returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        updated = approve_van_return(
+            van_return=vr,
+            approved_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reject van returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        updated = reject_van_return(
+            van_return=vr,
+            rejected_by=request.user,
+            rejection_reason=request.data.get("rejection_reason", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reverse an approved van return."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        updated = reverse_van_return(
+            van_return=vr,
+            reversed_by=request.user,
+            reason=request.data.get("reason", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
         if request.user.role == UserRole.SALESMAN:
@@ -1043,6 +1212,163 @@ class StockReturnRequestViewSet(viewsets.ModelViewSet):
         return_req.save(update_fields=["status", "confirmed_by", "confirmed_at"])
         output_serializer = StockReturnRequestSerializer(return_req)
         return Response(output_serializer.data, status=status.HTTP_200_OK)
+
+
+class VanReturnViewSet(viewsets.ModelViewSet):
+    """
+    Van GRV (Good Return) & Damaged Stock Return Verification and Approval workflow.
+      - SALESMAN: submit & view own van returns
+      - WAREHOUSE / ACCOUNTANT: view & record physical verification
+      - OWNER: direct create, verify, approve, reject, reverse
+      - MANAGER: view-only
+    """
+
+    serializer_class = VanReturnSerializer
+    permission_classes = [IsAuthenticated, IsVanReturnAllowed]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = (
+            VanReturn.objects.select_related(
+                "salesman",
+                "warehouse",
+                "submitted_by",
+                "verified_by",
+                "approved_by",
+                "rejected_by",
+                "reversed_by",
+            )
+            .prefetch_related(
+                "items__product",
+                "items__batch__country_of_origin",
+                "items__batch__origin_supplier",
+                "items__packaging_unit",
+                "audit_logs__actor",
+            )
+            .all()
+        )
+        if user.role == UserRole.SALESMAN:
+            qs = qs.filter(salesman=user)
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+
+        salesman_param = self.request.query_params.get("salesman")
+        if salesman_param and user.role != UserRole.SALESMAN:
+            qs = qs.filter(salesman_id=salesman_param)
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(return_number__icontains=search)
+                | models.Q(salesman__first_name__icontains=search)
+                | models.Q(salesman__last_name__icontains=search)
+                | models.Q(notes__icontains=search)
+            )
+        return qs.order_by("-created_at")
+
+    def create(self, request, *args, **kwargs):
+        inp = VanReturnCreateInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+
+        is_direct = request.user.role == UserRole.OWNER and bool(data.get("salesman_id"))
+        if request.user.role == UserRole.SALESMAN:
+            salesman_user = request.user
+        elif request.user.role == UserRole.OWNER:
+            if not data.get("salesman_id"):
+                return Response({"salesman_id": "Please select a salesman / van."}, status=status.HTTP_400_BAD_REQUEST)
+            salesman_user = User.objects.filter(id=data["salesman_id"], role=UserRole.SALESMAN).first()
+            if not salesman_user:
+                return Response({"salesman_id": "Invalid salesman selected."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            return Response(
+                {"detail": "Only Salesmen or the Owner can submit van return entries."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        warehouse = Warehouse.objects.filter(id=data["warehouse_id"]).first()
+        if not warehouse:
+            return Response({"warehouse_id": "Warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        van_return = submit_van_return(
+            salesman=salesman_user,
+            warehouse=warehouse,
+            items_data=data["items"],
+            submitted_by=request.user,
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+            is_direct_owner_entry=is_direct,
+            auto_approve=bool(data.get("auto_approve", False)),
+        )
+        return Response(VanReturnSerializer(van_return).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def verify(self, request, pk=None):
+        if request.user.role not in (UserRole.WAREHOUSE, UserRole.ACCOUNTANT, UserRole.OWNER):
+            return Response(
+                {"detail": "Only Warehouse, Accountant, or Owner can verify physical return quantities."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        inp = VanReturnVerifyInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+        updated = verify_van_return(
+            van_return=vr,
+            verified_items_data=data["items"],
+            verified_by=request.user,
+            discrepancy_reason=data.get("discrepancy_reason", ""),
+            notes=data.get("notes", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can give final approval for van returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        updated = approve_van_return(
+            van_return=vr,
+            approved_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reject van returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        updated = reject_van_return(
+            van_return=vr,
+            rejected_by=request.user,
+            rejection_reason=request.data.get("rejection_reason", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reverse an approved van return."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        vr = self.get_object()
+        updated = reverse_van_return(
+            van_return=vr,
+            reversed_by=request.user,
+            reason=request.data.get("reason", ""),
+        )
+        return Response(VanReturnSerializer(updated).data, status=status.HTTP_200_OK)
 
 
 class DamageRecordViewSet(viewsets.ModelViewSet):

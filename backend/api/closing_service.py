@@ -313,38 +313,88 @@ def get_daily_stock_reconciliation(salesman: User, closing_date) -> dict:
 
         opening = max(0, in_prior - out_prior)
 
-        # Stock received from central warehouse today
+        # Stock received from central warehouse today (active transfers, excluding return reversals)
         received_today = StockMovement.objects.filter(
             destination_location=loc,
             source_location__location_type=StockLocationType.WAREHOUSE,
             product=prod,
+            movement_type=MovementType.TRANSFER,
+            is_reversed=False,
             created_at__date=closing_date,
         ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
 
-        # Stock sold / delivered today
+        # Prior-day transfers reversed back to warehouse today
+        prior_transfer_reversals = StockMovement.objects.filter(
+            source_location=loc,
+            destination_location__location_type=StockLocationType.WAREHOUSE,
+            product=prod,
+            movement_type=MovementType.REVERSAL,
+            reverses_movements__movement_type=MovementType.TRANSFER,
+            reverses_movements__created_at__date__lt=closing_date,
+            created_at__date=closing_date,
+        ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
+        received_today = received_today - prior_transfer_reversals
+
+        # Stock sold / delivered today (excluding same-day voided sales)
         sold_today = StockMovement.objects.filter(
             source_location=loc,
-            movement_type=MovementType.SALE,
             product=prod,
+            movement_type=MovementType.SALE,
+            is_reversed=False,
             created_at__date=closing_date,
         ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
 
-        # Stock returned to warehouse today
+        # Prior-day sales reversed/voided back to van today
+        prior_sale_reversals = StockMovement.objects.filter(
+            destination_location=loc,
+            product=prod,
+            movement_type=MovementType.REVERSAL,
+            reverses_movements__movement_type=MovementType.SALE,
+            reverses_movements__created_at__date__lt=closing_date,
+            created_at__date=closing_date,
+        ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
+        sold_today = sold_today - prior_sale_reversals
+
+        # Stock returned to warehouse today (excluding reversed returns)
         returned_today = StockMovement.objects.filter(
             source_location=loc,
             destination_location__location_type=StockLocationType.WAREHOUSE,
-            movement_type=MovementType.RETURN,
             product=prod,
+            movement_type=MovementType.RETURN,
+            is_reversed=False,
             created_at__date=closing_date,
         ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
 
-        # Stock damaged / quarantined today
-        damaged_today = StockMovement.objects.filter(
-            source_location=loc,
-            movement_type=MovementType.DAMAGE,
+        # Prior-day returns reversed back to van today
+        prior_return_reversals = StockMovement.objects.filter(
+            destination_location=loc,
             product=prod,
+            movement_type=MovementType.REVERSAL,
+            reverses_movements__movement_type=MovementType.RETURN,
+            reverses_movements__created_at__date__lt=closing_date,
             created_at__date=closing_date,
         ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
+        returned_today = returned_today - prior_return_reversals
+
+        # Stock damaged / quarantined today (excluding reversed damage movements)
+        damaged_today = StockMovement.objects.filter(
+            source_location=loc,
+            product=prod,
+            movement_type=MovementType.DAMAGE,
+            is_reversed=False,
+            created_at__date=closing_date,
+        ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
+
+        # Prior-day damage movements reversed back to van today
+        prior_damage_reversals = StockMovement.objects.filter(
+            destination_location=loc,
+            product=prod,
+            movement_type=MovementType.REVERSAL,
+            reverses_movements__movement_type=MovementType.DAMAGE,
+            reverses_movements__created_at__date__lt=closing_date,
+            created_at__date=closing_date,
+        ).aggregate(models.Sum("base_quantity"))["base_quantity__sum"] or 0
+        damaged_today = damaged_today - prior_damage_reversals
 
         expected_closing = opening + received_today - sold_today - returned_today - damaged_today
         if expected_closing < 0:

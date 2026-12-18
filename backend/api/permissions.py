@@ -359,6 +359,34 @@ class IsAdjustmentAdmin(BaseRolePermission):
         return request.user.role in (UserRole.OWNER, UserRole.MANAGER)
 
 
+class IsVanReturnAllowed(BaseRolePermission):
+    """
+    Van GRV & Damaged Stock Return workflow permissions:
+      - SALESMAN: View & submit own van returns.
+      - WAREHOUSE / ACCOUNTANT: View returns & record physical verification.
+      - OWNER: Full access (direct create, verify, approve, reject, reverse).
+      - MANAGER: View-only (cannot give final owner approval).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return request.user.role in (
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.WAREHOUSE,
+                UserRole.ACCOUNTANT,
+                UserRole.SALESMAN,
+            )
+        return request.user.role in (
+            UserRole.OWNER,
+            UserRole.WAREHOUSE,
+            UserRole.ACCOUNTANT,
+            UserRole.SALESMAN,
+        )
+
+
 # ===========================================================================
 # Day 5: Sales Orders, Deliveries & Invoices Permissions
 # ===========================================================================

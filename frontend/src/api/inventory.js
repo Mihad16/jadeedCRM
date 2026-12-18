@@ -136,4 +136,35 @@ export const inventoryApi = {
     })
     return response.data
   },
+
+  // Van GRV & Damaged Stock Returns (Verification + Owner Approval)
+  async getVanReturns(params = {}) {
+    const response = await api.get('/van-returns/', { params })
+    return response.data
+  },
+
+  async createVanReturn(data) {
+    const response = await api.post('/van-returns/', data)
+    return response.data
+  },
+
+  async verifyVanReturn(id, data) {
+    const response = await api.post(`/van-returns/${id}/verify/`, data)
+    return response.data
+  },
+
+  async approveVanReturn(id, data = {}) {
+    const response = await api.post(`/van-returns/${id}/approve/`, data)
+    return response.data
+  },
+
+  async rejectVanReturn(id, data) {
+    const response = await api.post(`/van-returns/${id}/reject/`, data)
+    return response.data
+  },
+
+  async reverseVanReturn(id, data) {
+    const response = await api.post(`/van-returns/${id}/reverse/`, data)
+    return response.data
+  },
 }

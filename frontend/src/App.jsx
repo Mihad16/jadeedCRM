@@ -96,6 +96,8 @@ export default function App() {
 
               <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE']} />}>
                 <Route path="salesman-stock" element={<SalesmanInventoryPage />} />
+              </Route>
+              <Route element={<ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'SALESMAN', 'WAREHOUSE', 'ACCOUNTANT']} />}>
                 <Route path="returns-damage" element={<ReturnsAndDamagePage />} />
               </Route>
 
