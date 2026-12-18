@@ -15,7 +15,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { originStockApi } from '../../api/originStock'
 import { supplierApi } from '../../api/suppliers'
-import { SupplierSelect } from '../common/SearchableSelect'
+import { SearchableSelect, SupplierSelect } from '../common/SearchableSelect'
 import { useAuth } from '../../context/AuthContext'
 import {
   Globe,
@@ -792,6 +792,26 @@ export default function OriginStockPanel({
 
   const handleReceiveSubmit = async (e) => {
     e.preventDefault()
+    if (!receiveForm.warehouse_id) {
+      setReceiveFormError('Please select a target warehouse.')
+      return
+    }
+    if (!receiveForm.country_id) {
+      setReceiveFormError('Please select a country of origin.')
+      return
+    }
+    if (!receiveForm.supplier_id) {
+      setReceiveFormError('Please select a supplier.')
+      return
+    }
+    if (!receiveForm.batch_reference.trim()) {
+      setReceiveFormError('Please enter a batch reference.')
+      return
+    }
+    if (!receiveForm.quantity || Number(receiveForm.quantity) <= 0) {
+      setReceiveFormError('Please enter a valid quantity greater than 0.')
+      return
+    }
     setReceiveSubmitting(true)
     setReceiveFormError('')
     setSuccessMessage('')
@@ -976,16 +996,23 @@ export default function OriginStockPanel({
       {/* TAB: RECEIVE NEW STOCK (12 FIELDS) */}
       {!loading && activeTab === 'receive' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70">
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <PackagePlus size={18} className="text-green-600" />
                 Receive Raw Eggs Shipment
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Purchase raw eggs directly into warehouse raw-stock inventory. Supplier shipments remain separately identifiable by batch without requiring catalogue products or prices.
+                Record raw eggs received by supplier and country. Stock stays separated by batch for full traceability.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('balances')}
+              className="text-xs font-semibold text-green-700 hover:underline self-start sm:self-auto cursor-pointer"
+            >
+              View Raw Egg Stock &rarr;
+            </button>
           </div>
 
           {!canReceiveStock ? (
@@ -997,280 +1024,301 @@ export default function OriginStockPanel({
               </p>
             </div>
           ) : (
-            <form onSubmit={handleReceiveSubmit} className="p-6 space-y-5">
+            <form onSubmit={handleReceiveSubmit} className="p-6 space-y-6">
               {receiveFormError && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
-                  {receiveFormError}
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                  <AlertCircle size={16} className="shrink-0" />
+                  <span>{receiveFormError}</span>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {/* 1. Target Warehouse */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Target Warehouse *
-                  </label>
-                  <select
-                    required
-                    value={receiveForm.warehouse_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, warehouse_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">Select Warehouse...</option>
-                    {activeWarehouses.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* 2. Country of Origin */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Country of Origin *</label>
-                    {canManageCountries && (
-                      <button
-                        type="button"
-                        onClick={openAddCountry}
-                        className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
-                      >
-                        + Add Country
-                      </button>
-                    )}
+              {/* Section 1: Where & From Whom */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 border-b border-slate-100 pb-1.5">
+                  1. Warehouse, Country &amp; Supplier
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {/* 1. Target Warehouse */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Target Warehouse *
+                    </label>
+                    <select
+                      required
+                      value={receiveForm.warehouse_id}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, warehouse_id: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm bg-white"
+                    >
+                      <option value="">Select Warehouse...</option>
+                      {activeWarehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <select
-                    required
-                    value={receiveForm.country_id}
-                    onChange={(e) => handleReceiveCountryChange(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">Select Country...</option>
-                    {activeCountries.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.code ? `(${c.code})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
-                {/* 3. Centralized Supplier */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Supplier *</label>
-                    {canManageSuppliers && (
-                      <button
-                        type="button"
-                        onClick={() => openAddSupplier(receiveForm.country_id)}
-                        className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
-                      >
-                        + Add Origin Supplier
-                      </button>
-                    )}
+                  {/* 2. Country of Origin */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Country of Origin *</label>
+                      {canManageCountries && (
+                        <button
+                          type="button"
+                          onClick={openAddCountry}
+                          className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                        >
+                          + Add Country
+                        </button>
+                      )}
+                    </div>
+                    <SearchableSelect
+                      value={receiveForm.country_id}
+                      onChange={(val) => handleReceiveCountryChange(val)}
+                      options={activeCountries}
+                      getOptionValue={(c) => c.id}
+                      getOptionLabel={(c) => `${c.name}${c.code ? ` (${c.code})` : ''}`}
+                      getSearchText={(c) => `${c.name || ''} ${c.code || ''}`}
+                      placeholder="Search & select country..."
+                      searchPlaceholder="Search country name or code..."
+                    />
                   </div>
-                  <SupplierSelect
-                    suppliers={apSuppliers}
-                    value={receiveForm.supplier_id}
-                    onChange={(val) => setReceiveForm({ ...receiveForm, supplier_id: val })}
-                    placeholder="Search & select supplier..."
-                  />
-                </div>
 
-                {/* 4. Optional Brand Note */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Farm Brand / Label (Optional)</label>
-                    {canManageBrands && (
-                      <button
-                        type="button"
-                        onClick={openAddBrand}
-                        className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
-                      >
-                        + Add Label
-                      </button>
-                    )}
+                  {/* 3. Centralized Supplier */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Supplier *</label>
+                      {canManageSuppliers && (
+                        <button
+                          type="button"
+                          onClick={() => openAddSupplier(receiveForm.country_id)}
+                          className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                        >
+                          + Add Origin Supplier
+                        </button>
+                      )}
+                    </div>
+                    <SupplierSelect
+                      suppliers={apSuppliers}
+                      value={receiveForm.supplier_id}
+                      onChange={(val) => setReceiveForm({ ...receiveForm, supplier_id: val })}
+                      placeholder="Search & select supplier..."
+                    />
                   </div>
-                  <select
-                    value={receiveForm.brand_product_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, brand_product_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">-- Optional --</option>
-                    {activeBrands.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} {b.code ? `(${b.code})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
-                {/* 5. Optional Egg Size / Grade */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Raw Egg Grade (Optional)</label>
-                    {canManageGrades && (
-                      <button
-                        type="button"
-                        onClick={openAddGrade}
-                        className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
-                      >
-                        + Add Grade
-                      </button>
-                    )}
+                  {/* 4. Optional Brand Note */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Farm Brand / Label (Optional)</label>
+                      {canManageBrands && (
+                        <button
+                          type="button"
+                          onClick={openAddBrand}
+                          className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                        >
+                          + Add Label
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={receiveForm.brand_product_id}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, brand_product_id: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm bg-white"
+                    >
+                      <option value="">-- Optional --</option>
+                      {activeBrands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} {b.code ? `(${b.code})` : ''}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <select
-                    value={receiveForm.egg_grade_id}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, egg_grade_id: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">-- Raw Bulk / Unsorted --</option>
-                    {activeGrades.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name} {g.code ? `(${g.code})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
-                {/* 6. Batch Number */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Reference *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. BATCH-TR-2026-01"
-                    value={receiveForm.batch_reference}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, batch_reference: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
-                  />
-                </div>
-
-                {/* 7. Packaging Unit */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">Packaging Unit *</label>
-                    {canManageUnits && (
-                      <button
-                        type="button"
-                        onClick={openAddUnit}
-                        className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
-                      >
-                        + Add Unit
-                      </button>
-                    )}
+                  {/* 5. Optional Egg Size / Grade */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Raw Egg Grade (Optional)</label>
+                      {canManageGrades && (
+                        <button
+                          type="button"
+                          onClick={openAddGrade}
+                          className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                        >
+                          + Add Grade
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={receiveForm.egg_grade_id}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, egg_grade_id: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm bg-white"
+                    >
+                      <option value="">-- Raw Bulk / Unsorted --</option>
+                      {activeGrades.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name} {g.code ? `(${g.code})` : ''}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <select
-                    required
-                    value={receiveForm.packaging_unit_id}
-                    onChange={(e) => {
-                      const uid = e.target.value
-                      const u = packagingUnits.find((item) => item.id === uid)
-                      setReceiveForm({
-                        ...receiveForm,
-                        packaging_unit_id: uid,
-                        eggs_per_unit: u ? String(u.eggs_per_unit) : receiveForm.eggs_per_unit,
-                      })
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">Select Packaging Unit...</option>
-                    {activeUnits.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} ({u.eggs_per_unit} {u.eggs_per_unit === 1 ? 'egg' : 'eggs'})
-                      </option>
-                    ))}
-                  </select>
+                </div>
+              </div>
+
+              {/* Section 2: Batch & Quantity */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 border-b border-slate-100 pb-1.5">
+                  2. Batch &amp; Quantity
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {/* 6. Batch Number */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Reference *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. BATCH-TR-2026-01"
+                      value={receiveForm.batch_reference}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, batch_reference: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono"
+                    />
+                  </div>
+
+                  {/* 7. Packaging Unit */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Packaging Unit *</label>
+                      {canManageUnits && (
+                        <button
+                          type="button"
+                          onClick={openAddUnit}
+                          className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                        >
+                          + Add Unit
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      required
+                      value={receiveForm.packaging_unit_id}
+                      onChange={(e) => {
+                        const uid = e.target.value
+                        const u = packagingUnits.find((item) => item.id === uid)
+                        setReceiveForm({
+                          ...receiveForm,
+                          packaging_unit_id: uid,
+                          eggs_per_unit: u ? String(u.eggs_per_unit) : receiveForm.eggs_per_unit,
+                        })
+                      }}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm bg-white"
+                    >
+                      <option value="">Select Packaging Unit...</option>
+                      {activeUnits.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.eggs_per_unit} {u.eggs_per_unit === 1 ? 'egg' : 'eggs'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* 8. Carton / Unit Quantity */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Carton / Unit Quantity *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      placeholder="e.g. 50"
+                      value={receiveForm.quantity}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, quantity: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-semibold"
+                    />
+                  </div>
+
+                  {/* 8b. Eggs per Carton / Unit */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Eggs Per Carton / Unit *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      placeholder="e.g. 360"
+                      value={receiveForm.eggs_per_unit}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, eggs_per_unit: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-semibold"
+                    />
+                  </div>
                 </div>
 
-                {/* 8. Carton / Unit Quantity */}
+                {receivePreviewTotalEggs > 0 && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                    <span>Total Raw Eggs to Record:</span>
+                    <span className="text-sm font-bold">
+                      {receivePreviewTotalEggs.toLocaleString()} eggs (
+                      {Math.floor(receivePreviewTotalEggs / 30).toLocaleString()} trays &middot;{' '}
+                      {(receivePreviewTotalEggs / 360).toFixed(2).replace(/\.00$/, '')} cartons)
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Section 3: Dates & Reference */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 border-b border-slate-100 pb-1.5">
+                  3. Dates &amp; Reference
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* 9. Received Date */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Received Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={receiveForm.receipt_date}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, receipt_date: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                    />
+                  </div>
+
+                  {/* 10. Expiry Date */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Expiry Date (Optional)</label>
+                    <input
+                      type="date"
+                      value={receiveForm.expiry_date}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, expiry_date: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                    />
+                  </div>
+
+                  {/* 11. Supplier PO / Invoice Reference */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Supplier PO / Invoice Reference (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. PO-2026-089 / INV-441"
+                      value={receiveForm.po_invoice_reference}
+                      onChange={(e) => setReceiveForm({ ...receiveForm, po_invoice_reference: e.target.value })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* 12. Notes */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Carton / Unit Quantity *</label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    placeholder="e.g. 50"
-                    value={receiveForm.quantity}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, quantity: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                  />
-                </div>
-
-                {/* 8b. Eggs per Carton / Unit */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Eggs Per Carton / Unit *</label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    placeholder="e.g. 360"
-                    value={receiveForm.eggs_per_unit}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, eggs_per_unit: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
-                  />
-                </div>
-
-                {/* 9. Received Date */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Received Date *</label>
-                  <input
-                    type="date"
-                    required
-                    value={receiveForm.receipt_date}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, receipt_date: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                  />
-                </div>
-
-                {/* 10. Expiry Date */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Expiry Date (Optional)</label>
-                  <input
-                    type="date"
-                    value={receiveForm.expiry_date}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, expiry_date: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                  />
-                </div>
-
-                {/* 11. Supplier PO / Invoice Reference */}
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Supplier PO / Invoice Reference (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. PO-2026-089 / INV-441"
-                    value={receiveForm.po_invoice_reference}
-                    onChange={(e) => setReceiveForm({ ...receiveForm, po_invoice_reference: e.target.value })}
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Notes (Optional)</label>
+                  <textarea
+                    rows={2}
+                    placeholder="Inspection notes, cold chain verification, delivery details..."
+                    value={receiveForm.notes}
+                    onChange={(e) => setReceiveForm({ ...receiveForm, notes: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                   />
                 </div>
               </div>
 
-              {/* 12. Notes */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Notes (Optional)</label>
-                <textarea
-                  rows={2}
-                  placeholder="Inspection notes, cold chain verification, delivery details..."
-                  value={receiveForm.notes}
-                  onChange={(e) => setReceiveForm({ ...receiveForm, notes: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
-              </div>
-
-              {receivePreviewTotalEggs > 0 && (
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold flex items-center justify-between">
-                  <span>Total Origin Stock to Record:</span>
-                  <span>
-                    {receivePreviewTotalEggs.toLocaleString()} eggs (
-                    {Math.floor(receivePreviewTotalEggs / 30).toLocaleString()} trays equivalent)
-                  </span>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="submit"
                   disabled={receiveSubmitting}
@@ -1451,7 +1499,7 @@ export default function OriginStockPanel({
 
           {/* Raw Egg Stock — Batch-Wise Supplier Table */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
                   Raw Egg Stock (Separated by Supplier, Country &amp; Batch)
@@ -1460,9 +1508,21 @@ export default function OriginStockPanel({
                   Tracks Original Purchased, Consumed in Production, Adjustments, and Eggs Remaining per individual shipment.
                 </p>
               </div>
-              <span className="text-xs text-slate-500">
-                {balanceData.raw_batches?.length || 0} raw batch(es)
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-slate-500">
+                  {balanceData.raw_batches?.length || 0} raw batch(es)
+                </span>
+                {canReceiveStock && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('receive')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-green-600 hover:bg-green-700 text-white rounded-lg shadow-xs cursor-pointer"
+                  >
+                    <PackagePlus size={14} />
+                    Receive Raw Stock
+                  </button>
+                )}
+              </div>
             </div>
             {!balanceData.raw_batches || balanceData.raw_batches.length === 0 ? (
               <div className="p-8 text-center text-slate-500 text-xs">

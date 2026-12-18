@@ -7,6 +7,7 @@ import { inventoryApi } from '../../api/inventory'
 import { originStockApi } from '../../api/originStock'
 import { productApi } from '../../api/products'
 import { useAuth } from '../../context/AuthContext'
+import { SearchableSelect } from '../common/SearchableSelect'
 import {
   Factory,
   Plus,
@@ -208,6 +209,15 @@ export default function ProductionPanel({
     setErrorMessage('')
     setSuccessMessage('')
 
+    if (!form.warehouse_id) {
+      setErrorMessage('Please select a warehouse.')
+      return
+    }
+    if (!form.product_id) {
+      setErrorMessage('Please select a finished product.')
+      return
+    }
+
     const validAllocations = allocations
       .filter((a) => a.source_receipt_id && Number(a.eggs_consumed) > 0)
       .map((a) => ({
@@ -355,22 +365,22 @@ export default function ProductionPanel({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Catalogue Product *</label>
-                <select
-                  required
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Finished Product *</label>
+                <SearchableSelect
                   value={form.product_id}
-                  onChange={(e) =>
-                    setForm({ ...form, product_id: e.target.value, eggs_per_pack: '', packaging_unit_id: '' })
+                  onChange={(val) =>
+                    setForm({ ...form, product_id: val, eggs_per_pack: '', packaging_unit_id: '' })
                   }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                >
-                  <option value="">Select Product...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.resolved_eggs_per_pack || p.eggs_per_pack || 1} eggs/pack)
-                    </option>
-                  ))}
-                </select>
+                  options={products}
+                  getOptionValue={(p) => p.id}
+                  getOptionLabel={(p) => p.name}
+                  getOptionSubtext={(p) =>
+                    `${p.product_code || ''} · ${p.resolved_eggs_per_pack || p.eggs_per_pack || 1} eggs/pack`
+                  }
+                  getSearchText={(p) => `${p.name || ''} ${p.product_code || ''}`}
+                  placeholder="Search & select finished product..."
+                  searchPlaceholder="Search product name or code..."
+                />
               </div>
 
               <div>
@@ -442,7 +452,9 @@ export default function ProductionPanel({
                     {totalEggsRequired.toLocaleString()} eggs
                   </span>{' '}
                   <span className="text-slate-500">
-                    ({form.quantity_produced || 0} packs &times; {resolvedEggsPerPack} eggs/pack)
+                    ({form.quantity_produced || 0} packs &times; {resolvedEggsPerPack} eggs/pack ={' '}
+                    {Math.floor(totalEggsRequired / 30).toLocaleString()} trays /{' '}
+                    {(totalEggsRequired / 360).toFixed(2).replace(/\.00$/, '')} cartons)
                   </span>
                 </div>
                 <div className="text-slate-600">
@@ -456,6 +468,13 @@ export default function ProductionPanel({
                   >
                     {totalEggsAllocated.toLocaleString()} / {totalEggsRequired.toLocaleString()} eggs
                   </span>
+                  {totalEggsRequired > 0 && totalEggsAllocated !== totalEggsRequired && (
+                    <span className="ml-2 text-amber-700 font-medium">
+                      ({totalEggsAllocated < totalEggsRequired
+                        ? `${(totalEggsRequired - totalEggsAllocated).toLocaleString()} more needed`
+                        : `${(totalEggsAllocated - totalEggsRequired).toLocaleString()} over-allocated`})
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -497,26 +516,39 @@ export default function ProductionPanel({
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                           Source Supplier Batch #{idx + 1} *
                         </label>
-                        <select
-                          required
+                        <SearchableSelect
                           value={alloc.source_receipt_id}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             const next = [...allocations]
-                            next[idx] = { ...next[idx], source_receipt_id: e.target.value }
+                            next[idx] = { ...next[idx], source_receipt_id: val }
                             setAllocations(next)
                           }}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                        >
-                          <option value="">Select exact supplier raw batch...</option>
-                          {rawBatches.map((rb) => {
-                            const rid = rb.receipt_id || rb.id
-                            return (
-                              <option key={rid} value={rid}>
-                                [{rb.batch_reference}] {rb.supplier_name} ({rb.country_name}) — Remaining: {Number(rb.remaining_eggs).toLocaleString()} eggs ({rb.receipt_date})
-                              </option>
-                            )
-                          })}
-                        </select>
+                          options={rawBatches}
+                          getOptionValue={(rb) => rb.receipt_id || rb.id}
+                          getOptionLabel={(rb) =>
+                            `[${rb.batch_reference}] ${rb.supplier_name} (${rb.country_name})`
+                          }
+                          getOptionSubtext={(rb) =>
+                            `Available: ${Number(rb.remaining_eggs).toLocaleString()} eggs (${Math.floor(
+                              Number(rb.remaining_eggs) / 30
+                            ).toLocaleString()} trays) · Received ${rb.receipt_date}`
+                          }
+                          getSearchText={(rb) =>
+                            `${rb.batch_reference || ''} ${rb.supplier_name || ''} ${rb.country_name || ''} ${rb.receipt_number || ''}`
+                          }
+                          placeholder="Search & select supplier raw batch..."
+                          searchPlaceholder="Search batch, supplier, or country..."
+                          triggerClassName="py-2 text-xs"
+                        />
+                        {selectedBatch && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            Available in batch:{' '}
+                            <span className="font-bold text-emerald-700">
+                              {Number(selectedBatch.remaining_eggs).toLocaleString()} eggs
+                            </span>{' '}
+                            ({Math.floor(Number(selectedBatch.remaining_eggs) / 30).toLocaleString()} trays)
+                          </p>
+                        )}
                       </div>
 
                       <div className="md:col-span-4">
