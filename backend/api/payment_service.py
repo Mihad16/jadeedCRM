@@ -21,6 +21,10 @@ from .models import (
     CashHandover,
     CashHandoverStatus,
     Customer,
+    CustomerCreditAllocation,
+    CustomerCreditRefund,
+    CustomerReturn,
+    CustomerReturnStatus,
     DailyClosing,
     DailyClosingStatus,
     Expense,
@@ -351,10 +355,36 @@ def get_customer_account_balance(customer: Customer) -> dict:
         or Decimal("0.00")
     )
 
-    total_outstanding = max(Decimal("0.00"), total_invoiced - total_allocated)
+    approved_returns = CustomerReturn.objects.filter(
+        customer=customer,
+        status=CustomerReturnStatus.APPROVED,
+    )
+    total_credit_notes = approved_returns.aggregate(models.Sum("credit_total_amount"))["credit_total_amount__sum"] or Decimal("0.00")
+    total_direct_applied_credits = approved_returns.aggregate(models.Sum("applied_to_invoice_amount"))["applied_to_invoice_amount__sum"] or Decimal("0.00")
+    total_excess_credits = approved_returns.aggregate(models.Sum("excess_credit_amount"))["excess_credit_amount__sum"] or Decimal("0.00")
+
+    total_allocated_excess = (
+        CustomerCreditAllocation.objects.filter(
+            customer_return__customer=customer,
+            customer_return__status=CustomerReturnStatus.APPROVED,
+        ).aggregate(models.Sum("amount"))["amount__sum"]
+        or Decimal("0.00")
+    )
+    total_refunded_credits = (
+        CustomerCreditRefund.objects.filter(
+            customer=customer,
+            customer_return__status=CustomerReturnStatus.APPROVED,
+        ).aggregate(models.Sum("amount"))["amount__sum"]
+        or Decimal("0.00")
+    )
+
+    total_applied_credits = total_direct_applied_credits + total_allocated_excess
+    unapplied_customer_credit = max(Decimal("0.00"), total_excess_credits - total_allocated_excess - total_refunded_credits)
+
+    total_outstanding = max(Decimal("0.00"), total_invoiced - total_allocated - total_applied_credits)
     unallocated_payments = max(Decimal("0.00"), total_payments - total_allocated)
-    net_balance = total_outstanding - unallocated_payments
-    outstanding_balance = max(Decimal("0.00"), total_invoiced - total_payments)
+    net_balance = total_outstanding - unallocated_payments - unapplied_customer_credit
+    outstanding_balance = max(Decimal("0.00"), total_invoiced - total_payments - total_applied_credits)
     available_credit = (
         max(Decimal("0.00"), customer.credit_limit - outstanding_balance)
         if customer.credit_limit > Decimal("0.00")
@@ -391,6 +421,9 @@ def get_customer_account_balance(customer: Customer) -> dict:
         "total_credit_sales": total_credit_sales,
         "total_cash_sales": total_cash_sales,
         "total_payments": total_payments,
+        "total_credit_notes": total_credit_notes,
+        "unapplied_customer_credit": unapplied_customer_credit,
+        "total_refunded_credits": total_refunded_credits,
         "total_allocated": total_allocated,
         "outstanding_receivables": total_outstanding,
         "outstanding_balance": outstanding_balance,
@@ -418,6 +451,10 @@ def get_customer_statement(customer: Customer, start_date=None, end_date=None, t
         customer=customer,
         status=PaymentStatus.CONFIRMED,
     ).select_related("received_by")
+    returns_qs = CustomerReturn.objects.filter(
+        customer=customer,
+        status=CustomerReturnStatus.APPROVED,
+    ).select_related("invoice", "approved_by", "created_by")
 
     opening_balance = Decimal("0.00")
     if start_date:
@@ -437,12 +474,22 @@ def get_customer_statement(customer: Customer, start_date=None, end_date=None, t
             ).aggregate(models.Sum("amount"))["amount__sum"]
             or Decimal("0.00")
         )
-        opening_balance = prior_invoiced - prior_payments
+        prior_credits = (
+            CustomerReturn.objects.filter(
+                customer=customer,
+                status=CustomerReturnStatus.APPROVED,
+                created_at__date__lt=start_date,
+            ).aggregate(models.Sum("credit_total_amount"))["credit_total_amount__sum"]
+            or Decimal("0.00")
+        )
+        opening_balance = prior_invoiced - prior_payments - prior_credits
         invoices_qs = invoices_qs.filter(invoice_date__gte=start_date)
         payments_qs = payments_qs.filter(payment_date__gte=start_date)
+        returns_qs = returns_qs.filter(created_at__date__gte=start_date)
     if end_date:
         invoices_qs = invoices_qs.filter(invoice_date__lte=end_date)
         payments_qs = payments_qs.filter(payment_date__lte=end_date)
+        returns_qs = returns_qs.filter(created_at__date__lte=end_date)
 
     total_credit_sales = (
         invoices_qs.filter(payment_mode=InvoicePaymentMode.CREDIT).aggregate(models.Sum("total_amount"))["total_amount__sum"]
@@ -503,6 +550,54 @@ def get_customer_statement(customer: Customer, start_date=None, end_date=None, t
             "received_by_name": collector_name,
             "debit": Decimal("0.00"),
             "credit": pay.amount,
+            "order_number": "",
+        })
+
+    for cr in returns_qs:
+        approver_name = (cr.approved_by.get_full_name() or cr.approved_by.email) if cr.approved_by_id else ""
+        cr_date = timezone.localdate(cr.approved_at) if cr.approved_at else timezone.localdate(cr.created_at)
+        entries.append({
+            "date": cr_date,
+            "created_at": cr.approved_at or cr.created_at,
+            "date_time": f"{cr_date} {timezone.localtime(cr.approved_at or cr.created_at).strftime('%H:%M')}",
+            "type": "CREDIT_NOTE",
+            "category": "CREDIT_NOTE",
+            "reference": cr.credit_note_number or cr.return_number,
+            "description": f"Customer Return / Credit Note for {cr.invoice.invoice_number}: {cr.reason}",
+            "payment_mode": "CREDIT_NOTE",
+            "payment_method": "Credit Note",
+            "recorded_by": approver_name,
+            "received_by_name": approver_name,
+            "debit": Decimal("0.00"),
+            "credit": cr.credit_total_amount,
+            "order_number": "",
+        })
+
+    refunds_qs = CustomerCreditRefund.objects.filter(
+        customer=customer,
+        customer_return__status=CustomerReturnStatus.APPROVED,
+    ).select_related("refunded_by", "customer_return")
+    if start_date:
+        refunds_qs = refunds_qs.filter(refund_date__gte=start_date)
+    if end_date:
+        refunds_qs = refunds_qs.filter(refund_date__lte=end_date)
+
+    for ref in refunds_qs:
+        ref_actor = (ref.refunded_by.get_full_name() or ref.refunded_by.email) if ref.refunded_by_id else ""
+        entries.append({
+            "date": ref.refund_date,
+            "created_at": ref.created_at,
+            "date_time": f"{ref.refund_date} {timezone.localtime(ref.created_at).strftime('%H:%M')}",
+            "type": "CREDIT_REFUND",
+            "category": "CREDIT_REFUND",
+            "reference": ref.refund_number,
+            "description": f"Refund Payout for {ref.customer_return.credit_note_number or ref.customer_return.return_number}",
+            "payment_mode": ref.payment_method,
+            "payment_method": ref.get_payment_method_display(),
+            "recorded_by": ref_actor,
+            "received_by_name": ref_actor,
+            "debit": ref.amount,
+            "credit": Decimal("0.00"),
             "order_number": "",
         })
 

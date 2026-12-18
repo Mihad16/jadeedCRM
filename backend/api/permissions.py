@@ -387,6 +387,19 @@ class IsVanReturnAllowed(BaseRolePermission):
         )
 
 
+class IsFinancialManagementPermission(BaseRolePermission):
+    """
+    Unified Financial Management page & API access:
+      - OWNER and ACCOUNTANT only.
+      - SALESMAN, MANAGER, and WAREHOUSE are strictly denied (403).
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        return request.user.role in (UserRole.OWNER, UserRole.ACCOUNTANT)
+
+
 # ===========================================================================
 # Day 5: Sales Orders, Deliveries & Invoices Permissions
 # ===========================================================================

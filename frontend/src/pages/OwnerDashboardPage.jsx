@@ -13,6 +13,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { paymentsApi } from '../api/payments'
 import VanReturnsPanel from '../components/inventory/VanReturnsPanel'
+import CreditInvoicesCollectionPanel from '../components/invoices/CreditInvoicesCollectionPanel'
 import {
   TrendingUp,
   DollarSign,
@@ -548,6 +549,9 @@ export default function OwnerDashboardPage() {
           )}
         </>
       )}
+
+      {/* Credit Invoices & Partial Payment Collection */}
+      <CreditInvoicesCollectionPanel onPaymentRecorded={loadMetrics} />
 
       {/* Van GRV & Damaged Returns Verification & Owner Approval */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-4">

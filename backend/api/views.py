@@ -36,6 +36,7 @@ from .models import (
     CashHandover,
     CashHandoverStatus,
     Customer,
+    CustomerReturn,
     DailyClosing,
     DailyClosingStatus,
     DailyClosingStockItem,
@@ -115,6 +116,7 @@ from .permissions import (
     IsPurchaseOrderPermission,
     IsReturnRequestAllowed,
     IsVanReturnAllowed,
+    IsFinancialManagementPermission,
     IsSalesOrderPermission,
     IsStockReceivingAllowed,
     IsStockTransferAllowed,
@@ -198,6 +200,8 @@ from .serializers import (
     VanReturnCreateInputSerializer,
     VanReturnSerializer,
     VanReturnVerifyInputSerializer,
+    CustomerReturnSerializer,
+    CustomerReturnCreateInputSerializer,
     StockTransferInputSerializer,
     SupplierSerializer,
     UserAdminCreateSerializer,
@@ -268,6 +272,15 @@ from .van_return_service import (
     reverse_van_return,
     submit_van_return,
     verify_van_return,
+)
+from .customer_return_service import (
+    allocate_customer_credit,
+    approve_customer_return,
+    create_customer_return,
+    refund_customer_credit,
+    reject_customer_return,
+    reverse_customer_return,
+    verify_customer_return,
 )
 from .inventory_service import (
     adjust_stock,
@@ -2022,6 +2035,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
                 "items__country_of_origin",
                 "audit_logs__actor",
                 "allocations__payment",
+                "allocations__payment__received_by",
             )
             .order_by("-invoice_date", "-created_at")
         )
@@ -2796,6 +2810,309 @@ class FinanceOverviewView(APIView):
             requesting_user=request.user,
         )
         return Response(data, status=status.HTTP_200_OK)
+
+
+# ===========================================================================
+# Unified Financial Management & Customer Returns / Credit Notes (OWNER & ACCOUNTANT)
+# ===========================================================================
+class CustomerReturnViewSet(viewsets.ModelViewSet):
+    """
+    Customer Sales Returns & Credit Notes.
+    Strictly accessible to OWNER and ACCOUNTANT (403 for SALESMAN, MANAGER, WAREHOUSE).
+    Final approve & reject strictly OWNER only.
+    """
+
+    serializer_class = CustomerReturnSerializer
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        qs = (
+            CustomerReturn.objects.select_related(
+                "customer",
+                "invoice",
+                "warehouse",
+                "created_by",
+                "verified_by",
+                "approved_by",
+                "rejected_by",
+                "reversed_by",
+            )
+            .prefetch_related(
+                "items__product",
+                "items__batch",
+                "items__packaging_unit",
+                "audit_logs__actor",
+                "credit_allocations__invoice",
+                "credit_allocations__allocated_by",
+                "credit_refunds__refunded_by",
+            )
+            .all()
+        )
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return qs.order_by("-created_at")
+
+    def create(self, request, *args, **kwargs):
+        inp = CustomerReturnCreateInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+
+        customer = Customer.objects.filter(id=data["customer_id"]).first()
+        if not customer:
+            return Response({"customer_id": "Customer not found."}, status=status.HTTP_400_BAD_REQUEST)
+        invoice = Invoice.objects.filter(id=data["invoice_id"]).first()
+        if not invoice:
+            return Response({"invoice_id": "Invoice not found."}, status=status.HTTP_400_BAD_REQUEST)
+        warehouse = Warehouse.objects.filter(id=data["warehouse_id"]).first()
+        if not warehouse:
+            return Response({"warehouse_id": "Warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        cr = create_customer_return(
+            customer=customer,
+            invoice=invoice,
+            warehouse=warehouse,
+            items_data=data["items"],
+            reason=data["reason"],
+            created_by=request.user,
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+        )
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def verify(self, request, pk=None):
+        cr = self.get_object()
+        updated = verify_customer_return(
+            customer_return=cr,
+            verified_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can approve customer returns and issue credit notes."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = approve_customer_return(
+            customer_return=cr,
+            approved_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reject customer returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = reject_customer_return(
+            customer_return=cr,
+            rejected_by=request.user,
+            rejection_reason=request.data.get("rejection_reason", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="allocate-credit")
+    def allocate_credit(self, request, pk=None):
+        cr = self.get_object()
+        target_invoice_id = request.data.get("invoice_id")
+        if not target_invoice_id:
+            return Response({"invoice_id": "Target invoice_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        target_invoice = Invoice.objects.filter(id=target_invoice_id).first()
+        if not target_invoice:
+            return Response({"invoice_id": "Target invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+        allocate_customer_credit(
+            customer_return=cr,
+            target_invoice=target_invoice,
+            amount=request.data.get("amount", "0"),
+            allocated_by=request.user,
+            notes=request.data.get("notes", ""),
+            idempotency_key=request.data.get("idempotency_key"),
+        )
+        cr.refresh_from_db()
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="refund-credit")
+    def refund_credit(self, request, pk=None):
+        cr = self.get_object()
+        refund_customer_credit(
+            customer_return=cr,
+            amount=request.data.get("amount", "0"),
+            payment_method=request.data.get("payment_method", "CASH"),
+            refunded_by=request.user,
+            refund_date=request.data.get("refund_date"),
+            reference_number=request.data.get("reference_number", ""),
+            notes=request.data.get("notes", ""),
+            idempotency_key=request.data.get("idempotency_key"),
+        )
+        cr.refresh_from_db()
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reverse an approved customer return."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = reverse_customer_return(
+            customer_return=cr,
+            reversed_by=request.user,
+            reason=request.data.get("reason", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementCustomerSearchView(APIView):
+    """
+    GET /api/v1/financial-management/customers/?search=...
+    Search customers by name, phone, customer_code, or invoice number.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request):
+        search = (request.query_params.get("search") or "").strip()
+        qs = Customer.objects.filter(is_active=True).order_by("name")
+        if search:
+            inv_customer_ids = Invoice.objects.filter(
+                invoice_number__icontains=search
+            ).values_list("customer_id", flat=True)
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(phone__icontains=search)
+                | models.Q(customer_code__icontains=search)
+                | models.Q(id__in=inv_customer_ids)
+            ).distinct()
+        serializer = CustomerSerializer(qs[:50], many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementCustomerOverviewView(APIView):
+    """
+    GET /api/v1/financial-management/customers/<customer_id>/overview/
+    Aggregates trusted backend balance, statement, invoices, payments, and customer returns.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request, customer_id):
+        customer = Customer.objects.filter(id=customer_id).first()
+        if not customer:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        balance = get_customer_account_balance(customer)
+        statement = get_customer_statement(customer)
+
+        invoices_qs = (
+            Invoice.objects.filter(customer=customer)
+            .exclude(status=InvoiceStatus.DRAFT)
+            .select_related("customer", "sales_order__salesman", "stock_salesman", "created_by")
+            .prefetch_related("items__product", "items__packaging_unit", "allocations__payment__received_by", "audit_logs__actor")
+            .order_by("-invoice_date", "-created_at")
+        )
+        payments_qs = (
+            Payment.objects.filter(customer=customer)
+            .select_related("customer", "received_by", "handover")
+            .prefetch_related("allocations__invoice")
+            .order_by("-payment_date", "-created_at")
+        )
+        returns_qs = (
+            CustomerReturn.objects.filter(customer=customer)
+            .select_related("customer", "invoice", "warehouse", "created_by", "verified_by", "approved_by", "rejected_by")
+            .prefetch_related("items__product", "items__batch", "items__packaging_unit", "audit_logs__actor")
+            .order_by("-created_at")
+        )
+
+        return Response(
+            {
+                "customer": CustomerSerializer(customer).data,
+                "balance": balance,
+                "statement": statement,
+                "invoices": InvoiceSerializer(invoices_qs, many=True).data,
+                "payments": PaymentSerializer(payments_qs, many=True).data,
+                "customer_returns": CustomerReturnSerializer(returns_qs, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class FinancialManagementInvoicesView(APIView):
+    """
+    GET /api/v1/financial-management/invoices/
+    Search invoices by invoice_number, customer name, customer code, invoice_date, status, payment_mode.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request):
+        qs = (
+            Invoice.objects.exclude(status=InvoiceStatus.DRAFT)
+            .select_related("customer", "sales_order__salesman", "stock_salesman", "created_by", "updated_by")
+            .prefetch_related("items__product", "items__packaging_unit", "allocations__payment__received_by", "audit_logs__actor")
+            .order_by("-invoice_date", "-created_at")
+        )
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(invoice_number__icontains=search)
+                | models.Q(customer__name__icontains=search)
+                | models.Q(customer_name__icontains=search)
+                | models.Q(customer__customer_code__icontains=search)
+            )
+        status_param = (request.query_params.get("status") or "").strip()
+        if status_param:
+            statuses = [s.strip().upper() for s in status_param.split(",") if s.strip()]
+            qs = qs.filter(status__in=statuses)
+        mode_param = (request.query_params.get("payment_mode") or "").strip().upper()
+        if mode_param:
+            qs = qs.filter(payment_mode=mode_param)
+        inv_date = (request.query_params.get("invoice_date") or "").strip()
+        if inv_date:
+            qs = qs.filter(invoice_date=inv_date)
+
+        return Response(InvoiceSerializer(qs[:100], many=True).data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementInvoiceCorrectView(APIView):
+    """
+    POST /api/v1/financial-management/invoices/<invoice_id>/correct/
+    Audited invoice correction respecting UNPAID / PARTIALLY_PAID / PAID rules.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def post(self, request, invoice_id):
+        invoice = Invoice.objects.filter(id=invoice_id).first()
+        if not invoice:
+            return Response({"detail": "Invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = ManualInvoiceUpdateInputSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_manual_invoice(
+            invoice=invoice,
+            data=serializer.validated_data,
+            updated_by=request.user,
+            attachment=request.FILES.get("attachment"),
+        )
+        return Response(InvoiceSerializer(updated).data, status=status.HTTP_200_OK)
 
 
 class ReportsExportView(APIView):
@@ -4274,6 +4591,309 @@ class OriginStockBalanceView(APIView):
         return Response(data, status=status.HTTP_200_OK)
 
 
+# ===========================================================================
+# Unified Financial Management & Customer Returns / Credit Notes (OWNER & ACCOUNTANT)
+# ===========================================================================
+class CustomerReturnViewSet(viewsets.ModelViewSet):
+    """
+    Customer Sales Returns & Credit Notes.
+    Strictly accessible to OWNER and ACCOUNTANT (403 for SALESMAN, MANAGER, WAREHOUSE).
+    Final approve & reject strictly OWNER only.
+    """
+
+    serializer_class = CustomerReturnSerializer
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        qs = (
+            CustomerReturn.objects.select_related(
+                "customer",
+                "invoice",
+                "warehouse",
+                "created_by",
+                "verified_by",
+                "approved_by",
+                "rejected_by",
+                "reversed_by",
+            )
+            .prefetch_related(
+                "items__product",
+                "items__batch",
+                "items__packaging_unit",
+                "audit_logs__actor",
+                "credit_allocations__invoice",
+                "credit_allocations__allocated_by",
+                "credit_refunds__refunded_by",
+            )
+            .all()
+        )
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return qs.order_by("-created_at")
+
+    def create(self, request, *args, **kwargs):
+        inp = CustomerReturnCreateInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+
+        customer = Customer.objects.filter(id=data["customer_id"]).first()
+        if not customer:
+            return Response({"customer_id": "Customer not found."}, status=status.HTTP_400_BAD_REQUEST)
+        invoice = Invoice.objects.filter(id=data["invoice_id"]).first()
+        if not invoice:
+            return Response({"invoice_id": "Invoice not found."}, status=status.HTTP_400_BAD_REQUEST)
+        warehouse = Warehouse.objects.filter(id=data["warehouse_id"]).first()
+        if not warehouse:
+            return Response({"warehouse_id": "Warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        cr = create_customer_return(
+            customer=customer,
+            invoice=invoice,
+            warehouse=warehouse,
+            items_data=data["items"],
+            reason=data["reason"],
+            created_by=request.user,
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+        )
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def verify(self, request, pk=None):
+        cr = self.get_object()
+        updated = verify_customer_return(
+            customer_return=cr,
+            verified_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can approve customer returns and issue credit notes."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = approve_customer_return(
+            customer_return=cr,
+            approved_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reject customer returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = reject_customer_return(
+            customer_return=cr,
+            rejected_by=request.user,
+            rejection_reason=request.data.get("rejection_reason", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="allocate-credit")
+    def allocate_credit(self, request, pk=None):
+        cr = self.get_object()
+        target_invoice_id = request.data.get("invoice_id")
+        if not target_invoice_id:
+            return Response({"invoice_id": "Target invoice_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        target_invoice = Invoice.objects.filter(id=target_invoice_id).first()
+        if not target_invoice:
+            return Response({"invoice_id": "Target invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+        allocate_customer_credit(
+            customer_return=cr,
+            target_invoice=target_invoice,
+            amount=request.data.get("amount", "0"),
+            allocated_by=request.user,
+            notes=request.data.get("notes", ""),
+            idempotency_key=request.data.get("idempotency_key"),
+        )
+        cr.refresh_from_db()
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="refund-credit")
+    def refund_credit(self, request, pk=None):
+        cr = self.get_object()
+        refund_customer_credit(
+            customer_return=cr,
+            amount=request.data.get("amount", "0"),
+            payment_method=request.data.get("payment_method", "CASH"),
+            refunded_by=request.user,
+            refund_date=request.data.get("refund_date"),
+            reference_number=request.data.get("reference_number", ""),
+            notes=request.data.get("notes", ""),
+            idempotency_key=request.data.get("idempotency_key"),
+        )
+        cr.refresh_from_db()
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reverse an approved customer return."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = reverse_customer_return(
+            customer_return=cr,
+            reversed_by=request.user,
+            reason=request.data.get("reason", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementCustomerSearchView(APIView):
+    """
+    GET /api/v1/financial-management/customers/?search=...
+    Search customers by name, phone, customer_code, or invoice number.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request):
+        search = (request.query_params.get("search") or "").strip()
+        qs = Customer.objects.filter(is_active=True).order_by("name")
+        if search:
+            inv_customer_ids = Invoice.objects.filter(
+                invoice_number__icontains=search
+            ).values_list("customer_id", flat=True)
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(phone__icontains=search)
+                | models.Q(customer_code__icontains=search)
+                | models.Q(id__in=inv_customer_ids)
+            ).distinct()
+        serializer = CustomerSerializer(qs[:50], many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementCustomerOverviewView(APIView):
+    """
+    GET /api/v1/financial-management/customers/<customer_id>/overview/
+    Aggregates trusted backend balance, statement, invoices, payments, and customer returns.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request, customer_id):
+        customer = Customer.objects.filter(id=customer_id).first()
+        if not customer:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        balance = get_customer_account_balance(customer)
+        statement = get_customer_statement(customer)
+
+        invoices_qs = (
+            Invoice.objects.filter(customer=customer)
+            .exclude(status=InvoiceStatus.DRAFT)
+            .select_related("customer", "sales_order__salesman", "stock_salesman", "created_by")
+            .prefetch_related("items__product", "items__packaging_unit", "allocations__payment__received_by", "audit_logs__actor")
+            .order_by("-invoice_date", "-created_at")
+        )
+        payments_qs = (
+            Payment.objects.filter(customer=customer)
+            .select_related("customer", "received_by", "handover")
+            .prefetch_related("allocations__invoice")
+            .order_by("-payment_date", "-created_at")
+        )
+        returns_qs = (
+            CustomerReturn.objects.filter(customer=customer)
+            .select_related("customer", "invoice", "warehouse", "created_by", "verified_by", "approved_by", "rejected_by")
+            .prefetch_related("items__product", "items__batch", "items__packaging_unit", "audit_logs__actor")
+            .order_by("-created_at")
+        )
+
+        return Response(
+            {
+                "customer": CustomerSerializer(customer).data,
+                "balance": balance,
+                "statement": statement,
+                "invoices": InvoiceSerializer(invoices_qs, many=True).data,
+                "payments": PaymentSerializer(payments_qs, many=True).data,
+                "customer_returns": CustomerReturnSerializer(returns_qs, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class FinancialManagementInvoicesView(APIView):
+    """
+    GET /api/v1/financial-management/invoices/
+    Search invoices by invoice_number, customer name, customer code, invoice_date, status, payment_mode.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request):
+        qs = (
+            Invoice.objects.exclude(status=InvoiceStatus.DRAFT)
+            .select_related("customer", "sales_order__salesman", "stock_salesman", "created_by", "updated_by")
+            .prefetch_related("items__product", "items__packaging_unit", "allocations__payment__received_by", "audit_logs__actor")
+            .order_by("-invoice_date", "-created_at")
+        )
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(invoice_number__icontains=search)
+                | models.Q(customer__name__icontains=search)
+                | models.Q(customer_name__icontains=search)
+                | models.Q(customer__customer_code__icontains=search)
+            )
+        status_param = (request.query_params.get("status") or "").strip()
+        if status_param:
+            statuses = [s.strip().upper() for s in status_param.split(",") if s.strip()]
+            qs = qs.filter(status__in=statuses)
+        mode_param = (request.query_params.get("payment_mode") or "").strip().upper()
+        if mode_param:
+            qs = qs.filter(payment_mode=mode_param)
+        inv_date = (request.query_params.get("invoice_date") or "").strip()
+        if inv_date:
+            qs = qs.filter(invoice_date=inv_date)
+
+        return Response(InvoiceSerializer(qs[:100], many=True).data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementInvoiceCorrectView(APIView):
+    """
+    POST /api/v1/financial-management/invoices/<invoice_id>/correct/
+    Audited invoice correction respecting UNPAID / PARTIALLY_PAID / PAID rules.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def post(self, request, invoice_id):
+        invoice = Invoice.objects.filter(id=invoice_id).first()
+        if not invoice:
+            return Response({"detail": "Invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = ManualInvoiceUpdateInputSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_manual_invoice(
+            invoice=invoice,
+            data=serializer.validated_data,
+            updated_by=request.user,
+            attachment=request.FILES.get("attachment"),
+        )
+        return Response(InvoiceSerializer(updated).data, status=status.HTTP_200_OK)
+
+
 class ProductionBatchViewSet(viewsets.ModelViewSet):
     """
     Production runs converting raw supplier egg batches into traceable finished products.
@@ -4400,6 +5020,309 @@ class ConnectedInventoryReportsView(APIView):
             return resp
 
         return Response(data, status=status.HTTP_200_OK)
+
+
+# ===========================================================================
+# Unified Financial Management & Customer Returns / Credit Notes (OWNER & ACCOUNTANT)
+# ===========================================================================
+class CustomerReturnViewSet(viewsets.ModelViewSet):
+    """
+    Customer Sales Returns & Credit Notes.
+    Strictly accessible to OWNER and ACCOUNTANT (403 for SALESMAN, MANAGER, WAREHOUSE).
+    Final approve & reject strictly OWNER only.
+    """
+
+    serializer_class = CustomerReturnSerializer
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        qs = (
+            CustomerReturn.objects.select_related(
+                "customer",
+                "invoice",
+                "warehouse",
+                "created_by",
+                "verified_by",
+                "approved_by",
+                "rejected_by",
+                "reversed_by",
+            )
+            .prefetch_related(
+                "items__product",
+                "items__batch",
+                "items__packaging_unit",
+                "audit_logs__actor",
+                "credit_allocations__invoice",
+                "credit_allocations__allocated_by",
+                "credit_refunds__refunded_by",
+            )
+            .all()
+        )
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return qs.order_by("-created_at")
+
+    def create(self, request, *args, **kwargs):
+        inp = CustomerReturnCreateInputSerializer(data=request.data)
+        inp.is_valid(raise_exception=True)
+        data = inp.validated_data
+
+        customer = Customer.objects.filter(id=data["customer_id"]).first()
+        if not customer:
+            return Response({"customer_id": "Customer not found."}, status=status.HTTP_400_BAD_REQUEST)
+        invoice = Invoice.objects.filter(id=data["invoice_id"]).first()
+        if not invoice:
+            return Response({"invoice_id": "Invoice not found."}, status=status.HTTP_400_BAD_REQUEST)
+        warehouse = Warehouse.objects.filter(id=data["warehouse_id"]).first()
+        if not warehouse:
+            return Response({"warehouse_id": "Warehouse not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        cr = create_customer_return(
+            customer=customer,
+            invoice=invoice,
+            warehouse=warehouse,
+            items_data=data["items"],
+            reason=data["reason"],
+            created_by=request.user,
+            notes=data.get("notes", ""),
+            idempotency_key=data.get("idempotency_key"),
+        )
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def verify(self, request, pk=None):
+        cr = self.get_object()
+        updated = verify_customer_return(
+            customer_return=cr,
+            verified_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can approve customer returns and issue credit notes."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = approve_customer_return(
+            customer_return=cr,
+            approved_by=request.user,
+            notes=request.data.get("notes", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reject customer returns."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = reject_customer_return(
+            customer_return=cr,
+            rejected_by=request.user,
+            rejection_reason=request.data.get("rejection_reason", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="allocate-credit")
+    def allocate_credit(self, request, pk=None):
+        cr = self.get_object()
+        target_invoice_id = request.data.get("invoice_id")
+        if not target_invoice_id:
+            return Response({"invoice_id": "Target invoice_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        target_invoice = Invoice.objects.filter(id=target_invoice_id).first()
+        if not target_invoice:
+            return Response({"invoice_id": "Target invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+        allocate_customer_credit(
+            customer_return=cr,
+            target_invoice=target_invoice,
+            amount=request.data.get("amount", "0"),
+            allocated_by=request.user,
+            notes=request.data.get("notes", ""),
+            idempotency_key=request.data.get("idempotency_key"),
+        )
+        cr.refresh_from_db()
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="refund-credit")
+    def refund_credit(self, request, pk=None):
+        cr = self.get_object()
+        refund_customer_credit(
+            customer_return=cr,
+            amount=request.data.get("amount", "0"),
+            payment_method=request.data.get("payment_method", "CASH"),
+            refunded_by=request.user,
+            refund_date=request.data.get("refund_date"),
+            reference_number=request.data.get("reference_number", ""),
+            notes=request.data.get("notes", ""),
+            idempotency_key=request.data.get("idempotency_key"),
+        )
+        cr.refresh_from_db()
+        return Response(CustomerReturnSerializer(cr).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        if request.user.role != UserRole.OWNER:
+            return Response(
+                {"detail": "Only OWNER can reverse an approved customer return."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        cr = self.get_object()
+        updated = reverse_customer_return(
+            customer_return=cr,
+            reversed_by=request.user,
+            reason=request.data.get("reason", ""),
+        )
+        return Response(CustomerReturnSerializer(updated).data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementCustomerSearchView(APIView):
+    """
+    GET /api/v1/financial-management/customers/?search=...
+    Search customers by name, phone, customer_code, or invoice number.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request):
+        search = (request.query_params.get("search") or "").strip()
+        qs = Customer.objects.filter(is_active=True).order_by("name")
+        if search:
+            inv_customer_ids = Invoice.objects.filter(
+                invoice_number__icontains=search
+            ).values_list("customer_id", flat=True)
+            qs = qs.filter(
+                models.Q(name__icontains=search)
+                | models.Q(phone__icontains=search)
+                | models.Q(customer_code__icontains=search)
+                | models.Q(id__in=inv_customer_ids)
+            ).distinct()
+        serializer = CustomerSerializer(qs[:50], many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementCustomerOverviewView(APIView):
+    """
+    GET /api/v1/financial-management/customers/<customer_id>/overview/
+    Aggregates trusted backend balance, statement, invoices, payments, and customer returns.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request, customer_id):
+        customer = Customer.objects.filter(id=customer_id).first()
+        if not customer:
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        balance = get_customer_account_balance(customer)
+        statement = get_customer_statement(customer)
+
+        invoices_qs = (
+            Invoice.objects.filter(customer=customer)
+            .exclude(status=InvoiceStatus.DRAFT)
+            .select_related("customer", "sales_order__salesman", "stock_salesman", "created_by")
+            .prefetch_related("items__product", "items__packaging_unit", "allocations__payment__received_by", "audit_logs__actor")
+            .order_by("-invoice_date", "-created_at")
+        )
+        payments_qs = (
+            Payment.objects.filter(customer=customer)
+            .select_related("customer", "received_by", "handover")
+            .prefetch_related("allocations__invoice")
+            .order_by("-payment_date", "-created_at")
+        )
+        returns_qs = (
+            CustomerReturn.objects.filter(customer=customer)
+            .select_related("customer", "invoice", "warehouse", "created_by", "verified_by", "approved_by", "rejected_by")
+            .prefetch_related("items__product", "items__batch", "items__packaging_unit", "audit_logs__actor")
+            .order_by("-created_at")
+        )
+
+        return Response(
+            {
+                "customer": CustomerSerializer(customer).data,
+                "balance": balance,
+                "statement": statement,
+                "invoices": InvoiceSerializer(invoices_qs, many=True).data,
+                "payments": PaymentSerializer(payments_qs, many=True).data,
+                "customer_returns": CustomerReturnSerializer(returns_qs, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class FinancialManagementInvoicesView(APIView):
+    """
+    GET /api/v1/financial-management/invoices/
+    Search invoices by invoice_number, customer name, customer code, invoice_date, status, payment_mode.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def get(self, request):
+        qs = (
+            Invoice.objects.exclude(status=InvoiceStatus.DRAFT)
+            .select_related("customer", "sales_order__salesman", "stock_salesman", "created_by", "updated_by")
+            .prefetch_related("items__product", "items__packaging_unit", "allocations__payment__received_by", "audit_logs__actor")
+            .order_by("-invoice_date", "-created_at")
+        )
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(
+                models.Q(invoice_number__icontains=search)
+                | models.Q(customer__name__icontains=search)
+                | models.Q(customer_name__icontains=search)
+                | models.Q(customer__customer_code__icontains=search)
+            )
+        status_param = (request.query_params.get("status") or "").strip()
+        if status_param:
+            statuses = [s.strip().upper() for s in status_param.split(",") if s.strip()]
+            qs = qs.filter(status__in=statuses)
+        mode_param = (request.query_params.get("payment_mode") or "").strip().upper()
+        if mode_param:
+            qs = qs.filter(payment_mode=mode_param)
+        inv_date = (request.query_params.get("invoice_date") or "").strip()
+        if inv_date:
+            qs = qs.filter(invoice_date=inv_date)
+
+        return Response(InvoiceSerializer(qs[:100], many=True).data, status=status.HTTP_200_OK)
+
+
+class FinancialManagementInvoiceCorrectView(APIView):
+    """
+    POST /api/v1/financial-management/invoices/<invoice_id>/correct/
+    Audited invoice correction respecting UNPAID / PARTIALLY_PAID / PAID rules.
+    Restricted to OWNER and ACCOUNTANT.
+    """
+
+    permission_classes = [IsAuthenticated, IsFinancialManagementPermission]
+
+    def post(self, request, invoice_id):
+        invoice = Invoice.objects.filter(id=invoice_id).first()
+        if not invoice:
+            return Response({"detail": "Invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = ManualInvoiceUpdateInputSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_manual_invoice(
+            invoice=invoice,
+            data=serializer.validated_data,
+            updated_by=request.user,
+            attachment=request.FILES.get("attachment"),
+        )
+        return Response(InvoiceSerializer(updated).data, status=status.HTTP_200_OK)
 
 
 

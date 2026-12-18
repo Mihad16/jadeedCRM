@@ -19,7 +19,7 @@ import uuid
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .models import (
     CompanyTaxProfile,
@@ -1693,6 +1693,15 @@ def update_manual_invoice(
         raise ValidationError({"detail": "Automatic system invoices are immutable and cannot be edited."})
     if invoice.status == InvoiceStatus.CANCELLED:
         raise ValidationError({"detail": "Cancelled invoices cannot be edited."})
+    if invoice.status == InvoiceStatus.PAID:
+        raise ValidationError({"detail": "Fully paid invoices cannot be edited. Use a Credit Note / Customer Return or Owner-approved reversal."})
+    if (
+        invoice.status == InvoiceStatus.PARTIALLY_PAID
+        and "items" in data
+        and data["items"] is not None
+        and updated_by.role != UserRole.OWNER
+    ):
+        raise PermissionDenied("Only OWNER can approve item/amount corrections on partially paid invoices.")
 
     edit_reason = (data.get("edit_reason") or "").strip()
     if not edit_reason:
@@ -1798,12 +1807,13 @@ def update_manual_invoice(
             new_tax = sum((l["tax_amount"] for l in new_lines), Decimal("0.00"))
             new_total = sum((l["line_total"] for l in new_lines), Decimal("0.00"))
 
-            if new_total < locked_inv.total_paid:
+            min_allowed = locked_inv.total_paid + locked_inv.total_credited
+            if new_total < min_allowed:
                 raise ValidationError(
                     {
                         "items": (
                             f"Updated invoice total ({new_total} AED) cannot be less than "
-                            f"already confirmed payments ({locked_inv.total_paid} AED)."
+                            f"already confirmed payments + credit notes ({min_allowed} AED)."
                         )
                     }
                 )
@@ -1843,10 +1853,10 @@ def update_manual_invoice(
             locked_inv.taxable_amount = new_taxable
             locked_inv.tax_amount = new_tax
             locked_inv.total_amount = new_total
-            paid_amt = locked_inv.total_paid
-            if paid_amt >= new_total and new_total > Decimal("0.00"):
+            settled_amt = locked_inv.total_paid + locked_inv.total_credited
+            if settled_amt >= new_total and new_total > Decimal("0.00"):
                 locked_inv.status = InvoiceStatus.PAID
-            elif paid_amt > Decimal("0.00"):
+            elif settled_amt > Decimal("0.00"):
                 locked_inv.status = InvoiceStatus.PARTIALLY_PAID
             else:
                 locked_inv.status = InvoiceStatus.ISSUED

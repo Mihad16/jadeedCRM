@@ -15,6 +15,12 @@ from .models import (
     CashHandover,
     CashHandoverStatus,
     Customer,
+    CustomerCreditAllocation,
+    CustomerCreditRefund,
+    CustomerReturn,
+    CustomerReturnAuditLog,
+    CustomerReturnItem,
+    CustomerReturnStatus,
     DailyClosing,
     DailyClosingStatus,
     DailyClosingStockItem,
@@ -1302,6 +1308,7 @@ class InvoicePaymentAllocationSummarySerializer(serializers.ModelSerializer):
     payment_method_display = serializers.CharField(source='payment.get_payment_method_display', read_only=True)
     payment_status = serializers.CharField(source='payment.status', read_only=True)
     reference_number = serializers.CharField(source='payment.reference_number', read_only=True)
+    received_by_name = serializers.CharField(source='payment.received_by.get_full_name', read_only=True)
 
     class Meta:
         model = PaymentAllocation
@@ -1314,6 +1321,7 @@ class InvoicePaymentAllocationSummarySerializer(serializers.ModelSerializer):
             'payment_method_display',
             'payment_status',
             'reference_number',
+            'received_by_name',
             'allocated_amount',
             'created_at',
         ]
@@ -1347,6 +1355,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     updated_by_name = serializers.SerializerMethodField()
     cancelled_by_name = serializers.SerializerMethodField()
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    total_credited = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     outstanding_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     items = InvoiceItemSerializer(many=True, read_only=True)
     audit_logs = InvoiceAuditLogSerializer(many=True, read_only=True)
@@ -1394,6 +1403,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'tax_amount',
             'total_amount',
             'total_paid',
+            'total_credited',
             'outstanding_balance',
             'status',
             'status_display',
@@ -3080,6 +3090,165 @@ class VanReturnVerifyInputSerializer(serializers.Serializer):
     discrepancy_reason = serializers.CharField(required=False, allow_blank=True, default="")
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     items = VanReturnVerifyItemInputSerializer(many=True)
+
+
+class CustomerReturnAuditLogSerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source="actor.get_full_name", read_only=True)
+    actor_role = serializers.CharField(source="actor.role", read_only=True)
+
+    class Meta:
+        model = CustomerReturnAuditLog
+        fields = ["id", "action", "actor", "actor_name", "actor_role", "notes", "metadata", "created_at"]
+
+
+class CustomerReturnItemSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_code = serializers.CharField(source="product.product_code", read_only=True)
+    batch_number = serializers.CharField(source="batch.batch_number", read_only=True)
+    packaging_unit_name = serializers.CharField(source="packaging_unit.get_name_display", read_only=True)
+
+    class Meta:
+        model = CustomerReturnItem
+        fields = [
+            "id",
+            "invoice_item",
+            "product",
+            "product_name",
+            "product_code",
+            "batch",
+            "batch_number",
+            "packaging_unit",
+            "packaging_unit_name",
+            "good_quantity",
+            "damaged_quantity",
+            "good_base_quantity",
+            "damaged_base_quantity",
+            "unit_price",
+            "tax_rate",
+            "line_credit_subtotal",
+            "line_credit_tax",
+            "line_credit_total",
+            "good_movement",
+            "damaged_movement",
+            "damage_record",
+        ]
+
+
+class CustomerCreditAllocationSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    allocated_by_name = serializers.CharField(source="allocated_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = CustomerCreditAllocation
+        fields = ["id", "invoice", "invoice_number", "amount", "notes", "allocated_by", "allocated_by_name", "created_at"]
+
+
+class CustomerCreditRefundSerializer(serializers.ModelSerializer):
+    payment_method_display = serializers.CharField(source="get_payment_method_display", read_only=True)
+    refunded_by_name = serializers.CharField(source="refunded_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = CustomerCreditRefund
+        fields = [
+            "id",
+            "refund_number",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "refund_date",
+            "reference_number",
+            "notes",
+            "refunded_by",
+            "refunded_by_name",
+            "created_at",
+        ]
+
+
+class CustomerReturnSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    customer_code = serializers.CharField(source="customer.customer_code", read_only=True)
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
+    verified_by_name = serializers.CharField(source="verified_by.get_full_name", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.get_full_name", read_only=True)
+    rejected_by_name = serializers.CharField(source="rejected_by.get_full_name", read_only=True)
+    reversed_by_name = serializers.CharField(source="reversed_by.get_full_name", read_only=True)
+    remaining_unapplied_credit = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    items = CustomerReturnItemSerializer(many=True, read_only=True)
+    audit_logs = CustomerReturnAuditLogSerializer(many=True, read_only=True)
+    credit_allocations = CustomerCreditAllocationSerializer(many=True, read_only=True)
+    credit_refunds = CustomerCreditRefundSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = CustomerReturn
+        fields = [
+            "id",
+            "return_number",
+            "credit_note_number",
+            "customer",
+            "customer_name",
+            "customer_code",
+            "invoice",
+            "invoice_number",
+            "warehouse",
+            "warehouse_name",
+            "status",
+            "status_display",
+            "reason",
+            "notes",
+            "rejection_reason",
+            "reversal_reason",
+            "credit_subtotal",
+            "credit_tax_amount",
+            "credit_total_amount",
+            "applied_to_invoice_amount",
+            "excess_credit_amount",
+            "remaining_unapplied_credit",
+            "created_by",
+            "created_by_name",
+            "verified_by",
+            "verified_by_name",
+            "approved_by",
+            "approved_by_name",
+            "rejected_by",
+            "rejected_by_name",
+            "reversed_by",
+            "reversed_by_name",
+            "created_at",
+            "verified_at",
+            "approved_at",
+            "rejected_at",
+            "reversed_at",
+            "items",
+            "audit_logs",
+            "credit_allocations",
+            "credit_refunds",
+        ]
+
+
+class CustomerReturnItemInputSerializer(serializers.Serializer):
+    invoice_item_id = serializers.UUIDField(required=True)
+    good_quantity = serializers.IntegerField(min_value=0, default=0)
+    damaged_quantity = serializers.IntegerField(min_value=0, default=0)
+
+
+class CustomerReturnCreateInputSerializer(serializers.Serializer):
+    customer_id = serializers.UUIDField(required=True)
+    invoice_id = serializers.UUIDField(required=True)
+    warehouse_id = serializers.UUIDField(required=True)
+    reason = serializers.CharField(required=True, allow_blank=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, default=None)
+    items = CustomerReturnItemInputSerializer(many=True)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            data = dict(data)
+            if "idempotency_key" in data and data["idempotency_key"] == "":
+                data["idempotency_key"] = None
+        return super().to_internal_value(data)
 
 
 

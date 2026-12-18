@@ -78,6 +78,7 @@ const ALL_NAV_SECTIONS = [
   {
     label: 'Finance',
     items: [
+      { to: '/financial-management', icon: DollarSign, label: 'Financial Management', roles: ['OWNER', 'ACCOUNTANT'] },
       { to: '/finance', icon: LayoutDashboard, label: 'Finance Overview', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
       { to: '/bills', icon: Receipt, label: 'Bills (AP)', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] },
       { to: '/invoices', icon: FileText, label: 'Invoices', salesmanLabel: 'My Invoices', roles: ['OWNER', 'MANAGER', 'ACCOUNTANT', 'SALESMAN'] },
@@ -239,7 +240,7 @@ export default function Sidebar({ isOpen, onClose }) {
           )}
           <div className="flex items-center justify-between px-2 text-[10px] text-slate-500">
             <span>UAE · Asia/Dubai</span>
-            <span>Day 2 RBAC</span>
+
           </div>
         </div>
       </aside>

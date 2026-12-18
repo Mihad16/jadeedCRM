@@ -19,6 +19,7 @@ router.register(r"batches", views.StockBatchViewSet, basename="batch")
 router.register(r"movements", views.StockMovementViewSet, basename="movement")
 router.register(r"return-requests", views.StockReturnRequestViewSet, basename="return-request")
 router.register(r"van-returns", views.VanReturnViewSet, basename="van-return")
+router.register(r"customer-returns", views.CustomerReturnViewSet, basename="customer-return")
 router.register(r"damage-records", views.DamageRecordViewSet, basename="damage-record")
 router.register(r"orders", views.SalesOrderViewSet, basename="sales-order")
 router.register(r"deliveries", views.DeliveryViewSet, basename="delivery")
@@ -67,6 +68,10 @@ urlpatterns = [
     path("customers/<uuid:customer_id>/statement/", views.CustomerStatementView.as_view(), name="customer-statement"),
     path("dashboard/owner/", views.OwnerDashboardFinancialView.as_view(), name="dashboard-owner"),
     path("finance/overview/", views.FinanceOverviewView.as_view(), name="finance-overview"),
+    path("financial-management/customers/", views.FinancialManagementCustomerSearchView.as_view(), name="fm-customers"),
+    path("financial-management/customers/<uuid:customer_id>/overview/", views.FinancialManagementCustomerOverviewView.as_view(), name="fm-customer-overview"),
+    path("financial-management/invoices/", views.FinancialManagementInvoicesView.as_view(), name="fm-invoices"),
+    path("financial-management/invoices/<uuid:invoice_id>/correct/", views.FinancialManagementInvoiceCorrectView.as_view(), name="fm-invoice-correct"),
     path("reports/<str:report_type>/", views.ReportsExportView.as_view(), name="reports-export"),
     # Router endpoints
     path("", include(router.urls)),

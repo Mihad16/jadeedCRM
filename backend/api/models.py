@@ -1759,13 +1759,34 @@ class Invoice(models.Model):
         return paid or Decimal("0.00")
 
     @property
+    def total_credited(self) -> Decimal:
+        """
+        Sum of approved Customer Return credit applied directly to this invoice
+        plus any CustomerCreditAllocation amounts allocated to this invoice.
+        """
+        from django.db.models import Sum
+        direct = (
+            self.customer_returns.filter(status="APPROVED").aggregate(
+                total=Sum("applied_to_invoice_amount")
+            )["total"]
+            or Decimal("0.00")
+        )
+        allocated = (
+            self.credit_allocations.filter(customer_return__status="APPROVED").aggregate(
+                total=Sum("amount")
+            )["total"]
+            or Decimal("0.00")
+        )
+        return direct + allocated
+
+    @property
     def outstanding_balance(self) -> Decimal:
         """
         Remaining unpaid receivable balance on this invoice.
         """
         if self.status in [InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]:
             return Decimal("0.00")
-        return max(Decimal("0.00"), self.total_amount - self.total_paid)
+        return max(Decimal("0.00"), self.total_amount - self.total_paid - self.total_credited)
 
 
 class InvoiceItem(models.Model):
@@ -3872,6 +3893,275 @@ class ReferenceSequence(models.Model):
 
     def __str__(self):
         return f"{self.prefix}-{self.date_key}: {self.last_number}"
+
+
+class CustomerReturnStatus(models.TextChoices):
+    PENDING_VERIFICATION = "PENDING_VERIFICATION", _("Pending Physical Verification")
+    PENDING_APPROVAL = "PENDING_APPROVAL", _("Waiting for Owner Approval")
+    APPROVED = "APPROVED", _("Approved & Credited")
+    REJECTED = "REJECTED", _("Rejected")
+    REVERSED = "REVERSED", _("Reversed")
+
+
+class CustomerReturn(models.Model):
+    """
+    Customer Sales Return & Credit Note linked to an original Invoice and Customer.
+    Separate from VanReturn (Van -> Warehouse unsold stock).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    return_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    credit_note_number = models.CharField(max_length=50, unique=True, null=True, blank=True)
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="customer_returns",
+    )
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.PROTECT,
+        related_name="customer_returns",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse,
+        on_delete=models.PROTECT,
+        related_name="customer_returns",
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=CustomerReturnStatus.choices,
+        default=CustomerReturnStatus.PENDING_VERIFICATION,
+        db_index=True,
+    )
+    reason = models.TextField()
+    notes = models.TextField(blank=True, default="")
+    rejection_reason = models.TextField(blank=True, default="")
+    reversal_reason = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(max_length=120, unique=True, null=True, blank=True)
+
+    credit_subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    credit_tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    credit_total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    applied_to_invoice_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    excess_credit_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_customer_returns",
+    )
+    verified_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_customer_returns",
+    )
+    approved_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_customer_returns",
+    )
+    rejected_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="rejected_customer_returns",
+    )
+    reversed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reversed_customer_returns",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = _("Customer Return")
+        verbose_name_plural = _("Customer Returns")
+
+    @property
+    def remaining_unapplied_credit(self) -> Decimal:
+        if self.status != CustomerReturnStatus.APPROVED:
+            return Decimal("0.00")
+        from django.db.models import Sum
+        allocated = self.credit_allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        refunded = self.credit_refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        return max(Decimal("0.00"), self.excess_credit_amount - allocated - refunded)
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.return_number:
+            from .reference_service import generate_reference_number
+            self.return_number = generate_reference_number("CRET", CustomerReturn, "return_number")
+        super().save(*args, **kwargs)
+
+
+class CustomerReturnItem(models.Model):
+    """Line item for CustomerReturn linking back to InvoiceItem."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    customer_return = models.ForeignKey(
+        CustomerReturn,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    invoice_item = models.ForeignKey(
+        InvoiceItem,
+        on_delete=models.PROTECT,
+        related_name="customer_return_items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="customer_return_items",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    packaging_unit = models.ForeignKey(
+        PackagingUnit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    good_quantity = models.PositiveIntegerField(default=0)
+    damaged_quantity = models.PositiveIntegerField(default=0)
+    good_base_quantity = models.PositiveIntegerField(default=0)
+    damaged_base_quantity = models.PositiveIntegerField(default=0)
+
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("5.00"))
+    line_credit_subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    line_credit_tax = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    line_credit_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+
+    good_movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="customer_return_good_items",
+    )
+    damaged_movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="customer_return_damaged_items",
+    )
+    damage_record = models.ForeignKey(
+        DamageRecord,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="customer_return_items",
+    )
+
+
+class CustomerReturnAuditLog(models.Model):
+    """Immutable audit log for CustomerReturn & CreditNote actions."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    customer_return = models.ForeignKey(
+        CustomerReturn,
+        on_delete=models.CASCADE,
+        related_name="audit_logs",
+    )
+    action = models.CharField(max_length=40)
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="customer_return_audit_logs",
+    )
+    notes = models.TextField(blank=True, default="")
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class CustomerCreditAllocation(models.Model):
+    """Allocates unapplied excess customer credit from a CustomerReturn to another Invoice."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    customer_return = models.ForeignKey(
+        CustomerReturn,
+        on_delete=models.PROTECT,
+        related_name="credit_allocations",
+    )
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.PROTECT,
+        related_name="credit_allocations",
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    notes = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(max_length=120, unique=True, null=True, blank=True)
+    allocated_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="customer_credit_allocations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class CustomerCreditRefund(models.Model):
+    """Records an authorised refund payout of unapplied customer credit."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    refund_number = models.CharField(max_length=50, unique=True, db_index=True, blank=True)
+    customer_return = models.ForeignKey(
+        CustomerReturn,
+        on_delete=models.PROTECT,
+        related_name="credit_refunds",
+    )
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="credit_refunds",
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    refund_date = models.DateField(default=timezone.localdate)
+    reference_number = models.CharField(max_length=100, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(max_length=120, unique=True, null=True, blank=True)
+    refunded_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="customer_credit_refunds",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if "update_fields" not in kwargs and not self.refund_number:
+            from .reference_service import generate_reference_number
+            self.refund_number = generate_reference_number("REF", CustomerCreditRefund, "refund_number")
+        super().save(*args, **kwargs)
 
 
 
