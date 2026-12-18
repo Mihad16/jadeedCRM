@@ -196,12 +196,16 @@ export default function DirectSalesPage() {
       const tax = taxable * (rate / 100)
       const total = taxable + tax
 
+      const vanRecord = vanBalances.find((b) => b.product_id === item.productId)
       const pkg = packagingUnits.find((u) => u.id === item.packagingUnitId)
-      const eggsPerUnit = pkg ? pkg.eggs_per_unit : 1
+      let eggsPerUnit = pkg ? pkg.eggs_per_unit : 1
+      if (pkg && vanRecord?.eggs_per_piece && vanRecord?.pieces_per_carton) {
+        if (pkg.name === 'CARTON') eggsPerUnit = vanRecord.eggs_per_carton || pkg.eggs_per_unit
+        else if (pkg.name === 'PIECE') eggsPerUnit = vanRecord.eggs_per_piece || pkg.eggs_per_unit
+      }
       const baseEggs = qty * eggsPerUnit
 
       // Check available van stock (scoped by selected batch when chosen)
-      const vanRecord = vanBalances.find((b) => b.product_id === item.productId)
       const tracedBatches = (vanRecord?.batches || []).filter((bt) => bt.batch_id)
       const selectedBatch = item.batchId
         ? tracedBatches.find((bt) => bt.batch_id === item.batchId)
@@ -789,11 +793,19 @@ export default function DirectSalesPage() {
                           className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500 bg-white"
                         >
                           <option value="">Piece / None</option>
-                          {packagingUnits.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.name} ({u.eggs_per_unit} eggs)
-                            </option>
-                          ))}
+                          {packagingUnits.map((u) => {
+                            const vanRec = vanBalances.find((b) => b.product_id === item.productId)
+                            let unitEggs = u.eggs_per_unit
+                            if (vanRec?.eggs_per_piece && vanRec?.pieces_per_carton) {
+                              if (u.name === 'CARTON') unitEggs = vanRec.eggs_per_carton || u.eggs_per_unit
+                              else if (u.name === 'PIECE') unitEggs = vanRec.eggs_per_piece || u.eggs_per_unit
+                            }
+                            return (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({unitEggs} eggs)
+                              </option>
+                            )
+                          })}
                         </select>
                       </td>
 

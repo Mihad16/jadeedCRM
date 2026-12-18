@@ -71,6 +71,8 @@ export default function ProductsPage() {
     size: 'MEDIUM',
     brand: '',
     default_packaging_unit: '',
+    eggs_per_piece: '',
+    pieces_per_carton: '',
     eggs_per_pack: '',
     description: '',
     is_active: true,
@@ -139,6 +141,8 @@ export default function ProductsPage() {
       size: 'MEDIUM',
       brand: 'Al Jazira',
       default_packaging_unit: '',
+      eggs_per_piece: '',
+      pieces_per_carton: '',
       eggs_per_pack: '',
       description: '',
       is_active: true,
@@ -159,6 +163,8 @@ export default function ProductsPage() {
       size: prod.size,
       brand: prod.brand || '',
       default_packaging_unit: prod.default_packaging_unit || '',
+      eggs_per_piece: prod.eggs_per_piece ? String(prod.eggs_per_piece) : '',
+      pieces_per_carton: prod.pieces_per_carton ? String(prod.pieces_per_carton) : '',
       eggs_per_pack: prod.eggs_per_pack ? String(prod.eggs_per_pack) : '',
       description: prod.description || '',
       is_active: prod.is_active,
@@ -178,7 +184,21 @@ export default function ProductsPage() {
       const payload = { ...productForm }
       if (!payload.product_code) delete payload.product_code
       payload.default_packaging_unit = payload.default_packaging_unit || null
-      payload.eggs_per_pack = payload.eggs_per_pack ? parseInt(payload.eggs_per_pack, 10) : null
+      const epp = payload.eggs_per_piece ? parseInt(payload.eggs_per_piece, 10) : null
+      const ppc = payload.pieces_per_carton ? parseInt(payload.pieces_per_carton, 10) : null
+      if ((epp && !ppc) || (!epp && ppc)) {
+        setErrorMessage('Please enter both Eggs per Piece and Pieces per Carton (positive integers).')
+        setSubmitting(false)
+        return
+      }
+      if ((epp !== null && epp <= 0) || (ppc !== null && ppc <= 0)) {
+        setErrorMessage('Eggs per Piece and Pieces per Carton must be positive integers.')
+        setSubmitting(false)
+        return
+      }
+      payload.eggs_per_piece = epp
+      payload.pieces_per_carton = ppc
+      payload.eggs_per_pack = epp && ppc ? epp * ppc : payload.eggs_per_pack ? parseInt(payload.eggs_per_pack, 10) : null
 
       if (isEditingProduct) {
         await productApi.updateProduct(productForm.id, payload)
@@ -423,13 +443,17 @@ export default function ProductsPage() {
                     </td>
                     <td className="px-5 py-3.5 text-xs">
                       <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
-                        {p.resolved_eggs_per_pack || p.eggs_per_pack || 1} eggs/pack
+                        {p.resolved_eggs_per_pack || p.eggs_per_pack || 1} eggs/carton
                       </span>
-                      {p.default_packaging_unit_name && (
+                      {p.eggs_per_piece && p.pieces_per_carton ? (
+                        <div className="text-[11px] text-slate-600 mt-0.5">
+                          {p.eggs_per_piece} eggs/pc &times; {p.pieces_per_carton} pcs/ctn
+                        </div>
+                      ) : p.default_packaging_unit_name ? (
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           Unit: {p.default_packaging_unit_name}
                         </div>
-                      )}
+                      ) : null}
                     </td>
                     <td className="px-5 py-3.5 text-xs">
                       {p.prices && p.prices.length > 0 ? (
@@ -598,6 +622,52 @@ export default function ProductsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Eggs per Piece *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={productForm.eggs_per_piece}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      const eppNum = parseInt(val, 10)
+                      const ppcNum = parseInt(productForm.pieces_per_carton, 10)
+                      setProductForm({
+                        ...productForm,
+                        eggs_per_piece: val,
+                        eggs_per_pack: eppNum > 0 && ppcNum > 0 ? String(eppNum * ppcNum) : productForm.eggs_per_pack,
+                      })
+                    }}
+                    placeholder="e.g. 15, 20, 30, 6"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Pieces per Carton *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={productForm.pieces_per_carton}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      const eppNum = parseInt(productForm.eggs_per_piece, 10)
+                      const ppcNum = parseInt(val, 10)
+                      setProductForm({
+                        ...productForm,
+                        pieces_per_carton: val,
+                        eggs_per_pack: eppNum > 0 && ppcNum > 0 ? String(eppNum * ppcNum) : productForm.eggs_per_pack,
+                      })
+                    }}
+                    placeholder="e.g. 24, 10, 12, 60"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Default Packaging Unit
                   </label>
                   <select
@@ -624,20 +694,25 @@ export default function ProductsPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Eggs Per Pack (Production Capacity)
+                    Eggs Per Carton (Auto-calculated)
                   </label>
                   <input
                     type="number"
                     min="1"
                     step="1"
+                    readOnly={Boolean(productForm.eggs_per_piece && productForm.pieces_per_carton)}
                     value={productForm.eggs_per_pack}
                     onChange={(e) => setProductForm({ ...productForm, eggs_per_pack: e.target.value })}
-                    placeholder="e.g. 90 for 3-Tray, 360 for Carton"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-green-500 focus:outline-none"
+                    placeholder="e.g. 360, 200"
+                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-green-500 focus:outline-none ${
+                      productForm.eggs_per_piece && productForm.pieces_per_carton
+                        ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                        : 'bg-white'
+                    }`}
                   />
                 </div>
                 <p className="sm:col-span-2 text-[11px] text-slate-500">
-                  Determines raw eggs required per unit produced (e.g., Chicken 3 Tray = 90 eggs, 1 Carton = 360 eggs).
+                  Formula: <strong>Eggs per Carton = Eggs per Piece &times; Pieces per Carton</strong> (e.g. 15 &times; 24 = 360, 20 &times; 10 = 200). Changing this later does not alter historical stock balances.
                 </p>
               </div>
 

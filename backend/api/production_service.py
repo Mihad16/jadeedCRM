@@ -20,14 +20,17 @@ from .models import (
     MovementType,
     OriginStockReceipt,
     PackagingUnit,
+    PackagingUnitType,
     Product,
     ProductionBatch,
     ProductionConsumption,
+    ProductionDestinationType,
     ProductionStatus,
     StockBatch,
     StockLocation,
     StockMovement,
     User,
+    UserRole,
     Warehouse,
 )
 
@@ -57,6 +60,22 @@ def resolve_production_capacity(
         epu = int(eggs_per_pack)
         if epu <= 0:
             raise ValidationError({"eggs_per_pack": "Eggs per pack must be greater than zero."})
+    elif (
+        product.eggs_per_piece
+        and product.pieces_per_carton
+        and (packaging_unit is None or packaging_unit.name == PackagingUnitType.CARTON)
+    ):
+        if packaging_unit is not None and not packaging_unit.is_active:
+            raise ValidationError({"packaging_unit_id": f"Packaging unit '{packaging_unit.name}' is inactive."})
+        epu = int(product.resolved_eggs_per_carton)
+    elif (
+        product.eggs_per_piece
+        and packaging_unit is not None
+        and packaging_unit.name == PackagingUnitType.PIECE
+    ):
+        if not packaging_unit.is_active:
+            raise ValidationError({"packaging_unit_id": f"Packaging unit '{packaging_unit.name}' is inactive."})
+        epu = int(product.resolved_eggs_per_piece)
     elif packaging_unit is not None:
         if not packaging_unit.is_active:
             raise ValidationError({"packaging_unit_id": f"Packaging unit '{packaging_unit.name}' is inactive."})
@@ -86,6 +105,8 @@ def create_production_batch(
     allocations: list[dict],
     packaging_unit: PackagingUnit | None = None,
     eggs_per_pack: int | None = None,
+    destination_type: str = ProductionDestinationType.WAREHOUSE,
+    destination_salesman: User | None = None,
     production_date=None,
     expiry_date=None,
     notes: str = "",
@@ -94,7 +115,10 @@ def create_production_batch(
 ) -> ProductionBatch:
     """
     Atomically converts raw supplier eggs from 1 or more exact OriginStockReceipt batches
-    into traceable finished warehouse StockBatch + StockMovement(PRODUCTION_OUTPUT) entries.
+    into traceable finished StockBatch + StockMovement(PRODUCTION_OUTPUT) entries.
+    Supports routing finished stock to:
+      - WAREHOUSE (Sales Warehouse, default)
+      - SALESMAN (Directly to a Salesman / Van without double-adding to Warehouse)
     Each source supplier/batch produces its own StockBatch so origins/suppliers never mix.
     """
     if not warehouse.is_active:
@@ -103,6 +127,22 @@ def create_production_batch(
         raise ValidationError({"product_id": f"Product '{product.name}' is inactive."})
     if created_by is None:
         raise ValidationError({"created_by": "Authenticated staff user is required for production."})
+
+    dest_type = (destination_type or ProductionDestinationType.WAREHOUSE).strip().upper()
+    if dest_type not in (ProductionDestinationType.WAREHOUSE, ProductionDestinationType.SALESMAN):
+        raise ValidationError({"destination_type": "Invalid destination type. Choose WAREHOUSE or SALESMAN."})
+
+    if dest_type == ProductionDestinationType.SALESMAN:
+        if destination_salesman is None:
+            raise ValidationError(
+                {"destination_salesman_id": "Please select a salesman / van for direct allocation."}
+            )
+        if not destination_salesman.is_active or destination_salesman.role != UserRole.SALESMAN:
+            raise ValidationError(
+                {"destination_salesman_id": "Target recipient must be an active SALESMAN user."}
+            )
+    else:
+        destination_salesman = None
 
     resolved_epu, resolved_unit, total_required = resolve_production_capacity(
         product=product,
@@ -159,7 +199,15 @@ def create_production_batch(
 
             wh_loc = StockLocation.get_warehouse_location(warehouse)
             ext_loc = StockLocation.get_external_location()
-            StockLocation.objects.select_for_update().get(id=wh_loc.id)
+            target_loc = wh_loc
+            lock_loc_ids = [wh_loc.id]
+            if dest_type == ProductionDestinationType.SALESMAN:
+                salesman_loc = StockLocation.get_salesman_location(destination_salesman)
+                target_loc = salesman_loc
+                if salesman_loc.id not in lock_loc_ids:
+                    lock_loc_ids.append(salesman_loc.id)
+            for loc_id in sorted(lock_loc_ids):
+                StockLocation.objects.select_for_update().get(id=loc_id)
 
             # Lock source raw receipts in deterministic UUID order to prevent race conditions & deadlocks
             sorted_ids = sorted(rid for rid, _ in normalized_allocations)
@@ -214,6 +262,8 @@ def create_production_batch(
                 production_date=eff_date,
                 expiry_date=expiry_date,
                 status=ProductionStatus.COMPLETED,
+                destination_type=dest_type,
+                destination_salesman=destination_salesman,
                 notes=(notes or "").strip(),
                 idempotency_key=clean_key,
                 created_by=created_by,
@@ -255,18 +305,23 @@ def create_production_batch(
                 sb.save()
 
                 # Express movement quantity in unit if exact multiple, otherwise in eggs (pieces)
-                if resolved_unit and eggs_needed % int(resolved_unit.eggs_per_unit) == 0:
-                    mov_qty = eggs_needed // int(resolved_unit.eggs_per_unit)
+                if resolved_unit and eggs_needed % resolved_epu == 0:
+                    mov_qty = eggs_needed // resolved_epu
                     mov_unit = resolved_unit
                 else:
                     mov_qty = eggs_needed
                     mov_unit = None
 
+                dest_note = (
+                    f" -> Direct to {destination_salesman.get_full_name() or destination_salesman.email}"
+                    if dest_type == ProductionDestinationType.SALESMAN
+                    else ""
+                )
                 mov = StockMovement(
                     product=product,
                     batch=sb,
                     source_location=ext_loc,
-                    destination_location=wh_loc,
+                    destination_location=target_loc,
                     movement_type=MovementType.PRODUCTION_OUTPUT,
                     quantity=mov_qty,
                     packaging_unit=mov_unit,
@@ -275,7 +330,7 @@ def create_production_batch(
                     reference_number=pb.production_number,
                     production_batch=pb,
                     notes=(
-                        f"Production {pb.production_number}: {eggs_needed:,} eggs from "
+                        f"Production {pb.production_number}{dest_note}: {eggs_needed:,} eggs from "
                         f"{rec.supplier.name} ({rec.country.name}, raw batch {rec.batch_reference})"
                     ),
                     created_by=created_by,
@@ -315,7 +370,13 @@ def reverse_production_batch(
 
         wh_loc = StockLocation.get_warehouse_location(pb.warehouse)
         ext_loc = StockLocation.get_external_location()
-        StockLocation.objects.select_for_update().get(id=wh_loc.id)
+        lock_loc_ids = [wh_loc.id]
+        if pb.destination_salesman_id:
+            salesman_loc = StockLocation.get_salesman_location(pb.destination_salesman)
+            if salesman_loc.id not in lock_loc_ids:
+                lock_loc_ids.append(salesman_loc.id)
+        for loc_id in sorted(lock_loc_ids):
+            StockLocation.objects.select_for_update().get(id=loc_id)
 
         consumptions = list(
             pb.consumptions.select_for_update().filter(is_reversed=False).order_by("source_receipt_id")
@@ -332,17 +393,18 @@ def reverse_production_batch(
             )
         )
 
-        # Verify no produced finished batch stock has been transferred/consumed out of warehouse
+        # Verify no produced finished batch stock has been transferred/consumed out of its destination
         for mov in output_movements:
-            avail = get_available_stock(wh_loc, product=pb.product, batch=mov.batch)
+            dest_loc = mov.destination_location
+            avail = get_available_stock(dest_loc, product=pb.product, batch=mov.batch)
             if avail < mov.base_quantity:
                 batch_label = mov.batch.batch_number if mov.batch else pb.production_number
                 raise ValidationError(
                     {
                         "detail": (
                             f"Cannot reverse production '{pb.production_number}' because finished batch "
-                            f"'{batch_label}' only has {avail:,} of {mov.base_quantity:,} eggs remaining in "
-                            "the warehouse. Reverse downstream transfers/adjustments first."
+                            f"'{batch_label}' only has {avail:,} of {mov.base_quantity:,} eggs remaining at "
+                            f"'{dest_loc.name}'. Reverse downstream transfers/sales first."
                         )
                     }
                 )
@@ -352,7 +414,7 @@ def reverse_production_batch(
             rev_mov = StockMovement(
                 product=mov.product,
                 batch=mov.batch,
-                source_location=wh_loc,
+                source_location=mov.destination_location,
                 destination_location=ext_loc,
                 movement_type=MovementType.REVERSAL,
                 quantity=mov.quantity,

@@ -62,6 +62,7 @@ from .inventory_service import (
     get_available_stock,
     get_location_balance,
     get_location_batch_breakdown,
+    resolve_unit_eggs_for_product,
 )
 from .pdf_service import NumberedCanvas, get_company_logo_flowable
 
@@ -409,7 +410,7 @@ def create_sales_order(
                 if quantity <= 0:
                     raise ValidationError({"items": "Item quantity must be greater than zero."})
 
-                base_quantity = calculate_base_quantity(quantity, packaging_unit)
+                base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
 
                 # Determine unit price (from payload if authorized or from current catalog price)
                 unit_price_val = item_data.get("unit_price")
@@ -583,7 +584,7 @@ def create_delivery(
                     }
                 )
 
-            base_qty_delivered = calculate_base_quantity(qty_delivered, order_item.packaging_unit)
+            base_qty_delivered = calculate_base_quantity(qty_delivered, order_item.packaging_unit, product=order_item.product)
             batch = _resolve_sale_batch(
                 source_loc=source_loc,
                 product=order_item.product,
@@ -717,7 +718,7 @@ def generate_invoice_for_delivery(
         )
 
         pkg_name = order_item.packaging_unit.get_name_display() if order_item.packaging_unit else "Pieces"
-        eggs_per_unit = order_item.packaging_unit.eggs_per_unit if order_item.packaging_unit else 1
+        eggs_per_unit = resolve_unit_eggs_for_product(order_item.product, order_item.packaging_unit)
         cost_price, is_est = resolve_current_unit_cost(order_item.product, order_item.packaging_unit, invoice.invoice_date)
 
         batch_country = batch.country_of_origin if batch and batch.country_of_origin_id else None
@@ -896,7 +897,7 @@ def create_direct_sale(
                 if quantity <= 0:
                     raise ValidationError({"items": "Quantity must be greater than zero."})
 
-                base_quantity = calculate_base_quantity(quantity, packaging_unit)
+                base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
                 batch = _resolve_sale_batch(
                     source_loc=salesman_loc,
                     product=product,
@@ -1063,7 +1064,7 @@ def create_direct_sale(
                 )
 
                 pkg_name = line["packaging_unit"].get_name_display() if line["packaging_unit"] else "Pieces"
-                eggs_per_unit = line["packaging_unit"].eggs_per_unit if line["packaging_unit"] else 1
+                eggs_per_unit = resolve_unit_eggs_for_product(line["product"], line["packaging_unit"])
                 cost_price, is_est = resolve_current_unit_cost(line["product"], line["packaging_unit"], invoice.invoice_date)
 
                 batch = line["batch"]
@@ -1425,7 +1426,7 @@ def create_manual_invoice(
                 if quantity <= 0:
                     raise ValidationError({"items": f"Line {idx}: Quantity must be greater than zero."})
 
-                base_quantity = calculate_base_quantity(quantity, packaging_unit)
+                base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
                 required_eggs_by_product[product.id] = (
                     required_eggs_by_product.get(product.id, 0) + base_quantity
                 )
@@ -1532,7 +1533,7 @@ def create_manual_invoice(
 
             for l in validated_lines:
                 pkg_name = l["packaging_unit"].get_name_display() if l["packaging_unit"] else "Pieces"
-                eggs_per_unit = l["packaging_unit"].eggs_per_unit if l["packaging_unit"] else 1
+                eggs_per_unit = resolve_unit_eggs_for_product(l["product"], l["packaging_unit"])
                 cost_price, is_est = resolve_current_unit_cost(l["product"], l["packaging_unit"], parsed_date)
                 batch = l["batch"]
                 resolved_country = (
@@ -1791,7 +1792,7 @@ def update_manual_invoice(
                     "packaging_unit": packaging_unit,
                     "country_of_origin": origin_country,
                     "quantity": quantity,
-                    "base_quantity": calculate_base_quantity(quantity, packaging_unit),
+                    "base_quantity": calculate_base_quantity(quantity, packaging_unit, product=product),
                     "unit_price": unit_price,
                     "discount": disc,
                     "taxable": taxable,
@@ -1822,7 +1823,7 @@ def update_manual_invoice(
             locked_inv.items.all().delete()
             for l in new_lines:
                 pkg_name = l["packaging_unit"].get_name_display() if l["packaging_unit"] else "Pieces"
-                eggs_per_unit = l["packaging_unit"].eggs_per_unit if l["packaging_unit"] else 1
+                eggs_per_unit = resolve_unit_eggs_for_product(l["product"], l["packaging_unit"])
                 cost_price, is_est = resolve_current_unit_cost(l["product"], l["packaging_unit"], locked_inv.invoice_date)
                 InvoiceItem.objects.create(
                     invoice=locked_inv,

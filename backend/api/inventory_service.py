@@ -22,6 +22,7 @@ from .models import (
     DamageRecord,
     MovementType,
     PackagingUnit,
+    PackagingUnitType,
     Product,
     ReturnRequestStatus,
     StockBatch,
@@ -35,17 +36,42 @@ from .models import (
 )
 
 
-def calculate_base_quantity(quantity: int, packaging_unit: PackagingUnit | None) -> int:
+def resolve_unit_eggs_for_product(
+    product: Product | None,
+    packaging_unit: PackagingUnit | None,
+) -> int:
+    """
+    Resolves eggs per unit for a given (product, packaging_unit) pair.
+    If the product has dynamic packaging configured (eggs_per_piece + pieces_per_carton):
+      - CARTON -> product.resolved_eggs_per_carton
+      - PIECE  -> product.resolved_eggs_per_piece
+    Otherwise falls back to packaging_unit.eggs_per_unit (or 1 when unit is None).
+    """
+    if packaging_unit is None:
+        return 1
+    if product is not None and product.eggs_per_piece and product.pieces_per_carton:
+        if packaging_unit.name == PackagingUnitType.CARTON:
+            return int(product.resolved_eggs_per_carton)
+        if packaging_unit.name == PackagingUnitType.PIECE:
+            return int(product.resolved_eggs_per_piece)
+    return int(packaging_unit.eggs_per_unit)
+
+
+def calculate_base_quantity(
+    quantity: int,
+    packaging_unit: PackagingUnit | None,
+    product: Product | None = None,
+) -> int:
     """
     Converts packaging unit quantity to individual egg count (base quantity).
-    Guarantees positive integer conversions.
+    Guarantees positive integer conversions and respects dynamic product packaging.
     """
     if quantity is None or quantity <= 0:
         raise ValidationError({"quantity": "Quantity must be a positive integer greater than zero."})
 
     qty_int = int(quantity)
     if packaging_unit:
-        return qty_int * int(packaging_unit.eggs_per_unit)
+        return qty_int * resolve_unit_eggs_for_product(product, packaging_unit)
     # Default: pieces (1 egg per unit)
     return qty_int
 
@@ -251,7 +277,7 @@ def receive_stock(
     if not batch_number or not batch_number.strip():
         raise ValidationError({"batch_number": "Batch number is required for egg intake traceability."})
 
-    base_quantity = calculate_base_quantity(quantity, packaging_unit)
+    base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
     received_date = received_date or timezone.localdate()
     clean_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
 
@@ -337,7 +363,7 @@ def transfer_to_salesman(
     if created_by is None:
         raise ValidationError({"created_by": "Authenticated staff user is required for stock transfers."})
 
-    base_quantity = calculate_base_quantity(quantity, packaging_unit)
+    base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
     clean_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
     effective_date = transfer_date or timezone.localdate()
 
@@ -468,7 +494,7 @@ def create_return_request(
     Initiates a return request for unsold stock from a salesman van.
     Status starts as PENDING and does NOT increase warehouse stock until confirmed.
     """
-    base_quantity = calculate_base_quantity(quantity, packaging_unit)
+    base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
     salesman_loc = StockLocation.get_salesman_location(salesman_user)
 
     available = get_available_stock(salesman_loc, product=product, batch=batch)
@@ -569,7 +595,7 @@ def record_damage(
     if not reason or not reason.strip():
         raise ValidationError({"reason": "A specific reason for damage/breakage is required."})
 
-    base_quantity = calculate_base_quantity(quantity, packaging_unit)
+    base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
 
     with transaction.atomic():
         available = get_available_stock(location, product=product, batch=batch)
@@ -766,7 +792,7 @@ def adjust_stock(
         if quantity is None or quantity <= 0:
             raise ValidationError({"quantity": "Quantity must be greater than zero for differential adjustments."})
 
-        base_quantity = calculate_base_quantity(quantity, packaging_unit)
+        base_quantity = calculate_base_quantity(quantity, packaging_unit, product=product)
 
         if adjustment_type == "INCREASE":
             src = external_loc

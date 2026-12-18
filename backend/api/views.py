@@ -1711,9 +1711,32 @@ class SalesmanStockBalanceView(APIView):
                 target_salesmen = list(User.objects.filter(role=UserRole.SALESMAN, is_active=True))
 
         product_id = request.query_params.get("product_id")
+        date_str = request.query_params.get("date")
+        target_date = timezone.localdate()
+        if date_str:
+            try:
+                target_date = timezone.datetime.strptime(date_str, "%Y-%m-%d").date()
+            except ValueError:
+                return Response({"detail": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+
         products = Product.objects.filter(is_active=True)
         if product_id:
             products = products.filter(id=product_id)
+
+        def _fmt_units(eggs: int, epp: int, epc: int) -> dict:
+            cartons = eggs // epc if epc > 0 else 0
+            rem_after_ctn = eggs % epc if epc > 0 else eggs
+            pieces = eggs // epp if epp > 0 else eggs
+            rem_pieces = rem_after_ctn // epp if epp > 0 else 0
+            rem_eggs = rem_after_ctn % epp if epp > 0 else 0
+            return {
+                "eggs": eggs,
+                "pieces": pieces,
+                "cartons": cartons,
+                "cartons_decimal": round(eggs / epc, 2) if epc > 0 else 0,
+                "remainder_pieces": rem_pieces,
+                "remainder_eggs": rem_eggs,
+            }
 
         results = []
         for salesman in target_salesmen:
@@ -1721,10 +1744,88 @@ class SalesmanStockBalanceView(APIView):
             for prod in products:
                 breakdown = get_location_batch_breakdown(salesman_loc, product=prod)
                 bal = breakdown["total_eggs"]
-                if bal > 0 or salesman_id:
+                epp = prod.resolved_eggs_per_piece
+                ppc = prod.resolved_pieces_per_carton
+                epc = prod.resolved_eggs_per_carton
+
+                # Compute opening & daily activity on salesman_loc for this product
+                prior_in = (
+                    StockMovement.objects.filter(
+                        destination_location=salesman_loc,
+                        product=prod,
+                        movement_date__lt=target_date,
+                    ).aggregate(total=models.Sum("base_quantity"))["total"]
+                    or 0
+                )
+                prior_out = (
+                    StockMovement.objects.filter(
+                        source_location=salesman_loc,
+                        product=prod,
+                        movement_date__lt=target_date,
+                    ).aggregate(total=models.Sum("base_quantity"))["total"]
+                    or 0
+                )
+                opening_eggs = max(0, int(prior_in) - int(prior_out))
+
+                today_in = StockMovement.objects.filter(
+                    destination_location=salesman_loc,
+                    product=prod,
+                    movement_date=target_date,
+                    is_reversed=False,
+                )
+                today_out = StockMovement.objects.filter(
+                    source_location=salesman_loc,
+                    product=prod,
+                    movement_date=target_date,
+                    is_reversed=False,
+                )
+                prod_in_eggs = (
+                    today_in.filter(movement_type=MovementType.PRODUCTION_OUTPUT).aggregate(
+                        total=models.Sum("base_quantity")
+                    )["total"]
+                    or 0
+                )
+                add_in_eggs = (
+                    today_in.filter(movement_type__in=[MovementType.TRANSFER, MovementType.ADJUSTMENT]).aggregate(
+                        total=models.Sum("base_quantity")
+                    )["total"]
+                    or 0
+                )
+                sold_eggs = (
+                    today_out.filter(movement_type=MovementType.SALE).aggregate(
+                        total=models.Sum("base_quantity")
+                    )["total"]
+                    or 0
+                )
+                good_ret_eggs = (
+                    today_out.filter(movement_type=MovementType.RETURN).aggregate(
+                        total=models.Sum("base_quantity")
+                    )["total"]
+                    or 0
+                )
+                damaged_eggs = (
+                    today_out.filter(movement_type=MovementType.DAMAGE).aggregate(
+                        total=models.Sum("base_quantity")
+                    )["total"]
+                    or 0
+                )
+
+                has_activity = any(
+                    v > 0
+                    for v in (
+                        bal,
+                        opening_eggs,
+                        prod_in_eggs,
+                        add_in_eggs,
+                        sold_eggs,
+                        good_ret_eggs,
+                        damaged_eggs,
+                    )
+                )
+                if has_activity or salesman_id:
                     results.append({
                         "salesman_id": salesman.id,
-                        "salesman_name": salesman.get_full_name(),
+                        "salesman_name": salesman.get_full_name() or salesman.email,
                         "salesman_email": salesman.email,
                         "product_id": str(prod.id),
                         "product_name": prod.name,
@@ -1733,10 +1834,22 @@ class SalesmanStockBalanceView(APIView):
                         "egg_type_display": prod.get_egg_type_display(),
                         "size": prod.size,
                         "size_display": prod.get_size_display(),
-                        "eggs_per_pack": prod.resolved_eggs_per_pack,
+                        "eggs_per_piece": epp,
+                        "pieces_per_carton": ppc,
+                        "eggs_per_carton": epc,
+                        "eggs_per_pack": epc,
                         "balance_eggs": bal,
-                        "trays": bal // 30,
-                        "cartons": bal // 360,
+                        "trays": bal // epp if epp > 0 else bal,
+                        "cartons": bal // epc if epc > 0 else 0,
+                        "pieces": bal // epp if epp > 0 else bal,
+                        "cartons_decimal": round(bal / epc, 2) if epc > 0 else 0,
+                        "opening_stock": _fmt_units(opening_eggs, epp, epc),
+                        "received_from_production": _fmt_units(int(prod_in_eggs), epp, epc),
+                        "additional_received": _fmt_units(int(add_in_eggs), epp, epc),
+                        "sold_stock": _fmt_units(int(sold_eggs), epp, epc),
+                        "good_returns": _fmt_units(int(good_ret_eggs), epp, epc),
+                        "damaged_stock": _fmt_units(int(damaged_eggs), epp, epc),
+                        "remaining_stock": _fmt_units(bal, epp, epc),
                         "legacy_unbatched_eggs": breakdown["legacy_unbatched_eggs"],
                         "batches": breakdown["batches"],
                     })
@@ -4925,7 +5038,7 @@ class ProductionBatchViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = (
             ProductionBatch.objects.select_related(
-                "warehouse", "product", "packaging_unit", "created_by", "reversed_by"
+                "warehouse", "product", "packaging_unit", "destination_salesman", "created_by", "reversed_by"
             )
             .prefetch_related(
                 "consumptions__source_receipt",
@@ -4969,7 +5082,12 @@ class ProductionBatchViewSet(viewsets.ModelViewSet):
                 if data.get("packaging_unit_id")
                 else None
             )
-        except (Warehouse.DoesNotExist, Product.DoesNotExist, PackagingUnit.DoesNotExist) as e:
+            destination_salesman = (
+                User.objects.get(id=data["destination_salesman_id"])
+                if data.get("destination_salesman_id")
+                else None
+            )
+        except (Warehouse.DoesNotExist, Product.DoesNotExist, PackagingUnit.DoesNotExist, User.DoesNotExist) as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         pb = create_production_batch(
@@ -4979,6 +5097,8 @@ class ProductionBatchViewSet(viewsets.ModelViewSet):
             allocations=data["allocations"],
             packaging_unit=packaging_unit,
             eggs_per_pack=data.get("eggs_per_pack"),
+            destination_type=data.get("destination_type", "WAREHOUSE"),
+            destination_salesman=destination_salesman,
             production_date=data.get("production_date"),
             expiry_date=data.get("expiry_date"),
             notes=data.get("notes", ""),

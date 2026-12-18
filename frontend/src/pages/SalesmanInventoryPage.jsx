@@ -33,6 +33,7 @@ export default function SalesmanInventoryPage() {
 
   const [salesmen, setSalesmen] = useState([])
   const [selectedSalesmanId, setSelectedSalesmanId] = useState('')
+  const [allVanRows, setAllVanRows] = useState([])
   const [balances, setBalances] = useState([])
   const [movements, setMovements] = useState([])
   const [products, setProducts] = useState([])
@@ -112,12 +113,14 @@ export default function SalesmanInventoryPage() {
     setErrorMessage('')
     try {
       const targetId = isSalesman ? user.id : selectedSalesmanId
-      const [balData, movData] = await Promise.all([
+      const [balData, movData, allVansData] = await Promise.all([
         inventoryApi.getSalesmanBalances({ salesman_id: targetId }),
         inventoryApi.getMovements({ salesman: targetId }),
+        isSalesman ? Promise.resolve([]) : inventoryApi.getSalesmanBalances().catch(() => []),
       ])
       setBalances(balData)
       setMovements(movData.results || movData)
+      if (!isSalesman) setAllVanRows(Array.isArray(allVansData) ? allVansData : [])
     } catch (err) {
       setErrorMessage(err.response?.data?.detail || 'Failed to load salesman stock balances.')
     } finally {
@@ -327,6 +330,40 @@ export default function SalesmanInventoryPage() {
         </div>
       )}
 
+      {/* Van-wise Total Stock Overview Cards (Owner / Manager / Warehouse) */}
+      {!isSalesman && salesmen.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {salesmen.map((s) => {
+            const vanRows = allVanRows.filter((r) => String(r.salesman_id) === String(s.id) && Number(r.balance_eggs) > 0)
+            const totalEggs = vanRows.reduce((acc, r) => acc + Number(r.balance_eggs || 0), 0)
+            const isSelected = String(selectedSalesmanId) === String(s.id)
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSelectedSalesmanId(String(s.id))}
+                className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                  isSelected
+                    ? 'bg-green-50 border-green-500 ring-2 ring-green-500/20'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 truncate">{s.full_name}</span>
+                  <Truck size={14} className={isSelected ? 'text-green-600' : 'text-slate-400'} />
+                </div>
+                <div className="text-lg font-black text-slate-900 mt-1">
+                  {totalEggs.toLocaleString()} <span className="text-xs font-normal text-slate-500">eggs</span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  {vanRows.length} active product{vanRows.length === 1 ? '' : 's'}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
       {/* Top Filter / Salesman Selector Bar */}
       <div className="bg-white rounded-xl border border-slate-100 p-4 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-3 w-full sm:w-auto">
@@ -402,6 +439,9 @@ export default function SalesmanInventoryPage() {
                       </div>
                       <p className="text-xs text-slate-500 mt-1">
                         {item.egg_type_display} • Grade: {item.size_display}
+                        {item.eggs_per_piece && item.pieces_per_carton
+                          ? ` • Pack: ${item.eggs_per_piece} eggs/pc × ${item.pieces_per_carton} pcs/ctn = ${item.eggs_per_carton} eggs/ctn`
+                          : ''}
                       </p>
                     </div>
 
@@ -411,10 +451,41 @@ export default function SalesmanInventoryPage() {
                         <span className="text-xs font-normal text-slate-500">Eggs</span>
                       </div>
                       <div className="text-xs text-green-700 font-semibold mt-0.5">
-                        {item.cartons} Cartons ({item.trays} Trays)
+                        {item.remaining_stock?.remainder_pieces > 0 || item.remaining_stock?.remainder_eggs > 0
+                          ? `${item.remaining_stock.cartons_decimal} Cartons (${item.cartons} ctn ${item.remaining_stock.remainder_pieces} pcs)`
+                          : `${item.cartons} Cartons`}{' '}
+                        • {Number(item.pieces ?? item.trays ?? 0).toLocaleString()} Pieces
                       </div>
                     </div>
                   </div>
+
+                  {/* Salesman Stock Dashboard: Opening / Received / Sold / Returned / Damaged / Remaining */}
+                  {item.remaining_stock && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
+                      {[
+                        { label: 'Opening', data: item.opening_stock, cls: 'bg-slate-50 border-slate-200 text-slate-800' },
+                        { label: 'From Production', data: item.received_from_production, cls: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
+                        { label: 'Extra Received', data: item.additional_received, cls: 'bg-blue-50 border-blue-200 text-blue-900' },
+                        { label: 'Sold', data: item.sold_stock, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
+                        { label: 'Good Returns', data: item.good_returns, cls: 'bg-teal-50 border-teal-200 text-teal-900' },
+                        { label: 'Damaged', data: item.damaged_stock, cls: 'bg-red-50 border-red-200 text-red-900' },
+                        { label: 'Remaining', data: item.remaining_stock, cls: 'bg-amber-50 border-amber-300 text-amber-950 font-semibold' },
+                      ].map((col) => {
+                        const d = col.data || { cartons: 0, cartons_decimal: 0, pieces: 0, eggs: 0 }
+                        const ctnText =
+                          d.remainder_pieces > 0 || d.remainder_eggs > 0 ? d.cartons_decimal : d.cartons
+                        return (
+                          <div key={col.label} className={`rounded-lg border p-2 ${col.cls}`}>
+                            <div className="text-[10px] uppercase tracking-wide opacity-75">{col.label}</div>
+                            <div className="text-sm font-bold mt-0.5">{ctnText} ctn</div>
+                            <div className="text-[11px] opacity-80">
+                              {Number(d.pieces || 0).toLocaleString()} pcs &middot; {Number(d.eggs || 0).toLocaleString()} eggs
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
 
                   {item.batches?.length > 0 && (
                     <div className="overflow-x-auto rounded-lg border border-slate-200/80">

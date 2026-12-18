@@ -6,6 +6,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { inventoryApi } from '../../api/inventory'
 import { originStockApi } from '../../api/originStock'
 import { productApi } from '../../api/products'
+import { authApi } from '../../api/auth'
 import { useAuth } from '../../context/AuthContext'
 import { SearchableSelect } from '../common/SearchableSelect'
 import {
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   X,
   Layers,
+  Truck,
 } from 'lucide-react'
 
 function generateIdempotencyKey() {
@@ -55,6 +57,8 @@ export default function ProductionPanel({
   const [loading, setLoading] = useState(true)
   const [products, setProducts] = useState([])
   const [packagingUnits, setPackagingUnits] = useState([])
+  const [salesmen, setSalesmen] = useState([])
+  const [selectedVanCurrentEggs, setSelectedVanCurrentEggs] = useState(null)
   const [rawBatches, setRawBatches] = useState([])
   const [productions, setProductions] = useState([])
 
@@ -70,6 +74,8 @@ export default function ProductionPanel({
     eggs_per_pack: '',
     production_date: new Date().toISOString().split('T')[0],
     expiry_date: '',
+    destination_type: 'SALESMAN',
+    destination_salesman_id: '',
     notes: '',
     idempotency_key: generateIdempotencyKey(),
   })
@@ -87,14 +93,16 @@ export default function ProductionPanel({
     setLoading(true)
     setErrorMessage('')
     try {
-      const [prodList, unitList, originBal, prodRunList] = await Promise.all([
+      const [prodList, unitList, originBal, prodRunList, salesmanList] = await Promise.all([
         productApi.getProducts({ is_active: true }),
         productApi.getPackagingUnits(),
         originStockApi.getBalances(form.warehouse_id ? { warehouse_id: form.warehouse_id } : {}),
         inventoryApi.getProductions(form.warehouse_id ? { warehouse_id: form.warehouse_id } : {}),
+        authApi.listUsers({ role: 'SALESMAN', is_active: true }).catch(() => []),
       ])
       setProducts(prodList || [])
       setPackagingUnits(unitList || [])
+      setSalesmen(Array.isArray(salesmanList) ? salesmanList : salesmanList?.results || [])
       const availableRaw = (originBal?.raw_batches || []).filter(
         (r) => !r.is_reversed && Number(r.remaining_eggs) > 0
       )
@@ -138,6 +146,30 @@ export default function ProductionPanel({
       })
     }
   }, [preselectedReceiptId])
+
+  useEffect(() => {
+    if (!form.destination_salesman_id || !form.product_id) {
+      setSelectedVanCurrentEggs(null)
+      return
+    }
+    let cancelled = false
+    inventoryApi
+      .getSalesmanBalances({
+        salesman_id: form.destination_salesman_id,
+        product_id: form.product_id,
+      })
+      .then((rows) => {
+        if (cancelled) return
+        const row = Array.isArray(rows) ? rows[0] : null
+        setSelectedVanCurrentEggs(row ? Number(row.balance_eggs || 0) : 0)
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedVanCurrentEggs(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [form.destination_salesman_id, form.product_id])
 
   const selectedProduct = useMemo(
     () => products.find((p) => p.id === form.product_id) || null,
@@ -243,6 +275,11 @@ export default function ProductionPanel({
       return
     }
 
+    if (!form.destination_salesman_id) {
+      setErrorMessage('Select the destination salesman / van to receive the finished stock.')
+      return
+    }
+
     setSubmitting(true)
     try {
       const payload = {
@@ -251,6 +288,8 @@ export default function ProductionPanel({
         quantity_produced: Number(form.quantity_produced),
         packaging_unit_id: form.packaging_unit_id || selectedProduct?.default_packaging_unit || null,
         eggs_per_pack: resolvedEggsPerPack,
+        destination_type: 'SALESMAN',
+        destination_salesman_id: Number(form.destination_salesman_id),
         production_date: form.production_date,
         expiry_date: form.expiry_date || null,
         notes: form.notes,
@@ -259,13 +298,15 @@ export default function ProductionPanel({
       }
       const created = await inventoryApi.createProduction(payload)
       setSuccessMessage(
-        `Production ${created.production_number} completed: ${created.quantity_produced} x ${created.product_name} (${created.total_eggs_required.toLocaleString()} eggs) added across ${created.finished_batches?.length || validAllocations.length} traceable batch(es).`
+        `Production ${created.production_number} completed: ${created.quantity_produced} x ${created.product_name} (${created.total_eggs_required.toLocaleString()} eggs) allocated directly to ${created.destination_salesman_name || 'selected van'} across ${created.finished_batches?.length || validAllocations.length} traceable batch(es).`
       )
       setForm((prev) => ({
         ...prev,
         quantity_produced: '',
         eggs_per_pack: '',
         expiry_date: '',
+        destination_type: 'SALESMAN',
+        destination_salesman_id: '',
         notes: '',
         idempotency_key: generateIdempotencyKey(),
       }))
@@ -452,9 +493,12 @@ export default function ProductionPanel({
                     {totalEggsRequired.toLocaleString()} eggs
                   </span>{' '}
                   <span className="text-slate-500">
-                    ({form.quantity_produced || 0} packs &times; {resolvedEggsPerPack} eggs/pack ={' '}
-                    {Math.floor(totalEggsRequired / 30).toLocaleString()} trays /{' '}
-                    {(totalEggsRequired / 360).toFixed(2).replace(/\.00$/, '')} cartons)
+                    ({form.quantity_produced || 0} cartons &times; {resolvedEggsPerPack} eggs/carton ={' '}
+                    {selectedProduct?.resolved_eggs_per_piece
+                      ? `${Math.floor(totalEggsRequired / selectedProduct.resolved_eggs_per_piece).toLocaleString()} pieces`
+                      : `${Math.floor(totalEggsRequired / 30).toLocaleString()} trays`}{' '}
+                    /{' '}
+                    {(totalEggsRequired / (resolvedEggsPerPack || 360)).toFixed(2).replace(/\.00$/, '')} cartons)
                   </span>
                 </div>
                 <div className="text-slate-600">
@@ -591,6 +635,65 @@ export default function ProductionPanel({
               </div>
             )}
 
+            {/* Direct Destination Van Selector & Conversion Preview */}
+            <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-900 uppercase tracking-wider">
+                <Truck size={15} className="text-amber-700" />
+                Destination Salesman / Van (Direct Allocation) *
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Select Salesman / Assigned Van *
+                  </label>
+                  <SearchableSelect
+                    value={form.destination_salesman_id}
+                    onChange={(val) => setForm({ ...form, destination_salesman_id: val })}
+                    options={salesmen}
+                    getOptionValue={(s) => String(s.id)}
+                    getOptionLabel={(s) =>
+                      `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email
+                    }
+                    getOptionSubLabel={(s) => `Van / Account: ${s.email}`}
+                    placeholder="Select salesman / van..."
+                  />
+                  {selectedProduct && (
+                    <div className="mt-1.5 text-[11px] text-slate-600">
+                      Packaging:{' '}
+                      <strong>
+                        {selectedProduct.eggs_per_piece && selectedProduct.pieces_per_carton
+                          ? `${selectedProduct.eggs_per_piece} eggs/pc × ${selectedProduct.pieces_per_carton} pcs/ctn = ${resolvedEggsPerPack} eggs/ctn`
+                          : `${resolvedEggsPerPack} eggs/pack`}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+                <div className="p-3 rounded-lg bg-white border border-amber-200 text-xs space-y-1">
+                  <div className="font-bold text-amber-900">Direct Van Allocation Preview</div>
+                  <div className="text-slate-700">
+                    Product: <strong>{selectedProduct?.name || '—'}</strong>
+                  </div>
+                  <div className="text-amber-900 font-semibold">
+                    Producing: {Number(form.quantity_produced || 0).toLocaleString()} cartons ={' '}
+                    {selectedProduct?.resolved_eggs_per_piece
+                      ? Math.floor(totalEggsRequired / selectedProduct.resolved_eggs_per_piece).toLocaleString()
+                      : Number(form.quantity_produced || 0).toLocaleString()}{' '}
+                    pieces = {totalEggsRequired.toLocaleString()} eggs
+                  </div>
+                  {selectedVanCurrentEggs !== null && (
+                    <div className="text-emerald-800 font-semibold pt-1 border-t border-amber-100">
+                      Van After Allocation:{' '}
+                      {(selectedVanCurrentEggs + totalEggsRequired).toLocaleString()} eggs (
+                      {((selectedVanCurrentEggs + totalEggsRequired) / (resolvedEggsPerPack || 1))
+                        .toFixed(2)
+                        .replace(/\.00$/, '')}{' '}
+                      cartons)
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="flex justify-end pt-2 border-t border-slate-100">
               <button
                 type="submit"
@@ -642,6 +745,15 @@ export default function ProductionPanel({
                       <div className="font-mono font-bold text-slate-900">{pb.production_number}</div>
                       <div className="text-slate-500">{pb.production_date}</div>
                       <div className="text-[11px] text-slate-400">{pb.warehouse_name}</div>
+                      {pb.destination_type === 'SALESMAN' && pb.destination_salesman_name ? (
+                        <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                          <Truck size={10} /> Direct &rarr; {pb.destination_salesman_name}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-600">
+                          Sales Warehouse
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">{pb.product_name}</div>

@@ -430,6 +430,16 @@ class Product(models.Model):
         blank=True,
         help_text=_("Configured eggs per finished pack (e.g. 90 for 3 Tray, 360 for Carton)"),
     )
+    eggs_per_piece = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=_("Configured eggs per piece/tray (e.g. 15, 20, 30, 6)"),
+    )
+    pieces_per_carton = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=_("Configured pieces/trays per carton (e.g. 24, 10, 12, 60)"),
+    )
     description = models.TextField(blank=True, default="")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -451,20 +461,57 @@ class Product(models.Model):
 
     def clean(self):
         super().clean()
+        if self.eggs_per_piece is not None and int(self.eggs_per_piece) <= 0:
+            raise ValidationError({"eggs_per_piece": _("Eggs per piece must be greater than zero.")})
+        if self.pieces_per_carton is not None and int(self.pieces_per_carton) <= 0:
+            raise ValidationError({"pieces_per_carton": _("Pieces per carton must be greater than zero.")})
+        if (self.eggs_per_piece is None) != (self.pieces_per_carton is None):
+            raise ValidationError(
+                {"eggs_per_piece": _("Both eggs per piece and pieces per carton must be provided together.")}
+            )
+        if self.eggs_per_piece and self.pieces_per_carton:
+            self.eggs_per_pack = int(self.eggs_per_piece) * int(self.pieces_per_carton)
         if self.eggs_per_pack is not None and int(self.eggs_per_pack) <= 0:
             raise ValidationError({"eggs_per_pack": _("Eggs per pack must be greater than zero.")})
 
     @property
     def resolved_eggs_per_pack(self) -> int:
         """
-        Returns configured packaging capacity in eggs for this product,
-        preferring explicit `eggs_per_pack` over `default_packaging_unit.eggs_per_unit`.
+        Returns configured packaging capacity in eggs per carton/pack for this product,
+        preferring `eggs_per_piece * pieces_per_carton`, then explicit `eggs_per_pack`,
+        then `default_packaging_unit.eggs_per_unit`.
         """
+        if self.eggs_per_piece and self.pieces_per_carton:
+            return int(self.eggs_per_piece) * int(self.pieces_per_carton)
         if self.eggs_per_pack and int(self.eggs_per_pack) > 0:
             return int(self.eggs_per_pack)
         if self.default_packaging_unit_id and self.default_packaging_unit:
             return int(self.default_packaging_unit.eggs_per_unit)
         return 1
+
+    @property
+    def resolved_eggs_per_piece(self) -> int:
+        """Returns configured eggs per piece/tray (fallback to 30 if divisible, else 1)."""
+        if self.eggs_per_piece and int(self.eggs_per_piece) > 0:
+            return int(self.eggs_per_piece)
+        pack = self.resolved_eggs_per_pack
+        if pack >= 30 and pack % 30 == 0:
+            return 30
+        return 1
+
+    @property
+    def resolved_pieces_per_carton(self) -> int:
+        """Returns configured pieces per carton (fallback to resolved_eggs_per_pack // resolved_eggs_per_piece)."""
+        if self.pieces_per_carton and int(self.pieces_per_carton) > 0:
+            return int(self.pieces_per_carton)
+        ep = self.resolved_eggs_per_piece
+        pack = self.resolved_eggs_per_pack
+        return max(1, pack // ep) if ep > 0 else pack
+
+    @property
+    def resolved_eggs_per_carton(self) -> int:
+        """Alias of resolved_eggs_per_pack for carton-level calculations."""
+        return self.resolved_eggs_per_pack
 
 
 class PackagingUnitType(models.TextChoices):
@@ -3715,6 +3762,11 @@ class ProductionStatus(models.TextChoices):
     REVERSED = "REVERSED", _("Reversed")
 
 
+class ProductionDestinationType(models.TextChoices):
+    WAREHOUSE = "WAREHOUSE", _("Sales Warehouse")
+    SALESMAN = "SALESMAN", _("Directly to Salesman / Van")
+
+
 class ProductionBatch(models.Model):
     """
     Production / packing run converting raw supplier egg batches into
@@ -3756,6 +3808,20 @@ class ProductionBatch(models.Model):
         choices=ProductionStatus.choices,
         default=ProductionStatus.COMPLETED,
         db_index=True,
+    )
+    destination_type = models.CharField(
+        max_length=20,
+        choices=ProductionDestinationType.choices,
+        default=ProductionDestinationType.WAREHOUSE,
+        db_index=True,
+    )
+    destination_salesman = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="direct_production_batches",
+        help_text=_("Target salesman when production is allocated directly to a van"),
     )
     notes = models.TextField(blank=True, default="")
     idempotency_key = models.CharField(

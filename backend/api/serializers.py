@@ -728,6 +728,9 @@ class ProductSerializer(serializers.ModelSerializer):
         source="default_packaging_unit.get_name_display", read_only=True, default=""
     )
     resolved_eggs_per_pack = serializers.IntegerField(read_only=True)
+    resolved_eggs_per_piece = serializers.IntegerField(read_only=True)
+    resolved_pieces_per_carton = serializers.IntegerField(read_only=True)
+    resolved_eggs_per_carton = serializers.IntegerField(read_only=True)
     prices = ProductPriceSerializer(many=True, read_only=True)
 
     class Meta:
@@ -744,7 +747,12 @@ class ProductSerializer(serializers.ModelSerializer):
             "default_packaging_unit",
             "default_packaging_unit_name",
             "eggs_per_pack",
+            "eggs_per_piece",
+            "pieces_per_carton",
             "resolved_eggs_per_pack",
+            "resolved_eggs_per_piece",
+            "resolved_pieces_per_carton",
+            "resolved_eggs_per_carton",
             "description",
             "is_active",
             "prices",
@@ -756,6 +764,19 @@ class ProductSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if not attrs.get("product_code") and not self.instance:
             attrs["product_code"] = generate_code("PROD", Product, "product_code")
+
+        epp = attrs.get("eggs_per_piece", self.instance.eggs_per_piece if self.instance else None)
+        ppc = attrs.get("pieces_per_carton", self.instance.pieces_per_carton if self.instance else None)
+        if epp is not None and int(epp) <= 0:
+            raise serializers.ValidationError({"eggs_per_piece": "Eggs per piece must be a positive integer."})
+        if ppc is not None and int(ppc) <= 0:
+            raise serializers.ValidationError({"pieces_per_carton": "Pieces per carton must be a positive integer."})
+        if (epp is None) != (ppc is None):
+            raise serializers.ValidationError(
+                {"eggs_per_piece": "Both eggs per piece and pieces per carton must be provided together."}
+            )
+        if epp is not None and ppc is not None:
+            attrs["eggs_per_pack"] = int(epp) * int(ppc)
         return attrs
 
     def to_representation(self, instance):
@@ -1512,6 +1533,11 @@ class InvoiceSerializer(serializers.ModelSerializer):
             return obj.stock_salesman.get_full_name() or obj.stock_salesman.email
         return ''
 
+    def get_destination_salesman_name(self, obj) -> str:
+        if obj.destination_salesman:
+            return obj.destination_salesman.get_full_name() or obj.destination_salesman.email
+        return ""
+
     def get_created_by_name(self, obj) -> str:
         if obj.created_by:
             return obj.created_by.get_full_name() or obj.created_by.email
@@ -2214,6 +2240,11 @@ class BillSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+    def get_destination_salesman_name(self, obj) -> str:
+        if obj.destination_salesman:
+            return obj.destination_salesman.get_full_name() or obj.destination_salesman.email
+        return ""
+
     def get_created_by_name(self, obj) -> str:
         if obj.created_by:
             return obj.created_by.get_full_name() or obj.created_by.email
@@ -2277,6 +2308,11 @@ class CountryOfOriginSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_destination_salesman_name(self, obj) -> str:
+        if obj.destination_salesman:
+            return obj.destination_salesman.get_full_name() or obj.destination_salesman.email
+        return ""
 
     def get_created_by_name(self, obj) -> str:
         if obj.created_by:
@@ -2351,6 +2387,11 @@ class OriginSupplierSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_destination_salesman_name(self, obj) -> str:
+        if obj.destination_salesman:
+            return obj.destination_salesman.get_full_name() or obj.destination_salesman.email
+        return ""
 
     def get_created_by_name(self, obj) -> str:
         if obj.created_by:
@@ -2687,6 +2728,11 @@ class OriginStockReceiptSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def get_destination_salesman_name(self, obj) -> str:
+        if obj.destination_salesman:
+            return obj.destination_salesman.get_full_name() or obj.destination_salesman.email
+        return ""
+
     def get_created_by_name(self, obj) -> str:
         if obj.created_by:
             return obj.created_by.get_full_name() or obj.created_by.email
@@ -2866,6 +2912,8 @@ class ProductionBatchSerializer(serializers.ModelSerializer):
         source="packaging_unit.get_name_display", read_only=True, default=""
     )
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    destination_type_display = serializers.CharField(source="get_destination_type_display", read_only=True)
+    destination_salesman_name = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     reversed_by_name = serializers.SerializerMethodField()
     consumptions = ProductionConsumptionSerializer(many=True, read_only=True)
@@ -2890,6 +2938,10 @@ class ProductionBatchSerializer(serializers.ModelSerializer):
             "expiry_date",
             "status",
             "status_display",
+            "destination_type",
+            "destination_type_display",
+            "destination_salesman",
+            "destination_salesman_name",
             "notes",
             "idempotency_key",
             "created_by",
@@ -2904,6 +2956,11 @@ class ProductionBatchSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+    def get_destination_salesman_name(self, obj) -> str:
+        if obj.destination_salesman:
+            return obj.destination_salesman.get_full_name() or obj.destination_salesman.email
+        return ""
 
     def get_created_by_name(self, obj) -> str:
         if obj.created_by:
@@ -2927,6 +2984,12 @@ class ProductionCreateInputSerializer(serializers.Serializer):
     packaging_unit_id = serializers.UUIDField(required=False, allow_null=True)
     eggs_per_pack = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     quantity_produced = serializers.IntegerField(min_value=1)
+    destination_type = serializers.ChoiceField(
+        choices=["WAREHOUSE", "SALESMAN"],
+        required=False,
+        default="WAREHOUSE",
+    )
+    destination_salesman_id = serializers.IntegerField(required=False, allow_null=True)
     production_date = serializers.DateField(required=False)
     expiry_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
@@ -2936,7 +2999,7 @@ class ProductionCreateInputSerializer(serializers.Serializer):
     def to_internal_value(self, data):
         if isinstance(data, dict):
             data = dict(data)
-            for nullable in ("packaging_unit_id", "eggs_per_pack", "expiry_date", "idempotency_key"):
+            for nullable in ("packaging_unit_id", "eggs_per_pack", "destination_salesman_id", "expiry_date", "idempotency_key"):
                 if nullable in data and data[nullable] == "":
                     data[nullable] = None
         return super().to_internal_value(data)
