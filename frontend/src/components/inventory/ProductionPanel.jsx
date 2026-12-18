@@ -102,7 +102,8 @@ export default function ProductionPanel({
       ])
       setProducts(prodList || [])
       setPackagingUnits(unitList || [])
-      setSalesmen(Array.isArray(salesmanList) ? salesmanList : salesmanList?.results || [])
+      const rawSalesmen = Array.isArray(salesmanList) ? salesmanList : salesmanList?.results || []
+      setSalesmen(rawSalesmen.filter((s) => s.role === 'SALESMAN' && s.is_active !== false))
       const availableRaw = (originBal?.raw_batches || []).filter(
         (r) => !r.is_reversed && Number(r.remaining_eggs) > 0
       )
@@ -639,12 +640,12 @@ export default function ProductionPanel({
             <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-900 uppercase tracking-wider">
                 <Truck size={15} className="text-amber-700" />
-                Destination Salesman / Van (Direct Allocation) *
+                Destination Salesman *
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Select Salesman / Assigned Van *
+                    Select Salesman *
                   </label>
                   <SearchableSelect
                     value={form.destination_salesman_id}
@@ -654,8 +655,8 @@ export default function ProductionPanel({
                     getOptionLabel={(s) =>
                       `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email
                     }
-                    getOptionSubLabel={(s) => `Van / Account: ${s.email}`}
-                    placeholder="Select salesman / van..."
+                    getOptionSubtext={(s) => s.email}
+                    placeholder="Select salesman..."
                   />
                   {selectedProduct && (
                     <div className="mt-1.5 text-[11px] text-slate-600">
