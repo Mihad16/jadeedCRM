@@ -215,6 +215,7 @@ from .payment_service import (
     approve_expense,
     confirm_cash_handover,
     create_cash_handover,
+    generate_payment_receipt_pdf,
     get_customer_account_balance,
     get_customer_statement,
     get_owner_dashboard_metrics,
@@ -2477,6 +2478,15 @@ class PaymentViewSet(viewsets.ModelViewSet):
         allocate_payment(payment, serializer.validated_data["allocations"])
         payment.refresh_from_db()
         return Response(self.get_serializer(payment).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], url_path="receipt-pdf")
+    def receipt_pdf(self, request, pk=None):
+        """Generates a distinct non-VAT Payment Receipt PDF."""
+        payment = self.get_object()
+        pdf_bytes = generate_payment_receipt_pdf(payment)
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="Payment_Receipt_{payment.payment_number}.pdf"'
+        return response
 
     @action(detail=True, methods=["post"], url_path="reverse")
     def reverse(self, request, pk=None):

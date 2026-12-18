@@ -23,6 +23,7 @@ import { paymentsApi } from '../api/payments'
 import { useAuth } from '../context/AuthContext'
 import { getPaymentModeMeta, printThermalInvoiceReceipt } from '../utils/invoicePrint'
 import ThermalReceiptPreviewModal from '../components/invoices/ThermalReceiptPreviewModal'
+import CollectInvoicePaymentModal from '../components/invoices/CollectInvoicePaymentModal'
 import {
   FileText,
   Search,
@@ -45,6 +46,7 @@ import {
   Paperclip,
   History,
   AlertTriangle,
+  Banknote,
 } from 'lucide-react'
 
 function generateIdempotencyKey() {
@@ -159,6 +161,7 @@ export default function InvoiceManagementPage() {
 
   // View & PDF modals
   const [selectedInvoice, setSelectedInvoice] = useState(null)
+  const [collectModalState, setCollectModalState] = useState(null)
   const [thermalPreviewInvoice, setThermalPreviewInvoice] = useState(null)
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null)
   const [pdfLoading, setPdfLoading] = useState(false)
@@ -1193,6 +1196,30 @@ export default function InvoiceManagementPage() {
                         <Printer size={13} />
                         Print
                       </button>
+                      {inv.status !== 'CANCELLED' &&
+                        Number(inv.outstanding_balance) > 0 &&
+                        ['OWNER', 'ACCOUNTANT', 'SALESMAN', 'MANAGER'].includes(user?.role) && (
+                          <button
+                            onClick={() => setCollectModalState({ invoice: inv, historyOnly: false })}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition cursor-pointer"
+                            title="Collect Payment"
+                          >
+                            <Banknote size={13} />
+                            Collect
+                          </button>
+                        )}
+                      {Number(inv.paid_amount || 0) > 0 &&
+                        Number(inv.outstanding_balance) <= 0 &&
+                        ['OWNER', 'ACCOUNTANT', 'SALESMAN', 'MANAGER'].includes(user?.role) && (
+                          <button
+                            onClick={() => setCollectModalState({ invoice: inv, historyOnly: true })}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition cursor-pointer"
+                            title="Payment History & Reprint Receipt"
+                          >
+                            <Banknote size={13} />
+                            Receipts
+                          </button>
+                        )}
 
                       <button
                         onClick={() => handleDownload(inv)}
@@ -1492,6 +1519,28 @@ export default function InvoiceManagementPage() {
                 <Printer size={14} />
                 Print Receipt (80mm)
               </button>
+              {selectedInvoice.status !== 'CANCELLED' &&
+                Number(selectedInvoice.outstanding_balance) > 0 &&
+                ['OWNER', 'ACCOUNTANT', 'SALESMAN', 'MANAGER'].includes(user?.role) && (
+                  <button
+                    onClick={() => setCollectModalState({ invoice: selectedInvoice, historyOnly: false })}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition cursor-pointer"
+                  >
+                    <Banknote size={14} />
+                    Collect Payment
+                  </button>
+                )}
+              {Number(selectedInvoice.paid_amount || 0) > 0 &&
+                Number(selectedInvoice.outstanding_balance) <= 0 &&
+                ['OWNER', 'ACCOUNTANT', 'SALESMAN', 'MANAGER'].includes(user?.role) && (
+                  <button
+                    onClick={() => setCollectModalState({ invoice: selectedInvoice, historyOnly: true })}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
+                  >
+                    <Banknote size={14} />
+                    Payment History & Receipts
+                  </button>
+                )}
               <button
                 onClick={() => handlePreviewPdf(selectedInvoice)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg transition cursor-pointer"
@@ -2487,6 +2536,25 @@ export default function InvoiceManagementPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {collectModalState && (
+        <CollectInvoicePaymentModal
+          invoice={collectModalState.invoice}
+          historyOnly={collectModalState.historyOnly}
+          onClose={() => setCollectModalState(null)}
+          onPaymentSaved={async () => {
+            await loadInvoices()
+            if (selectedInvoice?.id === collectModalState.invoice?.id) {
+              try {
+                const updated = await salesApi.getInvoice(selectedInvoice.id)
+                setSelectedInvoice(updated)
+              } catch {
+                // ignore refresh failure
+              }
+            }
+          }}
+        />
       )}
     </div>
   )

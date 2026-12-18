@@ -1309,6 +1309,8 @@ class InvoicePaymentAllocationSummarySerializer(serializers.ModelSerializer):
     payment_status = serializers.CharField(source='payment.status', read_only=True)
     reference_number = serializers.CharField(source='payment.reference_number', read_only=True)
     received_by_name = serializers.CharField(source='payment.received_by.get_full_name', read_only=True)
+    previously_paid = serializers.SerializerMethodField()
+    remaining_balance_after = serializers.SerializerMethodField()
 
     class Meta:
         model = PaymentAllocation
@@ -1323,8 +1325,29 @@ class InvoicePaymentAllocationSummarySerializer(serializers.ModelSerializer):
             'reference_number',
             'received_by_name',
             'allocated_amount',
+            'previously_paid',
+            'remaining_balance_after',
             'created_at',
         ]
+
+    def get_previously_paid(self, obj) -> str:
+        prior = (
+            PaymentAllocation.objects.filter(
+                invoice=obj.invoice,
+                payment__status=PaymentStatus.CONFIRMED,
+                created_at__lt=obj.created_at,
+            ).aggregate(Sum("allocated_amount"))["allocated_amount__sum"]
+            or Decimal("0.00")
+        )
+        return f"{prior:.2f}"
+
+    def get_remaining_balance_after(self, obj) -> str:
+        prior = Decimal(self.get_previously_paid(obj))
+        rem = max(
+            Decimal("0.00"),
+            obj.invoice.total_amount - prior - obj.allocated_amount - obj.invoice.total_credited,
+        )
+        return f"{rem:.2f}"
         read_only_fields = fields
 
 

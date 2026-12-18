@@ -11,11 +11,11 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { financialManagementApi } from '../api/financialManagement'
 import { salesApi } from '../api/sales'
-import { paymentsApi } from '../api/payments'
 import { inventoryApi } from '../api/inventory'
 import { useAuth } from '../context/AuthContext'
 import { SearchableSelect } from '../components/common/SearchableSelect'
 import CreditInvoicesCollectionPanel from '../components/invoices/CreditInvoicesCollectionPanel'
+import CollectInvoicePaymentModal from '../components/invoices/CollectInvoicePaymentModal'
 import {
   Landmark,
   User,
@@ -37,14 +37,6 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
-
-function getUaeToday() {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date())
-  } catch {
-    return new Date().toISOString().split('T')[0]
-  }
-}
 
 function genKey(prefix = 'FM') {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -78,13 +70,6 @@ export default function FinancialManagementPage() {
 
   // Section C: Quick Record Payment Modal
   const [payingInvoice, setPayingInvoice] = useState(null)
-  const [payAmount, setPayAmount] = useState('')
-  const [payMethod, setPayMethod] = useState('CASH')
-  const [payDate, setPayDate] = useState(getUaeToday)
-  const [payRef, setPayRef] = useState('')
-  const [payNotes, setPayNotes] = useState('')
-  const [payKey, setPayKey] = useState(() => genKey('PAY'))
-  const [paySubmitting, setPaySubmitting] = useState(false)
 
   // Section D: Customer Return Form & Actions
   const [warehouses, setWarehouses] = useState([])
@@ -192,48 +177,7 @@ export default function FinancialManagementPage() {
 
   const handleOpenPayModal = (inv) => {
     setPayingInvoice(inv)
-    setPayAmount(Number(inv.outstanding_balance || 0).toFixed(2))
-    setPayMethod('CASH')
-    setPayDate(getUaeToday())
-    setPayRef('')
-    setPayNotes('')
-    setPayKey(genKey('PAY'))
     setErrorMessage('')
-  }
-
-  const handlePaySubmit = async (e) => {
-    e.preventDefault()
-    if (!payingInvoice || paySubmitting) return
-    const num = Number(payAmount)
-    const out = Number(payingInvoice.outstanding_balance || 0)
-    if (!num || num <= 0 || num > out + 0.001) {
-      setErrorMessage(`Enter a valid amount between 0.01 and ${out.toFixed(2)} AED.`)
-      return
-    }
-    setPaySubmitting(true)
-    setErrorMessage('')
-    setSuccessMessage('')
-    try {
-      await paymentsApi.createPayment({
-        customer_id: payingInvoice.customer,
-        amount: num.toFixed(2),
-        payment_method: payMethod,
-        payment_date: payDate,
-        reference_number: payRef.trim(),
-        notes: payNotes.trim() || `Collection for ${payingInvoice.invoice_number}`,
-        idempotency_key: payKey,
-        allocations: [{ invoice_id: payingInvoice.id, amount: num.toFixed(2) }],
-      })
-      setSuccessMessage(`Recorded ${num.toFixed(2)} AED against ${payingInvoice.invoice_number}.`)
-      setPayingInvoice(null)
-      if (selectedCustomerId) await loadCustomerOverview(selectedCustomerId)
-      if (activeSection === 'invoices') await loadGlobalInvoices()
-    } catch (err) {
-      const d = err.response?.data
-      setErrorMessage(d?.allocations || d?.amount || d?.detail || 'Failed to record payment.')
-    } finally {
-      setPaySubmitting(false)
-    }
   }
 
   const handleCorrectSubmit = async (e) => {
@@ -1148,82 +1092,17 @@ export default function FinancialManagementPage() {
         </div>
       )}
 
-      {/* Quick Record Payment Modal */}
+      {/* Universal Collect Payment & Receipt Printing Modal */}
       {payingInvoice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Record Payment — {payingInvoice.invoice_number}</h3>
-              <button type="button" onClick={() => setPayingInvoice(null)} className="text-slate-400 cursor-pointer">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handlePaySubmit} className="p-5 space-y-3 text-xs">
-              <div className="p-3 bg-slate-50 rounded-lg flex justify-between">
-                <span>Outstanding Balance:</span>
-                <strong className="text-amber-700">{Number(payingInvoice.outstanding_balance).toFixed(2)} AED</strong>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Amount Received (AED) *</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  max={Number(payingInvoice.outstanding_balance)}
-                  required
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="w-full px-3 py-2 border border-emerald-300 rounded-lg text-sm font-bold"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Method *</label>
-                  <select
-                    value={payMethod}
-                    onChange={(e) => setPayMethod(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="CASH">Cash</option>
-                    <option value="CARD">Card (POS)</option>
-                    <option value="BANK_TRANSFER">Bank Transfer</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
-                    required
-                    value={payDate}
-                    onChange={(e) => setPayDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Reference (Optional)</label>
-                <input
-                  type="text"
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setPayingInvoice(null)} className="px-4 py-2 text-slate-600 cursor-pointer">
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={paySubmitting}
-                  className="px-4 py-2 bg-green-600 text-white font-semibold rounded-lg cursor-pointer disabled:opacity-50"
-                >
-                  {paySubmitting ? 'Saving...' : 'Save Payment'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <CollectInvoicePaymentModal
+          invoice={payingInvoice}
+          historyOnly={false}
+          onClose={() => setPayingInvoice(null)}
+          onPaymentSaved={async () => {
+            if (selectedCustomerId) await loadCustomerOverview(selectedCustomerId)
+            if (activeSection === 'invoices') await loadGlobalInvoices()
+          }}
+        />
       )}
 
       {/* Invoice Audited Correction Modal */}

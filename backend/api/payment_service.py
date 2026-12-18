@@ -86,7 +86,7 @@ def record_payment(
 
     # Salesman scoping
     if received_by.role == UserRole.SALESMAN:
-        if customer.assigned_salesman_id and customer.assigned_salesman_id != received_by.id:
+        if customer.assigned_salesman_id != received_by.id:
             raise ValidationError({"customer": "Salesmen can only collect payments from their assigned customers."})
 
     pay_amount = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1030,3 +1030,122 @@ def get_owner_dashboard_metrics(start_date=None, end_date=None) -> dict:
             "total_discrepancy_amount": float(total_discrepancy_amount),
         },
     }
+
+
+def generate_payment_receipt_pdf(payment: Payment) -> bytes:
+    """
+    Renders a distinct, non-VAT Payment Receipt PDF using ReportLab.
+    Includes company name & TRN, receipt number, customer name & TRN,
+    invoice breakdown (original, previously paid, amount received now, remaining),
+    received-by employee, and signature block.
+    """
+    import io
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from .sales_service import get_company_tax_profile
+
+    profile = get_company_tax_profile()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=16 * mm,
+        rightMargin=16 * mm,
+        topMargin=14 * mm,
+        bottomMargin=16 * mm,
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("PRTitle", parent=styles["Normal"], fontSize=16, leading=20, fontName="Helvetica-Bold", textColor=colors.HexColor("#065f46"))
+    sub_style = ParagraphStyle("PRSub", parent=styles["Normal"], fontSize=9, leading=13, textColor=colors.HexColor("#475569"))
+    bold_style = ParagraphStyle("PRBold", parent=styles["Normal"], fontSize=10, leading=14, fontName="Helvetica-Bold", textColor=colors.HexColor("#0f172a"))
+
+    elements = []
+    elements.append(Paragraph("PAYMENT RECEIPT", title_style))
+    elements.append(Paragraph(f"{profile['company_name']}", bold_style))
+    if profile.get("company_trn"):
+        elements.append(Paragraph(f"TRN: {profile['company_trn']}", sub_style))
+    elements.append(Paragraph(f"{profile['company_address']} | {profile['company_phone']}", sub_style))
+    elements.append(Spacer(1, 6 * mm))
+
+    received_by = payment.received_by.get_full_name() if payment.received_by_id else "—"
+    created_local = timezone.localtime(payment.created_at).strftime("%Y-%m-%d %I:%M %p") if payment.created_at else str(payment.payment_date)
+
+    meta_rows = [
+        ["Receipt Number:", payment.payment_number, "Payment Date:", created_local],
+        ["Customer:", payment.customer.name, "Customer TRN:", payment.customer.trn or "—"],
+        ["Payment Method:", payment.get_payment_method_display(), "Reference:", payment.reference_number or "—"],
+        ["Received By:", received_by, "Status:", payment.get_status_display()],
+    ]
+    meta_table = Table(meta_rows, colWidths=[32 * mm, 58 * mm, 30 * mm, 58 * mm])
+    meta_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1e293b")),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(meta_table)
+    elements.append(Spacer(1, 6 * mm))
+
+    alloc_rows = [["Invoice #", "Invoice Amount", "Previously Paid", "Amount Received", "Remaining Balance"]]
+    allocs = payment.allocations.select_related("invoice").all()
+    for alloc in allocs:
+        inv = alloc.invoice
+        # Previously paid before this allocation (confirmed allocations created before or excluding this one)
+        prior_paid = (
+            PaymentAllocation.objects.filter(
+                invoice=inv,
+                payment__status=PaymentStatus.CONFIRMED,
+                created_at__lt=alloc.created_at,
+            ).aggregate(models.Sum("allocated_amount"))["allocated_amount__sum"]
+            or Decimal("0.00")
+        )
+        remaining_after = max(
+            Decimal("0.00"),
+            inv.total_amount - prior_paid - alloc.allocated_amount - inv.total_credited,
+        )
+        alloc_rows.append([
+            inv.invoice_number,
+            f"{inv.total_amount:.2f} AED",
+            f"{prior_paid:.2f} AED",
+            f"{alloc.allocated_amount:.2f} AED",
+            f"{remaining_after:.2f} AED",
+        ])
+
+    if len(alloc_rows) == 1:
+        alloc_rows.append(["Unallocated / On Account", "—", "—", f"{payment.amount:.2f} AED", "—"])
+
+    alloc_table = Table(alloc_rows, colWidths=[38 * mm, 35 * mm, 35 * mm, 35 * mm, 35 * mm])
+    alloc_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#065f46")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    elements.append(alloc_table)
+    elements.append(Spacer(1, 6 * mm))
+    elements.append(Paragraph(f"Total Amount Received Now: {payment.amount:.2f} AED", bold_style))
+    if payment.notes:
+        elements.append(Spacer(1, 2 * mm))
+        elements.append(Paragraph(f"Notes: {payment.notes}", sub_style))
+
+    elements.append(Spacer(1, 14 * mm))
+    sig_table = Table(
+        [["__________________________", "__________________________"], ["Customer Signature", f"Received By ({received_by})"]],
+        colWidths=[89 * mm, 89 * mm],
+    )
+    sig_table.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("TEXTCOLOR", (0, 1), (-1, 1), colors.HexColor("#475569")),
+    ]))
+    elements.append(sig_table)
+    doc.build(elements)
+    return buffer.getvalue()

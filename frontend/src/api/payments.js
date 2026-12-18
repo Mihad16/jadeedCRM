@@ -20,6 +20,25 @@ export const paymentsApi = {
     return res.data
   },
 
+  createPayment: async (data) => {
+    const res = await api.post('/payments/', data)
+    return res.data
+  },
+
+  downloadPaymentReceiptPdf: async (paymentId, paymentNumber = 'Receipt') => {
+    const res = await api.get(`/payments/${paymentId}/receipt-pdf/`, {
+      responseType: 'blob',
+    })
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', `Payment_Receipt_${paymentNumber}.pdf`)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(url)
+  },
+
   allocatePayment: async (id, data) => {
     const res = await api.post(`/payments/${id}/allocate/`, data)
     return res.data
